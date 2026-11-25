@@ -257,6 +257,9 @@ type Snapshot struct {
 	Retain        int    `json:"retain,omitempty"`        // default 5
 	S3            *S3    `json:"s3,omitempty"`
 	Dir           string `json:"dir,omitempty"`
+	// NodeState, when it names a recipient, has each snapshot taken with a
+	// node-state bundle beside it.
+	NodeState *NodeStateBackup `json:"nodeState,omitempty"`
 }
 
 type S3 struct {
@@ -493,6 +496,9 @@ func parseConfigWithRead(path string, read func(string) ([]byte, error)) (*Clust
 	const maxIntervalHours = math.MaxInt64 / int64(time.Hour)
 	if h := int64(c.Spec.Snapshot.IntervalHours); h > maxIntervalHours {
 		return nil, nil, fmt.Errorf("%s: spec.snapshots.intervalHours %d is too large", path, h)
+	}
+	if err := c.validateNodeStateBackup(path); err != nil {
+		return nil, nil, err
 	}
 	return c, b, nil
 }
