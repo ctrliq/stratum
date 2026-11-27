@@ -74,6 +74,7 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | Name | Kind | See |
 |---|---|---|
 | `stratum.ciq.com/control-plane=true` | Node label | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
+| `node-role.kubernetes.io/control-plane` | Node label on every control plane, with an empty value | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum.ciq.com/k8s-version` | Node annotation | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum.ciq.com/version` | Node annotation | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum.ciq.com/upgrade-in-progress` | Node annotation | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
