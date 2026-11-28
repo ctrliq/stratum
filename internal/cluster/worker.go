@@ -218,6 +218,20 @@ func PrepareWorker(ctx context.Context, o WorkerOptions) (*NodeState, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		// A worker joined by an earlier release under a mixed-case hostname
+		// saved that name, but its kubelet registered the Node lowercased,
+		// as every kubelet does. Saved as registered, so every later start
+		// addresses the Node that exists.
+		if registered := st.NodeName(); registered != st.Hostname {
+			if err := nodestate.Mutate(func(cur *NodeState) error {
+				cur.Hostname = strings.ToLower(cur.Hostname)
+				return nil
+			}); err != nil {
+				return nil, fmt.Errorf("save this worker's node name %s as its kubelet registered it: %w", registered, err)
+			}
+			fmt.Printf("stratum: node name %s is now saved as %s, the name its kubelet registered\n", st.Hostname, registered)
+			st.Hostname = registered
+		}
 		if recordPodCIDR {
 			if err := nodestate.Mutate(func(cur *NodeState) error { cur.PodCIDR = o.PodCIDR; return nil }); err != nil {
 				return nil, fmt.Errorf("save worker pod CIDR: %w", err)
