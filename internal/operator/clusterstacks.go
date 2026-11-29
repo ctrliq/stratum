@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -217,7 +218,9 @@ func (d *manifestDeployer) keepHeld(current map[string][]objRef, record map[stri
 
 // recordClusterStacks adds the refs the cluster stacks declared to this
 // node's prune record on a pass that does not prune, so an object applied on
-// such a pass is still known to a later one. It deletes and drops nothing.
+// such a pass is still known to a later one. A stack's declaration takes an
+// object back from a loose file's handoff, as it does on a pruning pass. It
+// deletes nothing and drops no ref.
 func (d *manifestDeployer) recordClusterStacks(ctx context.Context, current map[string][]objRef) {
 	declared := map[string][]objRef{}
 	for _, s := range d.clusterStacks {
@@ -253,7 +256,14 @@ func (d *manifestDeployer) recordClusterStacks(ctx context.Context, current map[
 	case err != nil:
 		log.Printf("manifests: record the cluster stacks' objects: %v", err)
 	default:
-		if perr := publishInventory(ctx, d.cs, d.node, declared); perr != nil {
+		owned := d.keepSet(declared, nil)
+		if perr := writeInventory(ctx, d.cs, func(inv pruneInventory) pruneInventory {
+			inv.addNode(d.node, declared)
+			inv.Unowned = slices.DeleteFunc(slices.Clone(inv.Unowned), func(o inventoryObject) bool {
+				return owned[objIdentity{gr: o.Resource, namespace: o.Namespace, name: o.Name}]
+			})
+			return inv
+		}); perr != nil {
 			log.Printf("manifests: record the cluster stacks' objects: %v", perr)
 		}
 	}

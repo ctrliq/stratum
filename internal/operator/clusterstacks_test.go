@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	clienttesting "k8s.io/client-go/testing"
 )
@@ -369,10 +370,16 @@ func TestClusterStackOnAnUnstagedDirectoryAppliesWithoutPruning(t *testing.T) {
 func TestClusterStackIsRecordedInTheInventoryOnAPassThatDoesNotPrune(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
-	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
-		"cp1": {"alpha": {kubeCM("a")}},
-		"cp2": {"gpu": {kubeCM("g-old")}},
-	}})
+	handoff := func(name string) inventoryObject {
+		return inventoryObject{Resource: schema.GroupResource{Resource: "configmaps"}, Namespace: "kube-system", Name: name}
+	}
+	seedInventory(t, r.fakeCs, pruneInventory{
+		Nodes: map[string]map[string][]objRef{
+			"cp1": {"alpha": {kubeCM("a")}},
+			"cp2": {"gpu": {kubeCM("g-old")}},
+		},
+		Unowned: []inventoryObject{handoff("g1"), handoff("loose")},
+	})
 	for _, name := range []string{"cp1", "cp2"} {
 		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
@@ -391,6 +398,9 @@ func TestClusterStackIsRecordedInTheInventoryOnAPassThatDoesNotPrune(t *testing.
 	}
 	if !slices.Contains(inv.Nodes["cp1"]["alpha"], kubeCM("a")) || !slices.Contains(inv.Nodes["cp2"]["gpu"], kubeCM("g-old")) {
 		t.Fatalf("inventory %+v, want the entries already there kept", inv.Nodes)
+	}
+	if !slices.Equal(inv.Unowned, []inventoryObject{handoff("loose")}) {
+		t.Fatalf("handoffs %+v, want g1 taken back by the stack and loose left", inv.Unowned)
 	}
 }
 
