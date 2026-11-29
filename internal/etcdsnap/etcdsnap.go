@@ -763,6 +763,7 @@ type restoreEffects struct {
 	kubectlCallTimeout time.Duration
 	healthzWindow      time.Duration
 	rolloutWait        time.Duration
+	restartRetry       time.Duration
 }
 
 // The production values for the timing knobs. Constants, so no run inherits
@@ -771,6 +772,8 @@ const (
 	defaultKubectlCallTimeout = 30 * time.Second
 	defaultHealthzWindow      = 2 * time.Minute
 	defaultRolloutWait        = 60 * time.Second
+	// defaultRestartRetry outlasts an admission webhook whose backend restarts after the restore.
+	defaultRestartRetry = 2 * time.Minute
 	// healthzPollInterval is how long the health gate waits between probes.
 	healthzPollInterval = 2 * time.Second
 )
@@ -1312,7 +1315,7 @@ type workloadResult struct {
 // restartClusterWorkloads rolls every Stratum-owned workload the cluster runs,
 // through the seed's own apiserver, under the run's timing knobs.
 func (fx *restoreEffects) restartClusterWorkloads() []workloadResult {
-	rs := rollout.Roller{Kubectl: fx.seedOutput, Hint: SeedKubectlHint, CallTimeout: fx.kubectlCallTimeout, Wait: fx.rolloutWait}.Restart()
+	rs := rollout.Roller{Kubectl: fx.seedOutput, Hint: SeedKubectlHint, CallTimeout: fx.kubectlCallTimeout, Wait: fx.rolloutWait, RetryFor: fx.restartRetry}.Restart()
 	results := make([]workloadResult, len(rs))
 	for i, r := range rs {
 		results[i] = workloadResult{r.Name, r.Present, r.Warn, r.Err}
@@ -1499,6 +1502,7 @@ func Restore(w io.Writer, o RestoreOptions) error {
 		kubectlCallTimeout:       defaultKubectlCallTimeout,
 		healthzWindow:            defaultHealthzWindow,
 		rolloutWait:              defaultRolloutWait,
+		restartRetry:             defaultRestartRetry,
 	}
 	fx.restoreAcquireDataLock = func() (func(), error) { return etcddata.Lock(fx.etcdDataDir) }
 	// The steps that are themselves built from other effects close over fx: by

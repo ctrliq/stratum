@@ -15,8 +15,9 @@ import (
 type fake struct {
 	mu     sync.Mutex
 	calls  []string
-	absent []string // probes `get` finds nothing for
-	fail   []string // keys that exit non-zero
+	absent []string       // probes `get` finds nothing for
+	fail   []string       // keys that exit non-zero
+	refuse map[string]int // keys that exit non-zero this many times, then succeed
 }
 
 func (f *fake) kubectl(_ context.Context, _ time.Duration, _ bool, args ...string) ([]byte, error) {
@@ -28,6 +29,11 @@ func (f *fake) kubectl(_ context.Context, _ time.Duration, _ bool, args ...strin
 	}
 	f.mu.Lock()
 	f.calls = append(f.calls, key)
+	if f.refuse[key] > 0 {
+		f.refuse[key]--
+		f.mu.Unlock()
+		return []byte("failed calling webhook"), errors.New("exit status 1")
+	}
 	f.mu.Unlock()
 	if slices.Contains(f.fail, key) {
 		return []byte("boom"), errors.New("exit status 1")
@@ -118,6 +124,53 @@ func TestRestart(t *testing.T) {
 				t.Errorf("calls = %q, want %q", f.calls, tt.wantCalls)
 			}
 		})
+	}
+}
+
+func TestRestartRetriesARefusedRestart(t *testing.T) {
+	f := &fake{refuse: map[string]int{"restart deploy/coredns": 2}}
+	r := f.roller()
+	r.RetryFor, r.RetryEvery = time.Second, time.Millisecond
+	rs := r.Restart()
+	for _, res := range rs {
+		if res.Err != nil || res.Warn != nil {
+			t.Errorf("%s: err=%v warn=%v, want neither", res.Name, res.Err, res.Warn)
+		}
+	}
+	var restarts, statuses int
+	for _, c := range f.calls {
+		switch c {
+		case "restart deploy/coredns":
+			restarts++
+		case "status deploy/coredns":
+			statuses++
+		}
+	}
+	if restarts != 3 || statuses != 1 {
+		t.Errorf("coredns restarted %d times and waited on %d times, want 3 and 1", restarts, statuses)
+	}
+}
+
+func TestRestartReportsARestartRefusedUntilTheDeadline(t *testing.T) {
+	f := &fake{fail: []string{"restart deploy/coredns"}}
+	r := f.roller()
+	r.RetryFor, r.RetryEvery = 50*time.Millisecond, 10*time.Millisecond
+	start := time.Now()
+	rs := r.Restart()
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Restart took %s, want it bounded by RetryFor", took)
+	}
+	err := rs[1].Err
+	if err == nil || !strings.Contains(err.Error(), "restart deploy/coredns") || !strings.Contains(err.Error(), "attempts)") {
+		t.Fatalf("coredns err = %v, want the refused restart and its attempts", err)
+	}
+	if slices.Contains(f.calls, "status deploy/coredns") {
+		t.Error("a restart that never started was waited on")
+	}
+	for i, res := range rs {
+		if i != 1 && res.Err != nil {
+			t.Errorf("%s: err = %v, want none", res.Name, res.Err)
+		}
 	}
 }
 

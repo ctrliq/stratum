@@ -3,6 +3,7 @@
 package rollout
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -104,6 +105,10 @@ type Roller struct {
 	CallTimeout time.Duration
 	// Wait is how long Restart waits for all the rollouts it started, in total.
 	Wait time.Duration
+	// RetryFor is how long a refused restart is retried before it is reported.
+	RetryFor time.Duration
+	// RetryEvery is the pause between retries; zero means two seconds.
+	RetryEvery time.Duration
 }
 
 // Restart rolls every Workload the cluster runs. Each target is always
@@ -122,7 +127,18 @@ func (r Roller) RestartOf(ws []Workload) []Result {
 		target    string
 		err       error
 	}
-	var started []*rollout
+	var started, refused []*rollout
+	restart := func(a *rollout) {
+		out, err := r.Kubectl(context.Background(), r.CallTimeout, true, "-n", a.namespace, "rollout", "restart", a.target)
+		if err != nil {
+			a.err = fmt.Errorf("restart %s: %w: %s", a.target, err, strings.TrimSpace(string(out)))
+			refused = append(refused, a)
+			return
+		}
+		a.err = nil
+		started = append(started, a)
+	}
+	retryUntil := time.Now().Add(r.RetryFor)
 	for i, w := range ws {
 		results[i].Name = w.Name
 		out, err := r.Kubectl(context.Background(), r.CallTimeout, false, "-n", w.Namespace, "get", w.Probe, "-o", "name", "--ignore-not-found")
@@ -136,12 +152,23 @@ func (r Roller) RestartOf(ws []Workload) []Result {
 		}
 		results[i].Present = true
 		for _, t := range w.Targets {
-			if out, err := r.Kubectl(context.Background(), r.CallTimeout, true, "-n", w.Namespace, "rollout", "restart", t); err != nil {
-				restartErrs[i] = append(restartErrs[i], fmt.Errorf("restart %s: %w: %s", t, err, strings.TrimSpace(string(out))))
-				continue
-			}
-			started = append(started, &rollout{group: i, namespace: w.Namespace, target: t})
+			restart(&rollout{group: i, namespace: w.Namespace, target: t})
 		}
+	}
+	every := cmp.Or(r.RetryEvery, 2*time.Second)
+	for tries := 2; len(refused) > 0 && time.Now().Add(every).Before(retryUntil); tries++ {
+		time.Sleep(every)
+		again := refused
+		refused = nil
+		for _, a := range again {
+			restart(a)
+		}
+		for _, a := range refused {
+			a.err = fmt.Errorf("%w (refused %d attempts)", a.err, tries)
+		}
+	}
+	for _, a := range refused {
+		restartErrs[a.group] = append(restartErrs[a.group], a.err)
 	}
 	// The rollouts, of every workload, are waited on together, so Wait is
 	// one budget for all of them, not one each. Any may not finish while a node's
