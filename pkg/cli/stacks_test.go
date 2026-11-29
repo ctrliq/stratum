@@ -9,8 +9,11 @@ import (
 	"syscall"
 	"testing"
 
+	"k8s.io/client-go/rest"
+
 	"github.com/ctrliq/stratum/internal/cluster"
 	"github.com/ctrliq/stratum/internal/k8sutil"
+	"github.com/ctrliq/stratum/internal/operator"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -94,5 +97,44 @@ func TestImporterStacksMergesAndRefusesDuplicates(t *testing.T) {
 	failing := func(StackContext) (map[string][]byte, error) { return nil, boom }
 	if _, err := importerStacks([]StackFunc{one("a/x.yaml"), failing})(cluster.StackContext{}); !errors.Is(err, boom) {
 		t.Errorf("a failing function = %v, want its error", err)
+	}
+}
+
+func TestWithClusterStacksReachTheOperator(t *testing.T) {
+	var observed ClusterStackOutcome
+	gpu := ClusterStack{
+		Name: "gpu",
+		Render: func(_ context.Context, c ClusterStackContext) (map[string][]byte, error) {
+			if c.Config == nil || c.Config.Host != "https://cp" {
+				return nil, errors.New("no operator config")
+			}
+			return nil, ErrHoldStack
+		},
+		Observe: func(_ context.Context, _ ClusterStackContext, o ClusterStackOutcome) { observed = o },
+	}
+	cfg := rootConfig{}
+	WithClusterStacks(gpu)(&cfg)
+
+	ops := operatorClusterStacks(cfg.clusterStacks)
+	if len(ops) != 1 || ops[0].Name != "gpu" {
+		t.Fatalf("operator stacks = %+v, want gpu", ops)
+	}
+	rc := &rest.Config{Host: "https://cp"}
+	if _, err := ops[0].Render(context.Background(), rc); !errors.Is(err, operator.ErrHoldStack) {
+		t.Fatalf("render = %v, want the operator's ErrHoldStack", err)
+	}
+	ops[0].Observe(context.Background(), rc, operator.ClusterStackOutcome{Files: []string{"gpu/a.yaml"}, Held: true})
+	if !observed.Held || len(observed.Files) != 1 {
+		t.Fatalf("observed %+v, want the operator's outcome", observed)
+	}
+}
+
+func TestImporterStacksRefuseAClusterStacksName(t *testing.T) {
+	staged := func(StackContext) (map[string][]byte, error) {
+		return map[string][]byte{"gpu/x.yaml": []byte("x")}, nil
+	}
+	_, err := importerStacks([]StackFunc{staged}, ClusterStack{Name: "gpu"})(cluster.StackContext{})
+	if err == nil || !strings.Contains(err.Error(), "cluster stack") {
+		t.Fatalf("a staged file under a cluster stack = %v, want a refusal", err)
 	}
 }

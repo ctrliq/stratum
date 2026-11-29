@@ -12,7 +12,7 @@ import (
 // runnable by hand for debugging. Flag parsing is disabled here:
 // operator.ParseFlags owns its own flag.FlagSet, and passing the
 // raw args straight through avoids cobra trying to interpret them itself.
-func newOperatorCommand() *cobra.Command {
+func newOperatorCommand(cfg rootConfig) *cobra.Command {
 	return &cobra.Command{
 		Use:                "operator",
 		Short:              "Run the CRD controllers",
@@ -22,6 +22,7 @@ func newOperatorCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			o.ClusterStacks = operatorClusterStacks(cfg.clusterStacks)
 			ctx, stop := interrupt.DerivedContext(cmd.Context())
 			defer stop()
 			err = operator.Run(ctx, o)

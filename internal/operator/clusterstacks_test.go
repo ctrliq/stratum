@@ -1,0 +1,231 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	clienttesting "k8s.io/client-go/testing"
+)
+
+func renderOf(files map[string]string, err error) func(context.Context, *rest.Config) (map[string][]byte, error) {
+	return func(context.Context, *rest.Config) (map[string][]byte, error) {
+		if err != nil {
+			return nil, err
+		}
+		out := map[string][]byte{}
+		for k, v := range files {
+			out[k] = []byte(v)
+		}
+		return out, nil
+	}
+}
+
+func withClusterStack(r *manifestReactor, s ClusterStack) {
+	r.d.clusterStacks = []ClusterStack{s}
+}
+
+func TestClusterStackIsAppliedAndRecordedUnderItsName(t *testing.T) {
+	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	var got ClusterStackOutcome
+	withClusterStack(r, ClusterStack{
+		Name:    "gpu",
+		Render:  renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system") + "---\n" + configMap("g2", "kube-system")}, nil),
+		Observe: func(_ context.Context, _ *rest.Config, o ClusterStackOutcome) { got = o },
+	})
+
+	r.reconcile(context.Background(), "10.0.0.1", "10.0.0.11")
+
+	for _, name := range []string{"g1", "g2"} {
+		if stack, _ := stackLabel(t, assertApplied(t, r, name)[0]); stack != "gpu" {
+			t.Errorf("%s: stack label %q, want gpu", name, stack)
+		}
+	}
+	if rec := record(t, r.dir); len(rec["gpu"]) != 2 || len(rec["alpha"]) != 1 {
+		t.Fatalf("record %+v, want gpu with g1 and g2 beside alpha", rec)
+	}
+	if got.Held || got.Err != nil || !slices.Equal(got.Files, []string{"gpu/one.yaml"}) {
+		t.Fatalf("outcome %+v, want gpu/one.yaml applied and not held", got)
+	}
+}
+
+func TestClusterStackReappliesOnlyOnChangeOrResync(t *testing.T) {
+	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	content := configMap("g1", "kube-system")
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: func(context.Context, *rest.Config) (map[string][]byte, error) {
+		return map[string][]byte{"gpu/one.yaml": []byte(content)}, nil
+	}})
+	ctx := context.Background()
+
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	r.reset()
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	if slices.Contains(r.patchNames(), "g1") {
+		t.Fatalf("unchanged cluster stack file re-applied: %v", r.patchNames())
+	}
+
+	r.ageLastApply("cluster:gpu/one.yaml", -2*manifestResync)
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	assertApplied(t, r, "g1")
+
+	r.reset()
+	content = configMap("g1", "kube-system") + "  extra: \"1\"\n"
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	assertApplied(t, r, "g1")
+}
+
+func TestHeldClusterStackKeepsItsObjectsWhileOtherStacksPrune(t *testing.T) {
+	cases := map[string]struct {
+		render  func(context.Context, *rest.Config) (map[string][]byte, error)
+		wantErr bool
+	}{
+		"ErrHoldStack":             {render: renderOf(nil, ErrHoldStack), wantErr: true},
+		"a render error":           {render: renderOf(nil, errors.New("bad spec")), wantErr: true},
+		"a file it may not return": {render: renderOf(map[string]string{"other/x.yaml": configMap("x", "kube-system")}, nil), wantErr: true},
+		"a file that fails to apply": {render: renderOf(map[string]string{
+			"gpu/one.yaml": configMap("boom", "kube-system"),
+		}, nil), wantErr: true},
+		"a file with no objects": {render: renderOf(map[string]string{"gpu/one.yaml": "# nothing\n"}, nil)},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := deployFixture(t, cp("cp1", "10.0.0.11"))
+			seedRecord(t, r.dir, map[string][]objRef{
+				"gpu":   {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "g-old"}},
+				"alpha": {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "a"}, {GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "b"}},
+			})
+			writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+			r.fakeDyn.PrependReactor("patch", "configmaps", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				if a.(clienttesting.PatchActionImpl).GetName() == "boom" {
+					return true, nil, apierrors.NewInternalError(errors.New("apply refused"))
+				}
+				return false, nil, nil
+			})
+			var got ClusterStackOutcome
+			withClusterStack(r, ClusterStack{Name: "gpu", Render: tc.render,
+				Observe: func(_ context.Context, _ *rest.Config, o ClusterStackOutcome) { got = o }})
+
+			r.reconcile(context.Background(), "10.0.0.1", "10.0.0.11")
+
+			if !slices.Equal(r.deleteNames(), []string{"b"}) {
+				t.Fatalf("deletes %v, want only b: the held gpu stack keeps g-old", r.deleteNames())
+			}
+			if rec := record(t, r.dir); !slices.ContainsFunc(rec["gpu"], func(o objRef) bool { return o.Name == "g-old" }) {
+				t.Fatalf("record under gpu %+v, want g-old kept", rec["gpu"])
+			}
+			if !got.Held || (got.Err != nil) != tc.wantErr {
+				t.Fatalf("outcome %+v, want held (error %v)", got, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestClusterStackRenderingNothingPrunesItsObjects(t *testing.T) {
+	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	seedRecord(t, r.dir, map[string][]objRef{"gpu": {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "g-old"}}})
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{}, nil)})
+
+	r.reconcile(context.Background(), "10.0.0.1", "10.0.0.11")
+
+	if !slices.Equal(r.deleteNames(), []string{"g-old"}) {
+		t.Fatalf("deletes %v, want g-old", r.deleteNames())
+	}
+}
+
+func TestStagedDirectoryNamedForAClusterStackIsSkipped(t *testing.T) {
+	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	writeManifest(t, filepath.Join(r.dir, "gpu", "staged.yaml"), configMap("staged", "kube-system"))
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}, nil)})
+
+	r.reconcile(context.Background(), "10.0.0.1", "10.0.0.11")
+
+	if slices.Contains(r.patchNames(), "staged") {
+		t.Fatalf("a staged file under the cluster stack's directory was applied: %v", r.patchNames())
+	}
+	assertApplied(t, r, "g1")
+}
+
+func TestClusterStackOnAnUnstagedDirectoryAppliesWithoutPruning(t *testing.T) {
+	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	seedRecord(t, r.dir, map[string][]objRef{"alpha": {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "a"}}})
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}, nil)})
+
+	r.reconcile(context.Background(), "10.0.0.1", "10.0.0.11")
+
+	assertApplied(t, r, "g1")
+	if len(r.deletes) != 0 {
+		t.Fatalf("an empty, unrecorded directory pruned %v", r.deleteNames())
+	}
+}
+
+func TestCheckClusterStacksRefusesBadRegistrations(t *testing.T) {
+	render := renderOf(nil, nil)
+	cases := map[string][]ClusterStack{
+		"not a label": {{Name: "GPU", Render: render}},
+		"bundled":     {{Name: "cilium", Render: render}},
+		"no Render":   {{Name: "gpu"}},
+		"twice":       {{Name: "gpu", Render: render}, {Name: "gpu", Render: render}},
+	}
+	for name, stacks := range cases {
+		if err := checkClusterStacks(stacks); err == nil {
+			t.Errorf("%s: accepted %+v", name, stacks)
+		}
+	}
+	if err := checkClusterStacks([]ClusterStack{{Name: "gpu", Render: render}}); err != nil {
+		t.Errorf("a valid stack refused: %v", err)
+	}
+}
+
+func TestClusterStackStateKeysDoNotCollideWithStagedFiles(t *testing.T) {
+	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}, nil)})
+	r.d.now = func() time.Time { return time.Unix(1_800_000_000, 0) }
+
+	r.reconcile(context.Background(), "10.0.0.1", "10.0.0.11")
+
+	for key := range r.d.state {
+		if strings.HasPrefix(key, "cluster:") && key != "cluster:gpu/one.yaml" {
+			t.Errorf("unexpected cluster state key %q", key)
+		}
+	}
+	if _, ok := r.stateFor("cluster:gpu/one.yaml"); !ok {
+		t.Fatal("no apply state recorded for the cluster stack file")
+	}
+}
+
+func TestHeldClusterStackKeepsWhatAnyNodeRecordedInTheClusterInventory(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t)
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
+		"cp1": {"alpha": {kubeCM("a"), kubeCM("b")}},
+		"cp2": {"gpu": {kubeCM("g-old")}},
+	}})
+	for _, name := range []string{"cp1", "cp2"} {
+		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(nil, ErrHoldStack)})
+
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+
+	if !slices.Equal(r.deleteNames(), []string{"b"}) {
+		t.Fatalf("deletes %v, want only b", r.deleteNames())
+	}
+	if !slices.ContainsFunc(clusterInventory(t, r.fakeCs).union(), func(o objRef) bool { return o.Name == "g-old" }) {
+		t.Fatal("the held stack's object left the inventory")
+	}
+}

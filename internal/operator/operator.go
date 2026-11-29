@@ -80,6 +80,9 @@ type Options struct {
 	// ClusterDomain is the cluster's DNS domain, for the dashboard's and the
 	// admission webhook's Service names.
 	ClusterDomain string
+	// ClusterStacks are rendered and applied by the leader each pass. Set by
+	// the embedding binary, not by a flag.
+	ClusterStacks []ClusterStack
 }
 
 // ParseFlags builds Options from `stratum operator` args.
@@ -144,7 +147,10 @@ func Run(ctx context.Context, o Options) error {
 	// state: one of each per Run, owned by the leader-loop steps below, so
 	// their apply state and cooldown are theirs alone and a restart starts
 	// clean.
-	deployer, err := newManifestDeployer(cfg, o.ManifestsDir)
+	if err := checkClusterStacks(o.ClusterStacks); err != nil {
+		return err
+	}
+	deployer, err := newManifestDeployer(cfg, o.ManifestsDir, o.ClusterStacks)
 	if err != nil {
 		return err
 	}

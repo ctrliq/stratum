@@ -142,6 +142,10 @@ type manifestDeployer struct {
 	// foreignRefs are the ones the file being applied declared.
 	foreignClasses map[string]bool
 	foreignRefs    []objRef
+	// cfg is handed to each cluster stack's Render and Observe.
+	cfg           *rest.Config
+	clusterStacks []ClusterStack
+	collided      map[string]bool
 }
 
 type manifestFileState struct {
@@ -155,7 +159,7 @@ type manifestFileState struct {
 // resolving it asks discovery, and the apiserver may not answer yet when the
 // operator starts. The node name is the instance's inventory identity, the
 // short hostname the kubelet registers as its Node name.
-func newManifestDeployer(cfg *rest.Config, dir string) (*manifestDeployer, error) {
+func newManifestDeployer(cfg *rest.Config, dir string, stacks []ClusterStack) (*manifestDeployer, error) {
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -180,6 +184,9 @@ func newManifestDeployer(cfg *rest.Config, dir string) (*manifestDeployer, error
 		now:   time.Now,
 		cs:    cs,
 		node:  node,
+
+		cfg:           cfg,
+		clusterStacks: stacks,
 	}, nil
 }
 
@@ -246,7 +253,7 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 	if desired != nil && !d.stagedTreeMatches(desired, files) {
 		return
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && len(d.clusterStacks) == 0 {
 		// The early return an empty directory has always made — unless the
 		// digest check above matched a desired record, which makes this empty
 		// tree the explicitly staged desired-empty generation: the pass then
@@ -270,7 +277,9 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 	now := d.now()
 	current := map[string][]objRef{} // stack -> refs present in files this pass
 	var loose []objRef               // refs present in loose files this pass
-	pruneReady := true
+	// An empty, unrecorded directory may not have been staged yet: its cluster
+	// stacks still apply, but the pass prunes nothing.
+	pruneReady := len(files) > 0 || desired != nil
 	api := lazyAPIServer(ctx, d, vip, selfIP)
 	inputs := lazyClusterInputs(ctx, d)
 	if desired != nil && desired.Inputs != nil {
@@ -278,6 +287,9 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 	}
 	for _, path := range files {
 		stack := stackOf(d.dir, path)
+		if d.skipCollision(stack, path) {
+			continue
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			log.Printf("manifests: read %s: %v", path, err)
@@ -342,6 +354,12 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 			d.state[path] = manifestFileState{sum: sum, lastApply: now}
 			log.Printf("manifests: applied %s (%d docs)", path, n)
 		}
+	}
+	for _, s := range d.clusterStacks {
+		refs, foreign, ok := d.applyClusterStack(ctx, s)
+		current[s.Name] = append(current[s.Name], refs...)
+		loose = append(loose, foreign...)
+		pruneReady = pruneReady && ok
 	}
 	if pruneReady {
 		d.pruneStacks(ctx, current, loose)

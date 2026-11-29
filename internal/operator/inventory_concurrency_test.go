@@ -168,7 +168,7 @@ func TestManifestInventoryUsesRegisteredNodeIdentity(t *testing.T) {
 	// host.NodeName supplies this short form even if the kernel hostname is
 	// fully qualified; the Node registers under the same short form.
 	inventoryHostname = func() (string, error) { return "registered-cp", nil }
-	d, err := newManifestDeployer(&rest.Config{Host: "https://127.0.0.1"}, t.TempDir())
+	d, err := newManifestDeployer(&rest.Config{Host: "https://127.0.0.1"}, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestManifestInventoryPropagatesNodeIdentityFailure(t *testing.T) {
 	t.Cleanup(func() { inventoryHostname = saved })
 	want := errors.New("hostname unavailable")
 	inventoryHostname = func() (string, error) { return "", want }
-	if _, err := newManifestDeployer(&rest.Config{Host: "https://127.0.0.1"}, t.TempDir()); !errors.Is(err, want) {
+	if _, err := newManifestDeployer(&rest.Config{Host: "https://127.0.0.1"}, t.TempDir(), nil); !errors.Is(err, want) {
 		t.Fatalf("constructor error = %v, want %v", err, want)
 	}
 }

@@ -80,6 +80,8 @@ type rootConfig struct {
 	toolSets []ToolSet
 	// stacks are contributed by importers through WithStacks. See stacks.go.
 	stacks []StackFunc
+	// clusterStacks are contributed through WithClusterStacks. See stacks.go.
+	clusterStacks []ClusterStack
 	// profiles are contributed by importers through WithProfiles. See profiles.go.
 	profiles []Profile
 }
@@ -192,7 +194,7 @@ what payload it carries, can stage that payload, and runs a node.`,
 		newStageCommand(),
 		newWhichCommand(),
 		newUpCommand(cfg),
-		newOperatorCommand(),
+		newOperatorCommand(cfg),
 		newTokenCommand(),
 		newCertsCommand(),
 		newSnapshotCommand(),
