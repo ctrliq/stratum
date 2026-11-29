@@ -17,7 +17,10 @@ import (
 	"github.com/ctrliq/stratum/internal/version"
 )
 
-func TestWithStacksReachesTheControlPlaneStart(t *testing.T) {
+// stubControlPlaneStart stubs `up` down to the control-plane start, which
+// renders the importer stacks into *rendered, and returns the temp dir.
+func stubControlPlaneStart(t *testing.T, rendered *map[string][]byte) string {
+	t.Helper()
 	tmp := t.TempDir()
 	for _, sw := range []struct {
 		p *string
@@ -47,15 +50,21 @@ func TestWithStacksReachesTheControlPlaneStart(t *testing.T) {
 	prepareControllerFn = func(context.Context, *cluster.ClusterConfig, string, *k8sutil.MaintenanceLease, func()) (*cluster.NodeState, error) {
 		return &cluster.NodeState{Role: "controller", Hostname: "cp1"}, nil
 	}
-	var got map[string][]byte
 	runControllerFn = func(context.Context, *cluster.ClusterConfig, *cluster.NodeState) error {
 		if cluster.ImporterStacks == nil {
 			return errors.New("the control-plane start has no importer stacks")
 		}
 		var err error
-		got, err = cluster.ImporterStacks(cluster.StackContext{ClusterDomain: "d", ServiceCIDR: "c"})
+		*rendered, err = cluster.ImporterStacks(cluster.StackContext{ClusterDomain: "d", ServiceCIDR: "c"})
 		return err
 	}
+
+	return tmp
+}
+
+func TestWithStacksReachesTheControlPlaneStart(t *testing.T) {
+	var got map[string][]byte
+	tmp := stubControlPlaneStart(t, &got)
 
 	var seen StackContext
 	root := NewRootCommand(WithStacks(func(c StackContext) (map[string][]byte, error) {
@@ -71,6 +80,24 @@ func TestWithStacksReachesTheControlPlaneStart(t *testing.T) {
 	}
 	if want := (StackContext{ClusterDomain: "d", ServiceCIDR: "c"}); seen != want {
 		t.Errorf("the importer saw %+v, want %+v", seen, want)
+	}
+}
+
+func TestUpRefusesAStagedFileUnderAClusterStack(t *testing.T) {
+	var got map[string][]byte
+	tmp := stubControlPlaneStart(t, &got)
+
+	root := NewRootCommand(
+		WithStacks(func(StackContext) (map[string][]byte, error) {
+			return map[string][]byte{"addon/a.yaml": []byte("a")}, nil
+		}),
+		WithClusterStacks(ClusterStack{Name: "addon", Render: func(context.Context, ClusterStackContext) (map[string][]byte, error) {
+			return nil, ErrHoldStack
+		}}),
+	)
+	root.SetArgs([]string{"up", "--config", writeEmptyConfig(t, tmp)})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "is a cluster stack") {
+		t.Fatalf("up = %v, want the staged file under cluster stack addon refused", err)
 	}
 }
 
@@ -102,6 +129,7 @@ func TestImporterStacksMergesAndRefusesDuplicates(t *testing.T) {
 
 func TestWithClusterStacksReachTheOperator(t *testing.T) {
 	var observed ClusterStackOutcome
+	var observedCfg *rest.Config
 	gpu := ClusterStack{
 		Name: "gpu",
 		Render: func(_ context.Context, c ClusterStackContext) (map[string][]byte, error) {
@@ -110,14 +138,25 @@ func TestWithClusterStacksReachTheOperator(t *testing.T) {
 			}
 			return nil, ErrHoldStack
 		},
-		Observe: func(_ context.Context, _ ClusterStackContext, o ClusterStackOutcome) { observed = o },
+		Observe: func(_ context.Context, c ClusterStackContext, o ClusterStackOutcome) {
+			observedCfg, observed = c.Config, o
+		},
 	}
-	cfg := rootConfig{}
-	WithClusterStacks(gpu)(&cfg)
+	oldRun := runOperatorFn
+	t.Cleanup(func() { runOperatorFn = oldRun })
+	var ops []operator.ClusterStack
+	runOperatorFn = func(_ context.Context, o operator.Options) error {
+		ops = o.ClusterStacks
+		return nil
+	}
+	root := NewRootCommand(WithClusterStacks(gpu))
+	root.SetArgs([]string{"operator"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("operator = %v", err)
+	}
 
-	ops := operatorClusterStacks(cfg.clusterStacks)
 	if len(ops) != 1 || ops[0].Name != "gpu" {
-		t.Fatalf("operator stacks = %+v, want gpu", ops)
+		t.Fatalf("the operator command passed stacks %+v, want gpu", ops)
 	}
 	rc := &rest.Config{Host: "https://cp"}
 	if _, err := ops[0].Render(context.Background(), rc); !errors.Is(err, operator.ErrHoldStack) {
@@ -126,6 +165,9 @@ func TestWithClusterStacksReachTheOperator(t *testing.T) {
 	ops[0].Observe(context.Background(), rc, operator.ClusterStackOutcome{Files: []string{"gpu/a.yaml"}, Held: true})
 	if !observed.Held || len(observed.Files) != 1 {
 		t.Fatalf("observed %+v, want the operator's outcome", observed)
+	}
+	if observedCfg != rc {
+		t.Fatalf("Observe saw config %p, want the operator's %p", observedCfg, rc)
 	}
 }
 
