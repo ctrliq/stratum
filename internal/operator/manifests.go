@@ -824,7 +824,7 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 				complete = false
 				continue
 			}
-			if err := d.deleteRef(ctx, id, gvr); err != nil {
+			if err := d.pruneRef(ctx, stack, id, gvr); err != nil {
 				log.Printf("manifests: prune %s %s/%s (stack %s): %v", r.GVK, r.Namespace, r.Name, stack, err)
 				// Keep it in the record so the next pass retries the delete.
 				retry = append(retry, r)
@@ -913,7 +913,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// deleted this pass: the object is gone and this reference
 					// leaves the entry with it.
 				default:
-					if derr := d.deleteRef(ctx, id, gvr); derr != nil {
+					if derr := d.pruneRef(ctx, stack, id, gvr); derr != nil {
 						log.Printf("manifests: prune %s %s/%s (node %s, stack %s): %v", r.GVK, r.Namespace, r.Name, node, stack, derr)
 						retained = append(retained, r)
 						complete = false
@@ -1032,6 +1032,26 @@ func (d *manifestDeployer) updateLooseOwnership(inv *pruneInventory, current map
 			}
 		}
 	}
+}
+
+// pruneRef deletes the object a recorded ref of stack stands for. A cluster
+// stack's ref is recorded before its object is applied, so the record alone
+// does not prove the stack applied it: an object that exists without the
+// stack's label was never applied by the stack, and is left where it is while
+// its ref leaves the record.
+func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource) error {
+	if d.isClusterStack(stack) {
+		obj, err := d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return err
+		case obj.GetLabels()[group+"/stack"] != stack:
+			log.Printf("manifests: %s %s/%s is recorded for cluster stack %s and does not carry its label; the stack never applied it, so it is left in place", id.gr, id.namespace, id.name, stack)
+			return nil
+		}
+	}
+	return d.deleteRef(ctx, id, gvr)
 }
 
 // deleteRef deletes the object a resolved ref stands for, at the effective

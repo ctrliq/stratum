@@ -184,7 +184,7 @@ func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack
 			out.Files = append(out.Files, rel)
 			continue
 		}
-		recorded, rerr := d.recordRefs(ctx, map[string][]objRef{s.Name: r})
+		recorded, rerr := d.recordRefs(ctx, map[string][]objRef{s.Name: r}, false)
 		if rerr != nil {
 			delete(d.state, key)
 			log.Printf("manifests: cluster stack %s: %s is not applied: its objects could not be recorded: %v (held this pass)", s.Name, rel, rerr)
@@ -275,17 +275,18 @@ func (d *manifestDeployer) recordClusterStacks(ctx context.Context, current map[
 			declared[s.Name] = current[s.Name]
 		}
 	}
-	if _, err := d.recordRefs(ctx, declared); err != nil {
+	if _, err := d.recordRefs(ctx, declared, true); err != nil {
 		log.Printf("manifests: record the cluster stacks' objects: %v", err)
 	}
 }
 
 // recordRefs adds declared to this node's prune record, the cluster inventory
 // or, before there is one, the local record, and returns the refs the record
-// did not hold. A stack's declaration takes an object back from a loose file's
-// handoff, as it does on a pruning pass. A record that already holds every
-// ref is not written.
-func (d *manifestDeployer) recordRefs(ctx context.Context, declared map[string][]objRef) (map[string][]objRef, error) {
+// did not hold. With reclaim, the declaration takes an object back from a
+// loose file's handoff, as it does on a pruning pass; a record made before
+// the apply leaves the handoff alone, since the apply may not happen. A
+// record that already holds every ref is not written.
+func (d *manifestDeployer) recordRefs(ctx context.Context, declared map[string][]objRef, reclaim bool) (map[string][]objRef, error) {
 	if len(declared) == 0 {
 		return nil, nil
 	}
@@ -324,7 +325,7 @@ func (d *manifestDeployer) recordRefs(ctx context.Context, declared map[string][
 	}
 	owned := d.keepSet(declared, nil)
 	handedOff := func(inv pruneInventory) bool {
-		return slices.ContainsFunc(inv.Unowned, func(o inventoryObject) bool {
+		return reclaim && slices.ContainsFunc(inv.Unowned, func(o inventoryObject) bool {
 			return owned[objIdentity{gr: o.Resource, namespace: o.Namespace, name: o.Name}]
 		})
 	}
@@ -335,9 +336,11 @@ func (d *manifestDeployer) recordRefs(ctx context.Context, declared map[string][
 	err = writeInventory(ctx, d.cs, func(inv pruneInventory) pruneInventory {
 		added = missing(inv.Nodes[d.node])
 		inv.addNode(d.node, declared)
-		inv.Unowned = slices.DeleteFunc(slices.Clone(inv.Unowned), func(o inventoryObject) bool {
-			return owned[objIdentity{gr: o.Resource, namespace: o.Namespace, name: o.Name}]
-		})
+		if reclaim {
+			inv.Unowned = slices.DeleteFunc(slices.Clone(inv.Unowned), func(o inventoryObject) bool {
+				return owned[objIdentity{gr: o.Resource, namespace: o.Namespace, name: o.Name}]
+			})
+		}
 		return inv
 	})
 	return added, err

@@ -759,3 +759,54 @@ func TestClusterStackDoesNotRecordAnObjectWhoseApplyFailed(t *testing.T) {
 		t.Fatalf("deletes %v, want only g1: g2 was never applied", r.deleteNames())
 	}
 }
+
+func TestClusterStackPruneLeavesAnObjectTheStackNeverApplied(t *testing.T) {
+	foreign := labelled("v1", "ConfigMap", "kube-system", "foreign", "")
+	foreign.SetLabels(nil)
+	r := deployFixture(t, cp("cp1", "10.0.0.11"), foreign, labelled("v1", "ConfigMap", "kube-system", "mine", "gpu"))
+	seedRecord(t, r.dir, map[string][]objRef{"alpha": {kubeCM("a")}, "gpu": {kubeCM("foreign"), kubeCM("mine")}})
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{}, nil)})
+
+	r.reconcile(context.Background(), "10.0.0.1", "10.0.0.11")
+
+	if !slices.Equal(r.deleteNames(), []string{"mine"}) {
+		t.Fatalf("deletes %v, want only mine: foreign is recorded for the stack and does not carry its label", r.deleteNames())
+	}
+	if rec := readPruneRecord(r.dir)["gpu"]; len(rec) != 0 {
+		t.Fatalf("the record still holds %+v under gpu", rec)
+	}
+}
+
+func TestClusterStackWhoseApplyFailsLeavesALooseFilesHandoff(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t)
+	handoff := func(name string) inventoryObject {
+		return inventoryObject{Resource: schema.GroupResource{Resource: "configmaps"}, Namespace: "kube-system", Name: name}
+	}
+	seedInventory(t, r.fakeCs, pruneInventory{
+		Nodes:   map[string]map[string][]objRef{r.d.node: {"alpha": {kubeCM("a")}}},
+		Unowned: []inventoryObject{handoff("g1")},
+	})
+	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(r.d.node), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	r.failNextPatchOf = "g1"
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}, nil)})
+
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+
+	inv := clusterInventory(t, r.fakeCs)
+	if !slices.Equal(inv.Unowned, []inventoryObject{handoff("g1")}) {
+		t.Fatalf("handoffs %+v after an apply that failed, want g1 still handed off", inv.Unowned)
+	}
+	if slices.ContainsFunc(inv.union(), func(o objRef) bool { return o.Name == "g1" }) {
+		t.Fatalf("the inventory records g1, which was never applied: %+v", inv.Nodes)
+	}
+
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	if inv := clusterInventory(t, r.fakeCs); len(inv.Unowned) != 0 || !slices.Contains(inv.Nodes[r.d.node]["gpu"], kubeCM("g1")) {
+		t.Fatalf("after the apply succeeds: handoffs %+v, record %+v; want g1 taken back and recorded", inv.Unowned, inv.Nodes)
+	}
+}
