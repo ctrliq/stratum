@@ -23,7 +23,9 @@ import (
 var ErrHoldStack = errors.New("hold the stack as it is")
 
 // ClusterStack is a stack the operator leader renders from cluster state each
-// pass and applies and prunes like a staged one.
+// pass and applies and prunes like a staged one. Render and Observe run on the
+// deployer pass and share its deadline (perIterationTimeout) with every other
+// stack.
 type ClusterStack struct {
 	Name    string
 	Render  func(ctx context.Context, cfg *rest.Config) (map[string][]byte, error)
@@ -32,8 +34,10 @@ type ClusterStack struct {
 
 // ClusterStackOutcome is what one pass did with a ClusterStack. Files are the
 // files the pass applied or found unchanged. Held reports that nothing of the
-// stack was pruned, and Err says why, naming each file that held it. Pruned
-// reports that the pass deleted everything no stack declares any longer.
+// stack was pruned, and Err says why, naming each file that held it: Err is
+// non-nil exactly when Held is true. Pruned reports that the pass deleted what
+// the stack no longer renders; it is false when the stack was held, when the
+// pass's pruning was suspended, and while a delete waits for a retry.
 type ClusterStackOutcome struct {
 	Files  []string
 	Held   bool
@@ -73,7 +77,8 @@ func (d *manifestDeployer) isClusterStack(name string) bool {
 // The file is not applied, but the objects it declares stay in the pass's
 // keep-set for as long as it is on disk, so registering a cluster stack never
 // deletes what a directory of the same name applied. ok is false when the
-// file cannot be read or decoded: the pass has not seen its intent.
+// file cannot be read or decoded, or declares no objects: the pass has not
+// seen its intent.
 func (d *manifestDeployer) collidingFile(ctx context.Context, stack, path string) (refs []objRef, ok bool) {
 	if !d.collided[path] {
 		if d.collided == nil {
@@ -87,9 +92,15 @@ func (d *manifestDeployer) collidingFile(ctx context.Context, stack, path string
 		log.Printf("manifests: read %s: %v", path, err)
 		return nil, false
 	}
-	refs, _, err = d.applyManifestFile(ctx, data, stack, false)
+	refs, n, err := d.applyManifestFile(ctx, data, stack, false)
 	if err != nil {
 		log.Printf("manifests: %s does not decode (pruning suspended this pass)", path)
+		return nil, false
+	}
+	if n == 0 {
+		// A file caught mid-write declares nothing yet; pruning on it would
+		// delete what it declared before, as it would for a staged file.
+		log.Printf("manifests: %s declares no objects (pruning suspended this pass)", path)
 		return nil, false
 	}
 	return refs, true
@@ -217,8 +228,8 @@ func (d *manifestDeployer) keepHeld(current map[string][]objRef, record map[stri
 }
 
 // recordClusterStacks adds the refs the cluster stacks declared to this
-// node's prune record on a pass that does not prune, so an object applied on
-// such a pass is still known to a later one. A stack's declaration takes an
+// node's prune record on a pass whose prune did not finish, so an object
+// applied on such a pass is still known to a later one. A stack's declaration takes an
 // object back from a loose file's handoff, as it does on a pruning pass. It
 // deletes nothing and drops no ref.
 func (d *manifestDeployer) recordClusterStacks(ctx context.Context, current map[string][]objRef) {
@@ -248,10 +259,16 @@ func (d *manifestDeployer) recordClusterStacks(ctx context.Context, current map[
 		}
 		b, merr := json.MarshalIndent(record, "", "  ")
 		if merr != nil {
+			log.Printf("manifests: record the cluster stacks' objects: %v", merr)
 			return
 		}
-		if werr := os.WriteFile(idx+".tmp", b, 0o644); werr == nil {
-			_ = os.Rename(idx+".tmp", idx)
+		if werr := os.WriteFile(idx+".tmp", b, 0o644); werr != nil {
+			log.Printf("manifests: record the cluster stacks' objects: %v", werr)
+			return
+		}
+		if rerr := os.Rename(idx+".tmp", idx); rerr != nil {
+			_ = os.Remove(idx + ".tmp")
+			log.Printf("manifests: record the cluster stacks' objects: %v", rerr)
 		}
 	case err != nil:
 		log.Printf("manifests: record the cluster stacks' objects: %v", err)

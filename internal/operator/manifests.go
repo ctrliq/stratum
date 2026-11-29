@@ -374,7 +374,12 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 	}
 	pruned := pruneReady && d.pruneStacks(ctx, current, loose)
 	d.holding = nil
-	if !pruneReady {
+	// Any pass that did not finish its prune records what the cluster
+	// stacks applied: a prune can stop before it writes a record (a node list
+	// that fails, an inventory write that fails), and a stack renders from
+	// cluster state, so the next pass may no longer declare what this one
+	// applied. After a prune that wrote its record this adds nothing.
+	if !pruned {
 		d.recordClusterStacks(ctx, current)
 	}
 	for i, s := range d.clusterStacks {
