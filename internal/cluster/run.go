@@ -32,6 +32,7 @@ import (
 	"github.com/ctrliq/stratum/internal/objstore"
 	"github.com/ctrliq/stratum/internal/operator"
 	"github.com/ctrliq/stratum/internal/runtime"
+	"github.com/ctrliq/stratum/internal/stackpath"
 	"github.com/ctrliq/stratum/internal/staticpod"
 	"github.com/ctrliq/stratum/internal/supervisor"
 	"github.com/ctrliq/stratum/internal/version"
@@ -397,7 +398,7 @@ func refuseForeignRuntimeClassFiles() error {
 // never the staging's to delete). An emptied stack directory goes with its
 // files, like removeStaleImporterFiles's.
 func removeStaleBundledFiles(stacks map[string][]byte) error {
-	for _, stack := range bundledStacks {
+	for _, stack := range stackpath.Bundled {
 		var files []string
 		for _, pat := range []string{"*.yaml", "*.yml"} {
 			matches, err := filepath.Glob(filepath.Join(version.ManifestsDir, stack, pat))
