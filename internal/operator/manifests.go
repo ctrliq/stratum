@@ -147,9 +147,6 @@ type manifestDeployer struct {
 	clusterStacks []ClusterStack
 	collided      map[string]bool
 	heldStacks    map[string]bool
-	// holding names the cluster stacks held on the pass being pruned: the
-	// prune keeps everything its own inventory snapshot records for them.
-	holding map[string]bool
 }
 
 type manifestFileState struct {
@@ -269,7 +266,7 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 			log.Printf("manifests: client init: %v", err)
 			return
 		}
-		d.pruneStacks(ctx, map[string][]objRef{}, nil)
+		d.pruneStacks(ctx, map[string][]objRef{}, nil, nil)
 		return
 	}
 
@@ -363,22 +360,21 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 		}
 	}
 	outcomes := make([]ClusterStackOutcome, len(d.clusterStacks))
-	d.holding = map[string]bool{}
+	held := map[string]bool{}
 	for i, s := range d.clusterStacks {
 		refs, out := d.applyClusterStack(ctx, s)
 		current[s.Name] = appendUniqueRefs(current[s.Name], refs)
 		outcomes[i] = out
 		if out.Held {
-			d.holding[s.Name] = true
+			held[s.Name] = true
 		}
 	}
-	pruned := pruneReady && d.pruneStacks(ctx, current, loose)
-	d.holding = nil
-	// Any pass that did not finish its prune records what the cluster
-	// stacks applied: a prune can stop before it writes a record (a node list
-	// that fails, an inventory write that fails), and a stack renders from
+	pruned := pruneReady && d.pruneStacks(ctx, current, loose, held)
+	// Any pass whose prune did not finish and write its record records what
+	// the cluster stacks applied: a prune can stop before it writes a record
+	// (a node list that fails) or fail to write it, and a stack renders from
 	// cluster state, so the next pass may no longer declare what this one
-	// applied. After a prune that wrote its record this adds nothing.
+	// applied.
 	if !pruned {
 		d.recordClusterStacks(ctx, current)
 	}
@@ -760,19 +756,22 @@ func (d *manifestDeployer) keepSet(current map[string][]objRef, loose []objRef) 
 // declares, then record the keep-set. The cluster inventory drives pruning;
 // before migration opens, the legacy local record retains that responsibility.
 // An unreadable cluster inventory suspends pruning. It reports whether the
-// prune is complete: false when pruning was suspended, or when a recorded
-// object could not be resolved or deleted and stays recorded for a retry.
-func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][]objRef, loose []objRef) bool {
+// prune is complete: false when pruning was suspended, when a recorded
+// object could not be resolved or deleted and stays recorded for a retry, or
+// when the record of the pass could not be written. held names the cluster
+// stacks held this pass: what is recorded for them is neither deleted nor
+// dropped from the record, and is not counted as declared.
+func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][]objRef, loose []objRef, held map[string]bool) bool {
 	inv, err := loadInventory(ctx, d.cs)
 	switch {
 	case apierrors.IsNotFound(err):
 		// No inventory yet: this node's record is all the cluster knows.
-		return d.pruneLocalRecord(ctx, current, loose)
+		return d.pruneLocalRecord(ctx, current, loose, held)
 	case err != nil:
 		log.Printf("manifests: prune inventory: %v (pruning suspended this pass)", err)
 		return false
 	default:
-		return d.pruneClusterInventory(ctx, inv, current, loose)
+		return d.pruneClusterInventory(ctx, inv, current, loose, held)
 	}
 }
 
@@ -785,10 +784,9 @@ func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][
 // its namespace explicit survives the very pass that applies it under its new
 // shape. Loose-file objects join the keep-set but never the record: loose
 // files stay apply-only, so the record owns nothing on their behalf.
-func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[string][]objRef, loose []objRef) bool {
+func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[string][]objRef, loose []objRef, held map[string]bool) bool {
 	idxPath := filepath.Join(d.dir, appliedRecordName)
 	prev := readPruneRecord(d.dir)
-	d.keepHeld(current, prev)
 	if len(loose) > 0 {
 		// Late migration can otherwise revive historical ownership after a
 		// loose file is removed. Persist the handoff in the shared inventory
@@ -804,9 +802,11 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 			log.Printf("manifests: persist loose-file ownership handoff: %v (local inventory retained; pruning suspended)", err)
 			return false
 		}
-		return d.pruneClusterInventory(ctx, migrated, current, loose)
+		return d.pruneClusterInventory(ctx, migrated, current, loose, held)
 	}
 	keep := d.keepSet(current, loose)
+	kept := d.heldRefs(held, keep, prev)
+	d.keepRefs(keep, kept)
 
 	complete := true
 	for stack, oldRefs := range prev {
@@ -838,11 +838,26 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 		}
 	}
 
-	b, err := json.MarshalIndent(current, "", "  ")
-	if err == nil {
-		if werr := os.WriteFile(idxPath+".tmp", b, 0o644); werr == nil {
-			_ = os.Rename(idxPath+".tmp", idxPath)
-		}
+	record := make(map[string][]objRef, len(current)+len(kept))
+	for stack, refs := range current {
+		record[stack] = refs
+	}
+	for stack, refs := range kept {
+		record[stack] = appendUniqueRefs(append([]objRef(nil), record[stack]...), refs)
+	}
+	b, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		log.Printf("manifests: write prune record: %v", err)
+		return false
+	}
+	if err := os.WriteFile(idxPath+".tmp", b, 0o644); err != nil {
+		log.Printf("manifests: write prune record: %v", err)
+		return false
+	}
+	if err := os.Rename(idxPath+".tmp", idxPath); err != nil {
+		_ = os.Remove(idxPath + ".tmp")
+		log.Printf("manifests: write prune record: %v", err)
+		return false
 	}
 	return complete
 }
@@ -858,14 +873,11 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 // is deleted — a control plane that has not contributed may hold the only
 // record of objects this pass cannot see — but the pass still publishes its
 // keep-set as this node's entry, so the migration can close.
-func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneInventory, current map[string][]objRef, loose []objRef) bool {
+func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneInventory, current map[string][]objRef, loose []objRef, held map[string]bool) bool {
 	nodes, err := controlPlaneNodes(ctx, d.cs)
 	if err != nil {
 		log.Printf("manifests: prune inventory: list control-plane nodes: %v (pruning suspended this pass)", err)
 		return false
-	}
-	for _, node := range sortedStringKeys(inv.Nodes) {
-		d.keepHeld(current, inv.Nodes[node])
 	}
 	d.updateLooseOwnership(&inv, current, loose)
 	if !inv.migrationComplete(nodes) {
@@ -881,6 +893,13 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	}
 
 	keep := d.keepSet(current, loose)
+	kept := map[string][]objRef{}
+	for _, node := range sortedStringKeys(inv.Nodes) {
+		for stack, refs := range d.heldRefs(held, keep, inv.Nodes[node]) {
+			kept[stack] = appendUniqueRefs(kept[stack], refs)
+		}
+	}
+	d.keepRefs(keep, kept)
 	complete := true
 	deleted := map[objIdentity]bool{}
 	for _, node := range sortedStringKeys(inv.Nodes) {
@@ -961,10 +980,23 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 				own[stack] = appendUniqueRefs(own[stack], []objRef{r})
 			}
 		}
+		released := map[objIdentity]bool{}
+		for _, o := range fresh.Unowned {
+			released[objIdentity{gr: o.Resource, namespace: o.Namespace, name: o.Name}] = true
+		}
+		for stack, refs := range kept {
+			for _, r := range refs {
+				if id, _, err := d.resolveRef(r); err == nil && released[id] {
+					continue
+				}
+				own[stack] = appendUniqueRefs(own[stack], []objRef{r})
+			}
+		}
 		fresh.Nodes[d.node] = own
 		return fresh
 	}); err != nil {
 		log.Printf("manifests: write prune inventory: %v", err)
+		return false
 	}
 	return complete
 }

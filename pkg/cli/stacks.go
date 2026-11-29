@@ -74,10 +74,11 @@ type ClusterStackContext struct {
 // Files are the files the pass applied or found unchanged; it is empty when
 // Render held the stack. Held reports that nothing of the stack was pruned,
 // and Err says why, naming each file that held it: Err is non-nil exactly
-// when Held is true. Pruned reports that the
-// pass deleted what the stack no longer renders; it is false when the stack
-// was held, when anything suspended the pass's pruning, and while any
-// object the pass should delete is still waiting for a retry.
+// when Held is true. Pruned reports that the pass deleted what the stack no
+// longer renders and recorded what it applied; it is false when the stack
+// was held, when anything suspended the pass's pruning, while any object the
+// pass should delete is still waiting for a retry, and when the pass could
+// not write its record.
 type ClusterStackOutcome struct {
 	Files  []string
 	Held   bool
@@ -101,7 +102,8 @@ type ClusterStackOutcome struct {
 //
 // Observe, when set, runs on the leader after the pass has applied and
 // pruned. Neither Render nor Observe runs on a pass that stops before
-// applying anything: one with no manifests directory, one that cannot read
+// applying anything, such as one with no manifests directory, one that
+// cannot reach API discovery or list the staged files, one that cannot read
 // the migration record or the desired generation, or one whose staged files
 // do not match the recorded generation.
 //

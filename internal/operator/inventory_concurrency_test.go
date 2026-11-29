@@ -34,13 +34,13 @@ func TestPrunePreservesConcurrentMigrationContribution(t *testing.T) {
 		t.Fatalf("local evidence not retired: %v", err)
 	}
 	current := map[string][]objRef{"current": {kubeCM("kept")}}
-	r.d.pruneClusterInventory(ctx, snapshot, current, nil)
+	r.d.pruneClusterInventory(ctx, snapshot, current, nil, nil)
 	inv := clusterInventory(t, r.fakeCs)
 	if !slices.Contains(inv.union(), legacy) {
 		t.Fatalf("concurrent contribution lost: inventory %+v, deletes %v", inv, r.deleteNames())
 	}
 	// A later pass can now discover and delete the no-longer-desired object.
-	r.d.pruneClusterInventory(ctx, inv, current, nil)
+	r.d.pruneClusterInventory(ctx, inv, current, nil, nil)
 	if got := r.deleteNames(); len(got) != 1 || got[0] != legacy.Name {
 		t.Fatalf("deletes %v, want exactly %s", got, legacy.Name)
 	}
@@ -145,7 +145,7 @@ func TestLooseOwnershipSurvivesRemovalOfItsOriginalAPIVersion(t *testing.T) {
 	seedInventory(t, r.fakeCs, pruneInventory{Recovery: true, Nodes: map[string]map[string][]objRef{
 		"cp1": {}, "cp2": {"old-stack": {old}},
 	}})
-	r.d.pruneClusterInventory(ctx, clusterInventory(t, r.fakeCs), nil, []objRef{old})
+	r.d.pruneClusterInventory(ctx, clusterInventory(t, r.fakeCs), nil, []objRef{old}, nil)
 
 	// The original API version disappears before another controller migrates
 	// its record of the same resource, now using v2 and an explicit namespace.
@@ -156,7 +156,7 @@ func TestLooseOwnershipSurvivesRemovalOfItsOriginalAPIVersion(t *testing.T) {
 	if err := publishInventory(ctx, r.fakeCs, "cp2", map[string][]objRef{"old-stack": {newRef}}); err != nil {
 		t.Fatal(err)
 	}
-	r.d.pruneClusterInventory(ctx, clusterInventory(t, r.fakeCs), nil, nil)
+	r.d.pruneClusterInventory(ctx, clusterInventory(t, r.fakeCs), nil, nil, nil)
 	if got := r.deleteNames(); len(got) != 0 {
 		t.Fatalf("an API version change revived pruning ownership: deleted %v", got)
 	}

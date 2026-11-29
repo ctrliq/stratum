@@ -36,8 +36,9 @@ type ClusterStack struct {
 // files the pass applied or found unchanged. Held reports that nothing of the
 // stack was pruned, and Err says why, naming each file that held it: Err is
 // non-nil exactly when Held is true. Pruned reports that the pass deleted what
-// the stack no longer renders; it is false when the stack was held, when the
-// pass's pruning was suspended, and while a delete waits for a retry.
+// the stack no longer renders and recorded what it applied; it is false when
+// the stack was held, when the pass's pruning was suspended, while a delete
+// waits for a retry, and when the pass could not write its record.
 type ClusterStackOutcome struct {
 	Files  []string
 	Held   bool
@@ -141,8 +142,8 @@ func (d *manifestDeployer) observeClusterStack(ctx context.Context, s ClusterSta
 }
 
 // applyClusterStack renders s, applies its files under s.Name and returns the
-// refs the stack declares this pass. The prune keeps what is recorded for a
-// held stack as well: see holding.
+// refs the stack declares this pass: those of each file that is unchanged or
+// applied, and of a file whose apply failed, those applied before the failure.
 func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack) (refs []objRef, out ClusterStackOutcome) {
 	files, err := renderClusterStack(ctx, d.cfg, s)
 	rendered := err == nil
@@ -172,19 +173,23 @@ func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack
 			held = append(held, fmt.Errorf("%s declares no objects", rel))
 			continue
 		}
-		refs = appendUniqueRefs(refs, r)
 		sum := sha256.Sum256(data)
 		prev, seen := d.state[key]
 		if seen && prev.sum == sum && now.Sub(prev.lastApply) < manifestResync {
+			refs = appendUniqueRefs(refs, r)
 			out.Files = append(out.Files, rel)
 			continue
 		}
-		if _, _, aerr := d.applyManifestFile(ctx, data, s.Name, true); aerr != nil {
+		if tried, _, aerr := d.applyManifestFile(ctx, data, s.Name, true); aerr != nil {
+			if len(tried) > 0 {
+				refs = appendUniqueRefs(refs, tried[:len(tried)-1])
+			}
 			delete(d.state, key)
 			log.Printf("manifests: cluster stack %s: apply %s: %v (held this pass)", s.Name, rel, aerr)
 			held = append(held, fmt.Errorf("apply %s: %w", rel, aerr))
 			continue
 		}
+		refs = appendUniqueRefs(refs, r)
 		out.Files = append(out.Files, rel)
 		if d.yielded {
 			delete(d.state, key)
@@ -218,12 +223,27 @@ func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack
 	return refs, out
 }
 
-// keepHeld adds what record holds for each held stack to current, so the
-// prune that reads record deletes nothing of a held stack and records it
-// again.
-func (d *manifestDeployer) keepHeld(current map[string][]objRef, record map[string][]objRef) {
-	for stack := range d.holding {
-		current[stack] = appendUniqueRefs(current[stack], record[stack])
+// heldRefs returns what record holds for each held stack and the pass does
+// not declare. The refs stay out of what the pass declares, so a held stack
+// claims no object back from a loose file.
+func (d *manifestDeployer) heldRefs(held map[string]bool, declared map[objIdentity]bool, record map[string][]objRef) map[string][]objRef {
+	out := map[string][]objRef{}
+	for stack := range held {
+		for _, r := range record[stack] {
+			if id, _, err := d.resolveRef(r); err == nil && declared[id] {
+				continue
+			}
+			out[stack] = appendUniqueRefs(out[stack], []objRef{r})
+		}
+	}
+	return out
+}
+
+// keepRefs adds the objects refs name to keep, so the prune deletes none of
+// them.
+func (d *manifestDeployer) keepRefs(keep map[objIdentity]bool, refs map[string][]objRef) {
+	for id := range d.keepSet(refs, nil) {
+		keep[id] = true
 	}
 }
 
