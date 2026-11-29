@@ -7,16 +7,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 
-	"k8s.io/apimachinery/pkg/util/validation"
-
-	"github.com/ctrliq/stratum/internal/addons"
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/netcfg"
+	"github.com/ctrliq/stratum/internal/stackpath"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -31,9 +27,6 @@ type StackContext struct {
 // start removes the files an earlier start staged for an importer.
 var ImporterStacks func(StackContext) (map[string][]byte, error)
 
-// bundledStacks are the stack names writeBundles can stage itself.
-var bundledStacks = []string{"crds", "node-mark", "cilium", "coredns", "local-path", "dashboard", addons.RuntimeClassStack}
-
 // importerIndex records the files importer stacks staged, so a later start can remove the ones no longer returned.
 const importerIndex = ".importer-stacks.json"
 
@@ -46,30 +39,11 @@ func renderImporterStacks(st *NodeState) (map[string][]byte, error) {
 		return nil, fmt.Errorf("render the importer's stacks: %w", err)
 	}
 	for rel := range stacks {
-		if err := checkImporterPath(rel); err != nil {
+		if err := stackpath.Check(rel); err != nil {
 			return nil, err
 		}
 	}
 	return stacks, nil
-}
-
-func checkImporterPath(rel string) error {
-	stack, file, ok := strings.Cut(rel, "/")
-	switch {
-	case !ok || path.Clean(rel) != rel || strings.Contains(file, "/"):
-		return fmt.Errorf("importer stack file %q: want <stack>/<file>.yaml", rel)
-	case stack == "" || strings.HasPrefix(stack, ".") || strings.HasPrefix(file, "."):
-		return fmt.Errorf("importer stack file %q: names may not be empty or start with a dot", rel)
-	case len(validation.IsDNS1123Label(stack)) > 0:
-		// The deployer labels each object with its stack name.
-		return fmt.Errorf("importer stack file %q: the stack name must be a DNS-1123 label: %s",
-			rel, strings.Join(validation.IsDNS1123Label(stack), "; "))
-	case !strings.HasSuffix(file, ".yaml") && !strings.HasSuffix(file, ".yml"):
-		return fmt.Errorf("importer stack file %q: the deployer applies only .yaml and .yml files", rel)
-	case slices.Contains(bundledStacks, stack):
-		return fmt.Errorf("importer stack file %q: %q is a bundled stack", rel, stack)
-	}
-	return nil
 }
 
 // removeStaleImporterFiles deletes files an earlier start staged for an
@@ -87,7 +61,7 @@ func removeStaleImporterFiles(current map[string][]byte) error {
 		}
 	}
 	for _, rel := range prev {
-		if _, keep := current[rel]; keep || checkImporterPath(rel) != nil {
+		if _, keep := current[rel]; keep || stackpath.Check(rel) != nil {
 			continue
 		}
 		file := filepath.Join(version.ManifestsDir, rel)

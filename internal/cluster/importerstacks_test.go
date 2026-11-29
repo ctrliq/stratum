@@ -10,6 +10,7 @@ import (
 
 	"github.com/ctrliq/stratum/internal/addons"
 	"github.com/ctrliq/stratum/internal/netcfg/netdefault"
+	"github.com/ctrliq/stratum/internal/stackpath"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -28,7 +29,7 @@ func importerFiles(t *testing.T) []string {
 	t.Helper()
 	var got []string
 	for _, rel := range sortedStacks(stagedStacks(t, version.ManifestsDir)) {
-		if stack, _, _ := strings.Cut(rel, "/"); !slices.Contains(bundledStacks, stack) {
+		if stack, _, _ := strings.Cut(rel, "/"); !slices.Contains(stackpath.Bundled, stack) {
 			got = append(got, rel)
 		}
 	}

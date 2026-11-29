@@ -54,6 +54,7 @@ func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceMaxBytes(maxBytes int64
 func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceMaxEntries(maxEntries int) github.com/ctrliq/stratum/pkg/cli.BackupEvidenceOption
 func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceMaxTime(maxTime time.Duration) github.com/ctrliq/stratum/pkg/cli.BackupEvidenceOption
 func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceNode(node string) github.com/ctrliq/stratum/pkg/cli.BackupEvidenceOption
+func github.com/ctrliq/stratum/pkg/cli.WithClusterStacks(stacks ...github.com/ctrliq/stratum/pkg/cli.ClusterStack) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithComponentVersions(v github.com/ctrliq/stratum/pkg/cli.ComponentVersions) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithProfiles(ps ...github.com/ctrliq/stratum/pkg/cli.Profile) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithStacks(f github.com/ctrliq/stratum/pkg/cli.StackFunc) github.com/ctrliq/stratum/pkg/cli.Option
@@ -76,6 +77,9 @@ type github.com/ctrliq/stratum/pkg/cli.BackupPolicy struct{State github.com/ctrl
 type github.com/ctrliq/stratum/pkg/cli.BackupPolicyState string
 type github.com/ctrliq/stratum/pkg/cli.BackupProvenance string
 type github.com/ctrliq/stratum/pkg/cli.BackupRemoteCatalog struct{Copies []github.com/ctrliq/stratum/pkg/cli.BackupArtifact; Old []github.com/ctrliq/stratum/pkg/cli.BackupArtifact; Complete bool; Warnings []string}
+type github.com/ctrliq/stratum/pkg/cli.ClusterStack struct{Name string; Render func(context.Context, github.com/ctrliq/stratum/pkg/cli.ClusterStackContext) (map[string][]byte, error); Observe func(context.Context, github.com/ctrliq/stratum/pkg/cli.ClusterStackContext, github.com/ctrliq/stratum/pkg/cli.ClusterStackOutcome)}
+type github.com/ctrliq/stratum/pkg/cli.ClusterStackContext struct{Config *k8s.io/client-go/rest.Config}
+type github.com/ctrliq/stratum/pkg/cli.ClusterStackOutcome struct{Files []string; Held bool; Err error; Pruned bool}
 type github.com/ctrliq/stratum/pkg/cli.ComponentVersions struct{Containerd string; Runc string; KubeVip string; Cilium string; CoreDNS string; Konnectivity string}
 type github.com/ctrliq/stratum/pkg/cli.ErrExitCode struct{Code int}
 type github.com/ctrliq/stratum/pkg/cli.ErrUsage struct{<private>}
@@ -98,4 +102,5 @@ type github.com/ctrliq/stratum/pkg/cli.StackFunc func(github.com/ctrliq/stratum/
 type github.com/ctrliq/stratum/pkg/cli.Tier int
 type github.com/ctrliq/stratum/pkg/cli.ToolSet interface{Name() string; Register(*github.com/ctrliq/stratum/pkg/cli.Registrar)}
 var github.com/ctrliq/stratum/pkg/cli.ErrCheckFailed error
+var github.com/ctrliq/stratum/pkg/cli.ErrHoldStack error
 var github.com/ctrliq/stratum/pkg/cli.ErrNoCommand error
