@@ -1004,7 +1004,7 @@ func TestRestoreEffectsCoverTheInventory(t *testing.T) {
 		"restoreWorkloads", "seedKubectl", "baseKubectl", "restoreStaticPod",
 		"restoreStaticPodExists", "restoreRemoveAll",
 	}
-	durationFields := []string{"kubectlCallTimeout", "healthzWindow", "rolloutWait"}
+	durationFields := []string{"kubectlCallTimeout", "healthzWindow", "rolloutWait", "restartRetry"}
 	fields := map[string]reflect.StructField{}
 	ty := reflect.TypeOf(restoreEffects{})
 	for i := 0; i < ty.NumField(); i++ {
@@ -1077,7 +1077,7 @@ func TestRestoreEffectVariablesAreGone(t *testing.T) {
 		"restoreKubelet", "restoreOperator", "compsStatus", "compsRestart",
 		"restoreWorkloads", "seedKubectl", "baseKubectl", "restoreStaticPod",
 		"restoreStaticPodExists", "restoreRemoveAll", "restoreMoveDir",
-		"kubectlCallTimeout", "healthzWindow", "rolloutWait",
+		"kubectlCallTimeout", "healthzWindow", "rolloutWait", "restartRetry",
 	}
 	declared := map[string]string{} // variable name -> declaring file
 	files, _ := parseProduction(t)
