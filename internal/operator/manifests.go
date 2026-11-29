@@ -755,7 +755,8 @@ func (d *manifestDeployer) keepSet(current map[string][]objRef, loose []objRef) 
 // declares, then record the keep-set. The cluster inventory drives pruning;
 // before migration opens, the legacy local record retains that responsibility.
 // An unreadable cluster inventory suspends pruning. It reports whether the
-// pass reached its deletes: false when pruning was suspended.
+// prune is complete: false when pruning was suspended, or when a recorded
+// object could not be resolved or deleted and stays recorded for a retry.
 func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][]objRef, loose []objRef) bool {
 	inv, err := loadInventory(ctx, d.cs)
 	switch {
@@ -802,6 +803,7 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 	}
 	keep := d.keepSet(current, loose)
 
+	complete := true
 	for stack, oldRefs := range prev {
 		var retry []objRef
 		for _, r := range oldRefs {
@@ -814,12 +816,14 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 				// pass rather than guess at what to delete.
 				log.Printf("manifests: prune %s %s/%s (stack %s): resolve: %v", r.GVK, r.Namespace, r.Name, stack, err)
 				retry = append(retry, r)
+				complete = false
 				continue
 			}
 			if err := d.deleteRef(ctx, id, gvr); err != nil {
 				log.Printf("manifests: prune %s %s/%s (stack %s): %v", r.GVK, r.Namespace, r.Name, stack, err)
 				// Keep it in the record so the next pass retries the delete.
 				retry = append(retry, r)
+				complete = false
 				continue
 			}
 			log.Printf("manifests: pruned %s %s/%s (removed from stack %s)", r.GVK, r.Namespace, r.Name, stack)
@@ -835,7 +839,7 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 			_ = os.Rename(idxPath+".tmp", idxPath)
 		}
 	}
-	return true
+	return complete
 }
 
 // pruneClusterInventory drives pruning from the cluster inventory once the
@@ -872,6 +876,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	}
 
 	keep := d.keepSet(current, loose)
+	complete := true
 	deleted := map[objIdentity]bool{}
 	for _, node := range sortedStringKeys(inv.Nodes) {
 		entry := inv.Nodes[node]
@@ -886,6 +891,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// pass rather than guess at what to delete.
 					log.Printf("manifests: prune %s %s/%s (node %s, stack %s): resolve: %v", r.GVK, r.Namespace, r.Name, node, stack, err)
 					retained = append(retained, r)
+					complete = false
 				case keep[id]:
 					retained = append(retained, r)
 				case deleted[id]:
@@ -896,6 +902,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					if derr := d.deleteRef(ctx, id, gvr); derr != nil {
 						log.Printf("manifests: prune %s %s/%s (node %s, stack %s): %v", r.GVK, r.Namespace, r.Name, node, stack, derr)
 						retained = append(retained, r)
+						complete = false
 						continue
 					}
 					deleted[id] = true
@@ -954,7 +961,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	}); err != nil {
 		log.Printf("manifests: write prune inventory: %v", err)
 	}
-	return true
+	return complete
 }
 
 // updateLooseOwnership remembers apply-only handoffs independently of node

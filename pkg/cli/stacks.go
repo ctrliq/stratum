@@ -75,7 +75,8 @@ type ClusterStackContext struct {
 // Render held the stack. Held reports that nothing of the stack was pruned,
 // and Err says why, naming each file that held it. Pruned reports that the
 // pass deleted what the stack no longer renders; it is false when the stack
-// was held or anything else suspended the pass's pruning.
+// was held, when anything suspended the pass's pruning, and while any
+// object the pass should delete is still waiting for a retry.
 type ClusterStackOutcome struct {
 	Files  []string
 	Held   bool

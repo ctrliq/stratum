@@ -32,7 +32,7 @@ type ClusterStack struct {
 // ClusterStackOutcome is what one pass did with a ClusterStack. Files are the
 // files the pass applied or found unchanged. Held reports that nothing of the
 // stack was pruned, and Err says why, naming each file that held it. Pruned
-// reports that the pass deleted what the stack no longer renders.
+// reports that the pass deleted everything no stack declares any longer.
 type ClusterStackOutcome struct {
 	Files  []string
 	Held   bool

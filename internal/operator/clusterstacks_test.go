@@ -155,6 +155,41 @@ func TestClusterStackRenderingNothingPrunesItsObjects(t *testing.T) {
 	}
 }
 
+func TestClusterStackIsNotPrunedWhileADeleteWaitsForARetry(t *testing.T) {
+	ctx := context.Background()
+	for name, seed := range map[string]func(*testing.T, *manifestReactor){
+		"local record": func(t *testing.T, r *manifestReactor) {
+			seedRecord(t, r.dir, map[string][]objRef{"gpu": {kubeCM("g-old")}})
+		},
+		"cluster inventory": func(t *testing.T, r *manifestReactor) {
+			seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{r.d.node: {"gpu": {kubeCM("g-old")}}}})
+			if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(r.d.node), metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := deployFixture(t)
+			seed(t, r)
+			writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+			r.failNextDeleteOf = "g-old"
+			var got ClusterStackOutcome
+			withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{}, nil),
+				Observe: func(_ context.Context, _ *rest.Config, o ClusterStackOutcome) { got = o }})
+
+			r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+			if got.Held || got.Pruned {
+				t.Fatalf("outcome %+v with a failed delete, want neither held nor pruned", got)
+			}
+
+			r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+			if !got.Pruned {
+				t.Fatalf("outcome %+v after the delete succeeds, want pruned", got)
+			}
+		})
+	}
+}
+
 func TestStagedDirectoryNamedForAClusterStackIsSkipped(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
 	seedRecord(t, r.dir, map[string][]objRef{"gpu": {kubeCM("staged"), kubeCM("g-old")}})
