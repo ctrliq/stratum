@@ -56,6 +56,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -824,11 +825,15 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 				complete = false
 				continue
 			}
-			if err := d.pruneRef(ctx, stack, id, gvr); err != nil {
+			deleted, err := d.pruneRef(ctx, stack, id, gvr)
+			if err != nil {
 				log.Printf("manifests: prune %s %s/%s (stack %s): %v", r.GVK, r.Namespace, r.Name, stack, err)
 				// Keep it in the record so the next pass retries the delete.
 				retry = append(retry, r)
 				complete = false
+				continue
+			}
+			if !deleted {
 				continue
 			}
 			log.Printf("manifests: pruned %s %s/%s (removed from stack %s)", r.GVK, r.Namespace, r.Name, stack)
@@ -892,6 +897,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	d.keepRefs(keep, kept)
 	complete := true
 	deleted := map[objIdentity]bool{}
+	left := map[string]map[string][]objRef{}
 	for _, node := range sortedStringKeys(inv.Nodes) {
 		entry := inv.Nodes[node]
 		for _, stack := range sortedStringKeys(entry) {
@@ -913,10 +919,21 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// deleted this pass: the object is gone and this reference
 					// leaves the entry with it.
 				default:
-					if derr := d.pruneRef(ctx, stack, id, gvr); derr != nil {
+					gone, derr := d.pruneRef(ctx, stack, id, gvr)
+					if derr != nil {
 						log.Printf("manifests: prune %s %s/%s (node %s, stack %s): %v", r.GVK, r.Namespace, r.Name, node, stack, derr)
 						retained = append(retained, r)
 						complete = false
+						continue
+					}
+					if !gone {
+						// Left in place: only this reference leaves its entry.
+						// Another stack's reference to the same object still
+						// decides whether it is deleted.
+						if left[node] == nil {
+							left[node] = map[string][]objRef{}
+						}
+						left[node][stack] = append(left[node][stack], r)
 						continue
 					}
 					deleted[id] = true
@@ -937,11 +954,14 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	// concurrent writer's entry survives instead of being clobbered.
 	if err := writeInventory(ctx, d.cs, func(fresh pruneInventory) pruneInventory {
 		d.updateLooseOwnership(&fresh, current, loose)
-		for _, entry := range fresh.Nodes {
+		for node, entry := range fresh.Nodes {
 			for stack, refs := range entry {
 				retained := make([]objRef, 0, len(refs))
 				for _, r := range refs {
 					if id, _, err := d.resolveRef(r); err == nil && deleted[id] {
+						continue
+					}
+					if slices.Contains(left[node][stack], r) {
 						continue
 					}
 					retained = append(retained, r)
@@ -1038,20 +1058,24 @@ func (d *manifestDeployer) updateLooseOwnership(inv *pruneInventory, current map
 // stack's ref is recorded before its object is applied, so the record alone
 // does not prove the stack applied it: an object that exists without the
 // stack's label was never applied by the stack, and is left where it is while
-// its ref leaves the record.
-func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource) error {
+// its ref leaves the record. deleted is false for that object: only this ref
+// is settled, and another stack's ref to the same object still stands.
+func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource) (deleted bool, err error) {
 	if d.isClusterStack(stack) {
 		obj, err := d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
 		switch {
 		case apierrors.IsNotFound(err):
 		case err != nil:
-			return err
+			return false, err
 		case obj.GetLabels()[group+"/stack"] != stack:
 			log.Printf("manifests: %s %s/%s is recorded for cluster stack %s and does not carry its label; the stack never applied it, so it is left in place", id.gr, id.namespace, id.name, stack)
-			return nil
+			return false, nil
 		}
 	}
-	return d.deleteRef(ctx, id, gvr)
+	if err := d.deleteRef(ctx, id, gvr); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // deleteRef deletes the object a resolved ref stands for, at the effective

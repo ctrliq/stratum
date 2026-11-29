@@ -14,6 +14,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -808,5 +809,32 @@ func TestClusterStackWhoseApplyFailsLeavesALooseFilesHandoff(t *testing.T) {
 	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
 	if inv := clusterInventory(t, r.fakeCs); len(inv.Unowned) != 0 || !slices.Contains(inv.Nodes[r.d.node]["gpu"], kubeCM("g1")) {
 		t.Fatalf("after the apply succeeds: handoffs %+v, record %+v; want g1 taken back and recorded", inv.Unowned, inv.Nodes)
+	}
+}
+
+func TestClusterStackRefLeftInPlaceDoesNotSettleAnotherStacksRef(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t,
+		labelled("v1", "ConfigMap", "kube-system", "moved", "zeta"),
+		&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "kube-system", "name": "foreign"}}})
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
+		"cp1": {"alpha": {kubeCM("a")}, "gpu": {kubeCM("moved"), kubeCM("foreign")}},
+		"cp2": {"zeta": {kubeCM("moved")}},
+	}})
+	for _, name := range []string{"cp1", "cp2"} {
+		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{}, nil)})
+
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+
+	if !slices.Equal(r.deleteNames(), []string{"moved"}) {
+		t.Fatalf("deletes %v, want only moved: zeta's ref still authorizes its delete, and foreign was never applied", r.deleteNames())
+	}
+	if left := clusterInventory(t, r.fakeCs).union(); slices.ContainsFunc(left, func(o objRef) bool { return o.Name == "moved" || o.Name == "foreign" }) {
+		t.Fatalf("the inventory still records %+v", left)
 	}
 }
