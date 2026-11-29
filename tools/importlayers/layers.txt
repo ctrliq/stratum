@@ -72,6 +72,7 @@ layer3 github.com/ctrliq/stratum/internal/k8sutil
 layer3 github.com/ctrliq/stratum/internal/maintlease
 layer3 github.com/ctrliq/stratum/internal/bootstrap
 layer3 github.com/ctrliq/stratum/internal/addons
+layer3 github.com/ctrliq/stratum/internal/stackpath
 
 # Layer 4 — orchestration and domain services: multi-step node or cluster
 # operations (static-pod manifests, payload component config, control-plane
