@@ -52,7 +52,7 @@ func importerStacks(fs []StackFunc, clusterStacks ...ClusterStack) func(cluster.
 			}
 			for rel, content := range stacks {
 				if stack, _, _ := strings.Cut(rel, "/"); rendered[stack] {
-					return nil, fmt.Errorf("importer stack file %s: %q is a cluster stack", rel, stack)
+					return nil, fmt.Errorf("importer stack file %q: %q is a cluster stack", rel, stack)
 				}
 				if _, dup := all[rel]; dup {
 					return nil, fmt.Errorf("two importer stack functions return %s", rel)
@@ -73,7 +73,8 @@ type ClusterStackContext struct {
 // ClusterStackOutcome is what one operator pass did with a ClusterStack.
 // Files are the files the pass applied or found unchanged; it is empty when
 // Render held the stack. Held reports that nothing of the stack was pruned,
-// and Err says why, naming each file that held it. Pruned reports that the
+// and Err says why, naming each file that held it: Err is non-nil exactly
+// when Held is true. Pruned reports that the
 // pass deleted what the stack no longer renders; it is false when the stack
 // was held, when anything suspended the pass's pruning, and while any
 // object the pass should delete is still waiting for a retry.
@@ -94,12 +95,19 @@ type ClusterStackOutcome struct {
 // not decode, declares no objects or fails to apply holds the stack too, but
 // the stack's other files are still applied.
 //
-// A map with no files, nil included, prunes everything the stack applied.
-// Return ErrHoldStack until there is state to render from.
+// A map with no files, nil included, lets the next pass that prunes delete
+// everything the stack applied (see ClusterStackOutcome.Pruned). Return
+// ErrHoldStack until there is state to render from.
 //
 // Observe, when set, runs on the leader after the pass has applied and
-// pruned. A pass that applies nothing at all, such as one whose staged files
-// do not match the recorded generation, calls neither Render nor Observe.
+// pruned. Neither Render nor Observe runs on a pass that stops before
+// applying anything: one with no manifests directory, one that cannot read
+// the migration record or the desired generation, or one whose staged files
+// do not match the recorded generation.
+//
+// Render and Observe run on the leader's deployer pass and share its
+// 30-second deadline with the staged files and every other cluster stack;
+// they have no deadline of their own, so keep them fast and honour ctx.
 //
 // Name follows the StackFunc rules, and no StackFunc may return files under
 // it. A bad Name, a repeated one or a nil Render fails the start. A leader
