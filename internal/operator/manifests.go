@@ -146,6 +146,7 @@ type manifestDeployer struct {
 	cfg           *rest.Config
 	clusterStacks []ClusterStack
 	collided      map[string]bool
+	heldStacks    map[string]bool
 }
 
 type manifestFileState struct {
@@ -287,7 +288,10 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 	}
 	for _, path := range files {
 		stack := stackOf(d.dir, path)
-		if d.skipCollision(stack, path) {
+		if stack != "" && d.isClusterStack(stack) {
+			refs, ok := d.collidingFile(ctx, stack, path)
+			current[stack] = append(current[stack], refs...)
+			pruneReady = pruneReady && ok
 			continue
 		}
 		data, err := os.ReadFile(path)
@@ -355,14 +359,17 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 			log.Printf("manifests: applied %s (%d docs)", path, n)
 		}
 	}
-	for _, s := range d.clusterStacks {
-		refs, foreign, ok := d.applyClusterStack(ctx, s)
-		current[s.Name] = append(current[s.Name], refs...)
-		loose = append(loose, foreign...)
+	outcomes := make([]ClusterStackOutcome, len(d.clusterStacks))
+	for i, s := range d.clusterStacks {
+		refs, out, ok := d.applyClusterStack(ctx, s)
+		current[s.Name] = appendUniqueRefs(current[s.Name], refs)
+		outcomes[i] = out
 		pruneReady = pruneReady && ok
 	}
-	if pruneReady {
-		d.pruneStacks(ctx, current, loose)
+	pruned := pruneReady && d.pruneStacks(ctx, current, loose)
+	for i, s := range d.clusterStacks {
+		outcomes[i].Pruned = pruned && !outcomes[i].Held
+		d.observeClusterStack(ctx, s, outcomes[i])
 	}
 }
 
@@ -737,17 +744,19 @@ func (d *manifestDeployer) keepSet(current map[string][]objRef, loose []objRef) 
 // pruneStacks closes a complete successful pass: delete what no file now
 // declares, then record the keep-set. The cluster inventory drives pruning;
 // before migration opens, the legacy local record retains that responsibility.
-// An unreadable cluster inventory suspends pruning.
-func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][]objRef, loose []objRef) {
+// An unreadable cluster inventory suspends pruning. It reports whether the
+// pass reached its deletes: false when pruning was suspended.
+func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][]objRef, loose []objRef) bool {
 	inv, err := loadInventory(ctx, d.cs)
 	switch {
 	case apierrors.IsNotFound(err):
 		// No inventory yet: this node's record is all the cluster knows.
-		d.pruneLocalRecord(ctx, current, loose)
+		return d.pruneLocalRecord(ctx, current, loose)
 	case err != nil:
 		log.Printf("manifests: prune inventory: %v (pruning suspended this pass)", err)
+		return false
 	default:
-		d.pruneClusterInventory(ctx, inv, current, loose)
+		return d.pruneClusterInventory(ctx, inv, current, loose)
 	}
 }
 
@@ -760,7 +769,7 @@ func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][
 // its namespace explicit survives the very pass that applies it under its new
 // shape. Loose-file objects join the keep-set but never the record: loose
 // files stay apply-only, so the record owns nothing on their behalf.
-func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[string][]objRef, loose []objRef) {
+func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[string][]objRef, loose []objRef) bool {
 	idxPath := filepath.Join(d.dir, appliedRecordName)
 	prev := readPruneRecord(d.dir)
 	if len(loose) > 0 {
@@ -776,10 +785,9 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 			return inv
 		}); err != nil {
 			log.Printf("manifests: persist loose-file ownership handoff: %v (local inventory retained; pruning suspended)", err)
-			return
+			return false
 		}
-		d.pruneClusterInventory(ctx, migrated, current, loose)
-		return
+		return d.pruneClusterInventory(ctx, migrated, current, loose)
 	}
 	keep := d.keepSet(current, loose)
 
@@ -816,6 +824,7 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 			_ = os.Rename(idxPath+".tmp", idxPath)
 		}
 	}
+	return true
 }
 
 // pruneClusterInventory drives pruning from the cluster inventory once the
@@ -829,11 +838,11 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 // is deleted — a control plane that has not contributed may hold the only
 // record of objects this pass cannot see — but the pass still publishes its
 // keep-set as this node's entry, so the migration can close.
-func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneInventory, current map[string][]objRef, loose []objRef) {
+func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneInventory, current map[string][]objRef, loose []objRef) bool {
 	nodes, err := controlPlaneNodes(ctx, d.cs)
 	if err != nil {
 		log.Printf("manifests: prune inventory: list control-plane nodes: %v (pruning suspended this pass)", err)
-		return
+		return false
 	}
 	d.updateLooseOwnership(&inv, current, loose)
 	if !inv.migrationComplete(nodes) {
@@ -845,7 +854,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 			log.Printf("manifests: publish inventory: %v", perr)
 		}
 		log.Printf("manifests: pruning suspended until every control plane has published its inventory")
-		return
+		return false
 	}
 
 	keep := d.keepSet(current, loose)
@@ -931,6 +940,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	}); err != nil {
 		log.Printf("manifests: write prune inventory: %v", err)
 	}
+	return true
 }
 
 // updateLooseOwnership remembers apply-only handoffs independently of node

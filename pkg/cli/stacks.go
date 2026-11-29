@@ -70,22 +70,40 @@ type ClusterStackContext struct {
 	Config *rest.Config
 }
 
-// ClusterStackOutcome is what one operator pass did with a ClusterStack: the
-// files Render returned, whether the stack was held, and the error that held it.
+// ClusterStackOutcome is what one operator pass did with a ClusterStack.
+// Files are the files the pass applied or found unchanged; it is empty when
+// Render held the stack. Held reports that nothing of the stack was pruned,
+// and Err says why, naming each file that held it. Pruned reports that the
+// pass deleted what the stack no longer renders; it is false when the stack
+// was held or anything else suspended the pass's pruning.
 type ClusterStackOutcome struct {
-	Files []string
-	Held  bool
-	Err   error
+	Files  []string
+	Held   bool
+	Err    error
+	Pruned bool
 }
 
 // A ClusterStack is a manifest stack the operator leader renders from cluster
-// state on every pass, then applies and prunes like a staged stack. Render
-// returns files keyed "<Name>/<file>.yaml". The stack is held, nothing of it
-// applied or pruned, when Render returns an error (ErrHoldStack to hold
-// without logging one), a file fails to apply, or a file declares no objects.
-// An empty map prunes everything the stack applied. Observe, when set, runs
-// after each pass on the leader. Name follows the StackFunc rules, and no
-// StackFunc may return files under it.
+// state, then applies and prunes like a staged stack. Render returns files
+// keyed "<Name>/<file>.yaml".
+//
+// A held stack has nothing of it pruned. Render holds the whole stack, with
+// nothing applied, when it returns an error (ErrHoldStack to hold without
+// logging one), panics, or returns a key outside "<Name>/". A file that does
+// not decode, declares no objects or fails to apply holds the stack too, but
+// the stack's other files are still applied.
+//
+// A map with no files, nil included, prunes everything the stack applied.
+// Return ErrHoldStack until there is state to render from.
+//
+// Observe, when set, runs on the leader after the pass has applied and
+// pruned. A pass that applies nothing at all, such as one whose staged files
+// do not match the recorded generation, calls neither Render nor Observe.
+//
+// Name follows the StackFunc rules, and no StackFunc may return files under
+// it. A bad Name, a repeated one or a nil Render fails the start. A leader
+// running a binary without the stack prunes the stack's objects, so upgrade
+// every control plane before the stack first renders.
 type ClusterStack struct {
 	Name    string
 	Render  func(context.Context, ClusterStackContext) (map[string][]byte, error)
@@ -100,6 +118,10 @@ func WithClusterStacks(stacks ...ClusterStack) Option {
 	return func(c *rootConfig) {
 		c.clusterStacks = append(c.clusterStacks, stacks...)
 	}
+}
+
+func checkClusterStacks(stacks []ClusterStack) error {
+	return operator.CheckClusterStacks(operatorClusterStacks(stacks))
 }
 
 func operatorClusterStacks(stacks []ClusterStack) []operator.ClusterStack {

@@ -54,6 +54,9 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 					"If the stratum unit runs this with an empty --config, rewrite it: %s. Nothing on this host was changed",
 					cluster.DefaultConfigPath, unitConfigHint)
 			}
+			if err := checkClusterStacks(cfg.clusterStacks); err != nil {
+				return err
+			}
 			// Before any host write: an unstamped build renders unpullable
 			// :unknown images (refuseUnstampedBuild has the full why).
 			if err := refuseUnstampedBuild("stratum up"); err != nil {

@@ -138,3 +138,21 @@ func TestImporterStacksRefuseAClusterStacksName(t *testing.T) {
 		t.Fatalf("a staged file under a cluster stack = %v, want a refusal", err)
 	}
 }
+
+func TestUpRefusesABadClusterStack(t *testing.T) {
+	render := func(context.Context, ClusterStackContext) (map[string][]byte, error) { return nil, nil }
+	cases := map[string][]ClusterStack{
+		"no Render":   {{Name: "gpu"}},
+		"not a label": {{Name: "GPU", Render: render}},
+		"bundled":     {{Name: "cilium", Render: render}},
+		"twice":       {{Name: "gpu", Render: render}, {Name: "gpu", Render: render}},
+	}
+	for name, stacks := range cases {
+		cfg := rootConfig{}
+		WithClusterStacks(stacks...)(&cfg)
+		cmd := newUpCommand(cfg)
+		if err := cmd.RunE(cmd, nil); err == nil || !strings.Contains(err.Error(), "cluster stack") {
+			t.Errorf("%s: up = %v, want the cluster stack refused", name, err)
+		}
+	}
+}

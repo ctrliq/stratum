@@ -147,7 +147,7 @@ func Run(ctx context.Context, o Options) error {
 	// state: one of each per Run, owned by the leader-loop steps below, so
 	// their apply state and cooldown are theirs alone and a restart starts
 	// clean.
-	if err := checkClusterStacks(o.ClusterStacks); err != nil {
+	if err := CheckClusterStacks(o.ClusterStacks); err != nil {
 		return err
 	}
 	deployer, err := newManifestDeployer(cfg, o.ManifestsDir, o.ClusterStacks)
