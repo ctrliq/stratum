@@ -144,6 +144,10 @@ func (d *manifestDeployer) observeClusterStack(ctx context.Context, s ClusterSta
 // applyClusterStack renders s, applies its files under s.Name and returns the
 // refs the stack declares this pass: those of each file that is unchanged or
 // applied, and of a file whose apply failed, those applied before the failure.
+// A file's refs are recorded before it is applied, and it is not applied when
+// they cannot be: an object applied and recorded nowhere could never be
+// pruned. Refs recorded for objects the apply then did not reach are taken
+// out of the record again.
 func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack) (refs []objRef, out ClusterStackOutcome) {
 	files, err := renderClusterStack(ctx, d.cfg, s)
 	rendered := err == nil
@@ -180,9 +184,22 @@ func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack
 			out.Files = append(out.Files, rel)
 			continue
 		}
+		recorded, rerr := d.recordRefs(ctx, map[string][]objRef{s.Name: r})
+		if rerr != nil {
+			delete(d.state, key)
+			log.Printf("manifests: cluster stack %s: %s is not applied: its objects could not be recorded: %v (held this pass)", s.Name, rel, rerr)
+			held = append(held, fmt.Errorf("record the objects of %s before applying it: %w", rel, rerr))
+			continue
+		}
 		if tried, _, aerr := d.applyManifestFile(ctx, data, s.Name, true); aerr != nil {
+			var applied []objRef
 			if len(tried) > 0 {
-				refs = appendUniqueRefs(refs, tried[:len(tried)-1])
+				applied = tried[:len(tried)-1]
+			}
+			refs = appendUniqueRefs(refs, applied)
+			unapplied := slices.DeleteFunc(slices.Clone(recorded[s.Name]), func(x objRef) bool { return slices.Contains(applied, x) })
+			if ferr := d.forgetRefs(ctx, map[string][]objRef{s.Name: unapplied}); ferr != nil {
+				log.Printf("manifests: cluster stack %s: take the objects %s did not apply out of the record: %v", s.Name, rel, ferr)
 			}
 			delete(d.state, key)
 			log.Printf("manifests: cluster stack %s: apply %s: %v (held this pass)", s.Name, rel, aerr)
@@ -248,10 +265,9 @@ func (d *manifestDeployer) keepRefs(keep map[objIdentity]bool, refs map[string][
 }
 
 // recordClusterStacks adds the refs the cluster stacks declared to this
-// node's prune record on a pass whose prune did not finish, so an object
-// applied on such a pass is still known to a later one. A stack's declaration takes an
-// object back from a loose file's handoff, as it does on a pruning pass. It
-// deletes nothing and drops no ref.
+// node's prune record on a pass whose prune did not finish. Each file's refs
+// were recorded before it was applied; this covers a record a later write of
+// the pass replaced. It deletes nothing and drops no ref.
 func (d *manifestDeployer) recordClusterStacks(ctx context.Context, current map[string][]objRef) {
 	declared := map[string][]objRef{}
 	for _, s := range d.clusterStacks {
@@ -259,49 +275,124 @@ func (d *manifestDeployer) recordClusterStacks(ctx context.Context, current map[
 			declared[s.Name] = current[s.Name]
 		}
 	}
+	if _, err := d.recordRefs(ctx, declared); err != nil {
+		log.Printf("manifests: record the cluster stacks' objects: %v", err)
+	}
+}
+
+// recordRefs adds declared to this node's prune record, the cluster inventory
+// or, before there is one, the local record, and returns the refs the record
+// did not hold. A stack's declaration takes an object back from a loose file's
+// handoff, as it does on a pruning pass. A record that already holds every
+// ref is not written.
+func (d *manifestDeployer) recordRefs(ctx context.Context, declared map[string][]objRef) (map[string][]objRef, error) {
 	if len(declared) == 0 {
-		return
+		return nil, nil
+	}
+	missing := func(record map[string][]objRef) map[string][]objRef {
+		added := map[string][]objRef{}
+		for stack, refs := range declared {
+			for _, r := range refs {
+				if !slices.Contains(record[stack], r) {
+					added[stack] = append(added[stack], r)
+				}
+			}
+		}
+		return added
+	}
+	inv, err := loadInventory(ctx, d.cs)
+	switch {
+	case apierrors.IsNotFound(err):
+		idx := filepath.Join(d.dir, appliedRecordName)
+		record, rerr := readMigrationRecord(idx)
+		if rerr != nil && !os.IsNotExist(rerr) {
+			return nil, rerr
+		}
+		added := missing(record)
+		if len(added) == 0 {
+			return nil, nil
+		}
+		if record == nil {
+			record = map[string][]objRef{}
+		}
+		for stack, refs := range added {
+			record[stack] = append(record[stack], refs...)
+		}
+		return added, writeLocalRecord(idx, record)
+	case err != nil:
+		return nil, err
+	}
+	owned := d.keepSet(declared, nil)
+	handedOff := func(inv pruneInventory) bool {
+		return slices.ContainsFunc(inv.Unowned, func(o inventoryObject) bool {
+			return owned[objIdentity{gr: o.Resource, namespace: o.Namespace, name: o.Name}]
+		})
+	}
+	added := missing(inv.Nodes[d.node])
+	if len(added) == 0 && !handedOff(inv) {
+		return nil, nil
+	}
+	err = writeInventory(ctx, d.cs, func(inv pruneInventory) pruneInventory {
+		added = missing(inv.Nodes[d.node])
+		inv.addNode(d.node, declared)
+		inv.Unowned = slices.DeleteFunc(slices.Clone(inv.Unowned), func(o inventoryObject) bool {
+			return owned[objIdentity{gr: o.Resource, namespace: o.Namespace, name: o.Name}]
+		})
+		return inv
+	})
+	return added, err
+}
+
+// forgetRefs takes refs out of this node's prune record again: the refs of
+// objects a pass recorded and then could not apply, which a later prune must
+// not delete.
+func (d *manifestDeployer) forgetRefs(ctx context.Context, refs map[string][]objRef) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	drop := func(record map[string][]objRef) {
+		for stack, gone := range refs {
+			kept := slices.DeleteFunc(slices.Clone(record[stack]), func(r objRef) bool { return slices.Contains(gone, r) })
+			if len(kept) == 0 {
+				delete(record, stack)
+			} else {
+				record[stack] = kept
+			}
+		}
 	}
 	_, err := loadInventory(ctx, d.cs)
 	switch {
 	case apierrors.IsNotFound(err):
 		idx := filepath.Join(d.dir, appliedRecordName)
 		record, rerr := readMigrationRecord(idx)
-		if rerr != nil && !os.IsNotExist(rerr) {
-			log.Printf("manifests: record the cluster stacks' objects: %v", rerr)
-			return
+		if rerr != nil {
+			return rerr
 		}
-		if record == nil {
-			record = map[string][]objRef{}
-		}
-		for stack, refs := range declared {
-			record[stack] = appendUniqueRefs(record[stack], refs)
-		}
-		b, merr := json.MarshalIndent(record, "", "  ")
-		if merr != nil {
-			log.Printf("manifests: record the cluster stacks' objects: %v", merr)
-			return
-		}
-		if werr := os.WriteFile(idx+".tmp", b, 0o644); werr != nil {
-			log.Printf("manifests: record the cluster stacks' objects: %v", werr)
-			return
-		}
-		if rerr := os.Rename(idx+".tmp", idx); rerr != nil {
-			_ = os.Remove(idx + ".tmp")
-			log.Printf("manifests: record the cluster stacks' objects: %v", rerr)
-		}
+		drop(record)
+		return writeLocalRecord(idx, record)
 	case err != nil:
-		log.Printf("manifests: record the cluster stacks' objects: %v", err)
-	default:
-		owned := d.keepSet(declared, nil)
-		if perr := writeInventory(ctx, d.cs, func(inv pruneInventory) pruneInventory {
-			inv.addNode(d.node, declared)
-			inv.Unowned = slices.DeleteFunc(slices.Clone(inv.Unowned), func(o inventoryObject) bool {
-				return owned[objIdentity{gr: o.Resource, namespace: o.Namespace, name: o.Name}]
-			})
-			return inv
-		}); perr != nil {
-			log.Printf("manifests: record the cluster stacks' objects: %v", perr)
-		}
+		return err
 	}
+	return writeInventory(ctx, d.cs, func(inv pruneInventory) pruneInventory {
+		if entry := inv.Nodes[d.node]; entry != nil {
+			drop(entry)
+		}
+		return inv
+	})
+}
+
+// writeLocalRecord replaces the local prune record at idx.
+func writeLocalRecord(idx string, record map[string][]objRef) error {
+	b, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(idx+".tmp", b, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(idx+".tmp", idx); err != nil {
+		_ = os.Remove(idx + ".tmp")
+		return err
+	}
+	return nil
 }

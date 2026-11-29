@@ -93,7 +93,8 @@ type ClusterStackOutcome struct {
 // A held stack has nothing of it pruned. Render holds the whole stack, with
 // nothing applied, when it returns an error (ErrHoldStack to hold without
 // logging one), panics, or returns a key outside "<Name>/". A file that does
-// not decode, declares no objects or fails to apply holds the stack too, but
+// not decode, declares no objects, fails to apply, or whose objects cannot be
+// recorded for pruning before it is applied holds the stack too, but
 // the stack's other files are still applied.
 //
 // A map with no files, nil included, lets the next pass that prunes delete

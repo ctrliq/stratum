@@ -523,37 +523,59 @@ func TestStagedFileThatDeclaresNothingInAClusterStacksDirectoryKeepsItsObjects(t
 	}
 }
 
-func TestClusterStackRecordWriteFailureIsLogged(t *testing.T) {
+func TestClusterStackIsNotAppliedWhenItsObjectsCannotBeRecorded(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
 	seedRecord(t, r.dir, map[string][]objRef{"alpha": {kubeCM("a")}})
 	// A directory where the record's temporary file goes makes the write fail.
-	if err := os.Mkdir(filepath.Join(r.dir, appliedRecordName+".tmp"), 0o755); err != nil {
+	blocker := filepath.Join(r.dir, appliedRecordName+".tmp")
+	if err := os.Mkdir(blocker, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}, nil)})
+	var got ClusterStackOutcome
+	withClusterStack(r, ClusterStack{
+		Name:    "gpu",
+		Render:  renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}, nil),
+		Observe: func(_ context.Context, _ *rest.Config, o ClusterStackOutcome) { got = o },
+	})
+	ctx := context.Background()
 
-	r.reconcile(context.Background(), "10.0.0.1", "10.0.0.11")
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
 
-	if !strings.Contains(logs.String(), "record the cluster stacks' objects") {
+	if slices.Contains(r.patchNames(), "g1") {
+		t.Fatalf("patches %v: g1 was applied though its record could not be written", r.patchNames())
+	}
+	if !got.Held || got.Err == nil || !strings.Contains(got.Err.Error(), "record the objects of gpu/one.yaml") || got.Pruned {
+		t.Fatalf("outcome %+v, want held by the record of gpu/one.yaml and not pruned", got)
+	}
+	if !strings.Contains(logs.String(), "its objects could not be recorded") {
 		t.Fatalf("a record write that failed was not logged; logs:\n%s", logs.String())
+	}
+
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	assertApplied(t, r, "g1")
+	if got.Held {
+		t.Fatalf("outcome %+v once the record can be written, want not held", got)
 	}
 }
 
 func TestClusterStackIsNotPrunedWhenTheInventoryWriteFails(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
-	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{r.d.node: {"alpha": {kubeCM("a")}}}})
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{r.d.node: {"alpha": {kubeCM("a"), kubeCM("stale")}}}})
 	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(r.d.node), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
-	failWrite := true
 	r.fakeCs.PrependReactor("update", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
-		if failWrite {
-			failWrite = false
+		// g1 is recorded before it is applied; every write after that fails,
+		// the prune's included.
+		if slices.Contains(r.patchNames(), "g1") {
 			return true, nil, apierrors.NewInternalError(errors.New("update failed"))
 		}
 		return false, nil, nil
@@ -572,6 +594,89 @@ func TestClusterStackIsNotPrunedWhenTheInventoryWriteFails(t *testing.T) {
 	}
 	if rec := clusterInventory(t, r.fakeCs).Nodes[r.d.node]["gpu"]; !slices.Contains(rec, kubeCM("g1")) {
 		t.Fatalf("%s records %+v under gpu after the prune's write failed, want g1", r.d.node, rec)
+	}
+}
+
+func TestClusterStackObjectIsNeverAppliedUnrecorded(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t)
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{r.d.node: {"alpha": {kubeCM("a")}}}})
+	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(r.d.node), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	failing := true
+	r.fakeCs.PrependReactor("update", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		if failing {
+			return true, nil, apierrors.NewInternalError(errors.New("update failed"))
+		}
+		return false, nil, nil
+	})
+	files := map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}
+	var got ClusterStackOutcome
+	withClusterStack(r, ClusterStack{
+		Name: "gpu",
+		Render: func(ctx context.Context, cfg *rest.Config) (map[string][]byte, error) {
+			return renderOf(files, nil)(ctx, cfg)
+		},
+		Observe: func(_ context.Context, _ *rest.Config, o ClusterStackOutcome) { got = o },
+	})
+
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	if slices.Contains(r.patchNames(), "g1") {
+		t.Fatalf("patches %v: g1 was applied on a pass that could record nothing", r.patchNames())
+	}
+	if !got.Held || got.Pruned {
+		t.Fatalf("outcome %+v with every inventory write failing, want held and not pruned", got)
+	}
+
+	failing = false
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	assertApplied(t, r, "g1")
+	if rec := clusterInventory(t, r.fakeCs).Nodes[r.d.node]["gpu"]; !slices.Contains(rec, kubeCM("g1")) {
+		t.Fatalf("%s records %+v under gpu, want g1", r.d.node, rec)
+	}
+
+	files = map[string]string{}
+	r.reset()
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	if !slices.Equal(r.deleteNames(), []string{"g1"}) {
+		t.Fatalf("deletes %v once the stack drops g1, want g1", r.deleteNames())
+	}
+}
+
+func TestClusterStackObjectAppliedBeforeAFailedPruneWriteIsStillPruned(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t)
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{r.d.node: {"alpha": {kubeCM("a")}}}})
+	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(r.d.node), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	failOnceApplied := true
+	r.fakeCs.PrependReactor("update", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		if failOnceApplied && slices.Contains(r.patchNames(), "g1") {
+			return true, nil, apierrors.NewInternalError(errors.New("update failed"))
+		}
+		return false, nil, nil
+	})
+	files := map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}
+	withClusterStack(r, ClusterStack{
+		Name: "gpu",
+		Render: func(ctx context.Context, cfg *rest.Config) (map[string][]byte, error) {
+			return renderOf(files, nil)(ctx, cfg)
+		},
+	})
+
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	assertApplied(t, r, "g1")
+
+	failOnceApplied = false
+	files = map[string]string{}
+	r.reset()
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	if !slices.Equal(r.deleteNames(), []string{"g1"}) {
+		t.Fatalf("deletes %v, want g1: it was applied on a pass whose later inventory writes all failed", r.deleteNames())
 	}
 }
 

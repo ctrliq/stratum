@@ -845,17 +845,7 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 	for stack, refs := range kept {
 		record[stack] = appendUniqueRefs(append([]objRef(nil), record[stack]...), refs)
 	}
-	b, err := json.MarshalIndent(record, "", "  ")
-	if err != nil {
-		log.Printf("manifests: write prune record: %v", err)
-		return false
-	}
-	if err := os.WriteFile(idxPath+".tmp", b, 0o644); err != nil {
-		log.Printf("manifests: write prune record: %v", err)
-		return false
-	}
-	if err := os.Rename(idxPath+".tmp", idxPath); err != nil {
-		_ = os.Remove(idxPath + ".tmp")
+	if err := writeLocalRecord(idxPath, record); err != nil {
 		log.Printf("manifests: write prune record: %v", err)
 		return false
 	}
