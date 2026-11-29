@@ -141,7 +141,7 @@ else
   fail "not every node returned to Ready"
 fi
 assert_posture "$victim after the move" "$victim" masters ok
-lease_holder() { on "$survivor" "$K -n kube-system get lease plndr-cp-lock -o jsonpath='{.spec.holderIdentity}'" 2>/dev/null; }
+lease_holder() { on "$survivor" "$K --request-timeout=10s -n kube-system get lease plndr-cp-lock -o jsonpath='{.spec.holderIdentity}'" 2>/dev/null; }
 lease_and_vip_held() { [[ -n $(lease_holder) && -n $(vip_holder) ]]; }
 if wait_for "a kube-vip to hold its lease and the VIP" 120 lease_and_vip_held; then
   pass "kube-vip still holds its lease ($(lease_holder)) and the VIP"
