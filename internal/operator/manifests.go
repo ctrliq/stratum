@@ -147,6 +147,9 @@ type manifestDeployer struct {
 	clusterStacks []ClusterStack
 	collided      map[string]bool
 	heldStacks    map[string]bool
+	// holding names the cluster stacks held on the pass being pruned: the
+	// prune keeps everything its own inventory snapshot records for them.
+	holding map[string]bool
 }
 
 type manifestFileState struct {
@@ -360,13 +363,20 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 		}
 	}
 	outcomes := make([]ClusterStackOutcome, len(d.clusterStacks))
+	d.holding = map[string]bool{}
 	for i, s := range d.clusterStacks {
-		refs, out, ok := d.applyClusterStack(ctx, s)
+		refs, out := d.applyClusterStack(ctx, s)
 		current[s.Name] = appendUniqueRefs(current[s.Name], refs)
 		outcomes[i] = out
-		pruneReady = pruneReady && ok
+		if out.Held {
+			d.holding[s.Name] = true
+		}
 	}
 	pruned := pruneReady && d.pruneStacks(ctx, current, loose)
+	d.holding = nil
+	if !pruneReady {
+		d.recordClusterStacks(ctx, current)
+	}
 	for i, s := range d.clusterStacks {
 		outcomes[i].Pruned = pruned && !outcomes[i].Held
 		d.observeClusterStack(ctx, s, outcomes[i])
@@ -772,6 +782,7 @@ func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][
 func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[string][]objRef, loose []objRef) bool {
 	idxPath := filepath.Join(d.dir, appliedRecordName)
 	prev := readPruneRecord(d.dir)
+	d.keepHeld(current, prev)
 	if len(loose) > 0 {
 		// Late migration can otherwise revive historical ownership after a
 		// loose file is removed. Persist the handoff in the shared inventory
@@ -843,6 +854,9 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	if err != nil {
 		log.Printf("manifests: prune inventory: list control-plane nodes: %v (pruning suspended this pass)", err)
 		return false
+	}
+	for _, node := range sortedStringKeys(inv.Nodes) {
+		d.keepHeld(current, inv.Nodes[node])
 	}
 	d.updateLooseOwnership(&inv, current, loose)
 	if !inv.migrationComplete(nodes) {

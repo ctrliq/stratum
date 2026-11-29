@@ -3,10 +3,12 @@ package operator
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -127,10 +129,9 @@ func (d *manifestDeployer) observeClusterStack(ctx context.Context, s ClusterSta
 }
 
 // applyClusterStack renders s, applies its files under s.Name and returns the
-// refs the stack declares this pass. A held stack declares the refs recorded
-// for it as well, so none of them is pruned. ok is false when the recorded
-// refs of a held stack cannot be read: the pass must not prune at all.
-func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack) (refs []objRef, out ClusterStackOutcome, ok bool) {
+// refs the stack declares this pass. The prune keeps what is recorded for a
+// held stack as well: see holding.
+func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack) (refs []objRef, out ClusterStackOutcome) {
 	files, err := renderClusterStack(ctx, d.cfg, s)
 	rendered := err == nil
 	var held []error
@@ -191,16 +192,7 @@ func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack
 		}
 	}
 
-	ok = true
 	out.Held, out.Err = len(held) > 0, errors.Join(held...)
-	if out.Held {
-		recorded, rerr := d.recordedRefs(ctx, s.Name)
-		if rerr != nil {
-			log.Printf("manifests: cluster stack %s: read its recorded objects: %v (pruning suspended this pass)", s.Name, rerr)
-			ok = false
-		}
-		refs = appendUniqueRefs(refs, recorded)
-	}
 	switch {
 	case out.Held:
 		if d.heldStacks == nil {
@@ -211,23 +203,58 @@ func (d *manifestDeployer) applyClusterStack(ctx context.Context, s ClusterStack
 		delete(d.heldStacks, s.Name)
 		log.Printf("manifests: cluster stack %s: no longer held", s.Name)
 	}
-	return refs, out, ok
+	return refs, out
 }
 
-// recordedRefs is every ref the prune record holds for stack: the cluster
-// inventory's union over all nodes, or this node's local record before there
-// is an inventory.
-func (d *manifestDeployer) recordedRefs(ctx context.Context, stack string) ([]objRef, error) {
-	inv, err := loadInventory(ctx, d.cs)
-	if apierrors.IsNotFound(err) {
-		return appendUniqueRefs(nil, readPruneRecord(d.dir)[stack]), nil
+// keepHeld adds what record holds for each held stack to current, so the
+// prune that reads record deletes nothing of a held stack and records it
+// again.
+func (d *manifestDeployer) keepHeld(current map[string][]objRef, record map[string][]objRef) {
+	for stack := range d.holding {
+		current[stack] = appendUniqueRefs(current[stack], record[stack])
 	}
-	if err != nil {
-		return nil, err
+}
+
+// recordClusterStacks adds the refs the cluster stacks declared to this
+// node's prune record on a pass that does not prune, so an object applied on
+// such a pass is still known to a later one. It deletes and drops nothing.
+func (d *manifestDeployer) recordClusterStacks(ctx context.Context, current map[string][]objRef) {
+	declared := map[string][]objRef{}
+	for _, s := range d.clusterStacks {
+		if len(current[s.Name]) > 0 {
+			declared[s.Name] = current[s.Name]
+		}
 	}
-	var refs []objRef
-	for _, node := range sortedStringKeys(inv.Nodes) {
-		refs = appendUniqueRefs(refs, inv.Nodes[node][stack])
+	if len(declared) == 0 {
+		return
 	}
-	return refs, nil
+	_, err := loadInventory(ctx, d.cs)
+	switch {
+	case apierrors.IsNotFound(err):
+		idx := filepath.Join(d.dir, appliedRecordName)
+		record, rerr := readMigrationRecord(idx)
+		if rerr != nil && !os.IsNotExist(rerr) {
+			log.Printf("manifests: record the cluster stacks' objects: %v", rerr)
+			return
+		}
+		if record == nil {
+			record = map[string][]objRef{}
+		}
+		for stack, refs := range declared {
+			record[stack] = appendUniqueRefs(record[stack], refs)
+		}
+		b, merr := json.MarshalIndent(record, "", "  ")
+		if merr != nil {
+			return
+		}
+		if werr := os.WriteFile(idx+".tmp", b, 0o644); werr == nil {
+			_ = os.Rename(idx+".tmp", idx)
+		}
+	case err != nil:
+		log.Printf("manifests: record the cluster stacks' objects: %v", err)
+	default:
+		if perr := publishInventory(ctx, d.cs, d.node, declared); perr != nil {
+			log.Printf("manifests: record the cluster stacks' objects: %v", perr)
+		}
+	}
 }

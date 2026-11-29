@@ -326,6 +326,37 @@ func TestClusterStackOnAnUnstagedDirectoryAppliesWithoutPruning(t *testing.T) {
 	if got.Held || got.Pruned {
 		t.Fatalf("outcome %+v, want applied without pruning", got)
 	}
+	if rec := record(t, r.dir); !slices.Contains(rec["gpu"], kubeCM("g1")) || !slices.Contains(rec["alpha"], kubeCM("a")) {
+		t.Fatalf("record %+v, want g1 added under gpu and alpha left as it was", rec)
+	}
+}
+
+func TestClusterStackIsRecordedInTheInventoryOnAPassThatDoesNotPrune(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t)
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
+		"cp1": {"alpha": {kubeCM("a")}},
+		"cp2": {"gpu": {kubeCM("g-old")}},
+	}})
+	for _, name := range []string{"cp1", "cp2"} {
+		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}, nil)})
+
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+
+	if len(r.deletes) != 0 {
+		t.Fatalf("an empty, unrecorded directory pruned %v", r.deleteNames())
+	}
+	inv := clusterInventory(t, r.fakeCs)
+	if !slices.Contains(inv.Nodes[r.d.node]["gpu"], kubeCM("g1")) {
+		t.Fatalf("%s records %+v under gpu, want g1", r.d.node, inv.Nodes[r.d.node]["gpu"])
+	}
+	if !slices.Contains(inv.Nodes["cp1"]["alpha"], kubeCM("a")) || !slices.Contains(inv.Nodes["cp2"]["gpu"], kubeCM("g-old")) {
+		t.Fatalf("inventory %+v, want the entries already there kept", inv.Nodes)
+	}
 }
 
 func TestCheckClusterStacksRefusesBadRegistrations(t *testing.T) {
