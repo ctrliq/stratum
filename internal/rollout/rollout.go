@@ -126,10 +126,12 @@ func (r Roller) RestartOf(ws []Workload) []Result {
 		namespace string
 		target    string
 		err       error
+		attempts  int
 	}
 	var started, refused []*rollout
-	restart := func(a *rollout) {
-		out, err := r.Kubectl(context.Background(), r.CallTimeout, true, "-n", a.namespace, "rollout", "restart", a.target)
+	restart := func(ctx context.Context, a *rollout) {
+		a.attempts++
+		out, err := r.Kubectl(ctx, r.CallTimeout, true, "-n", a.namespace, "rollout", "restart", a.target)
 		if err != nil {
 			a.err = fmt.Errorf("restart %s: %w: %s", a.target, err, strings.TrimSpace(string(out)))
 			refused = append(refused, a)
@@ -152,22 +154,28 @@ func (r Roller) RestartOf(ws []Workload) []Result {
 		}
 		results[i].Present = true
 		for _, t := range w.Targets {
-			restart(&rollout{group: i, namespace: w.Namespace, target: t})
+			restart(context.Background(), &rollout{group: i, namespace: w.Namespace, target: t})
 		}
 	}
 	every := cmp.Or(r.RetryEvery, 2*time.Second)
-	for tries := 2; len(refused) > 0 && time.Now().Add(every).Before(retryUntil); tries++ {
+	retryCtx, cancelRetry := context.WithDeadline(context.Background(), retryUntil)
+	defer cancelRetry()
+	for len(refused) > 0 && time.Now().Add(every).Before(retryUntil) {
 		time.Sleep(every)
 		again := refused
 		refused = nil
-		for _, a := range again {
-			restart(a)
-		}
-		for _, a := range refused {
-			a.err = fmt.Errorf("%w (refused %d attempts)", a.err, tries)
+		for i, a := range again {
+			if retryCtx.Err() != nil {
+				refused = append(refused, again[i:]...)
+				break
+			}
+			restart(retryCtx, a)
 		}
 	}
 	for _, a := range refused {
+		if a.attempts > 1 {
+			a.err = fmt.Errorf("%w (refused %d attempts)", a.err, a.attempts)
+		}
 		restartErrs[a.group] = append(restartErrs[a.group], a.err)
 	}
 	// The rollouts, of every workload, are waited on together, so Wait is

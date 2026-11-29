@@ -18,9 +18,10 @@ type fake struct {
 	absent []string       // probes `get` finds nothing for
 	fail   []string       // keys that exit non-zero
 	refuse map[string]int // keys that exit non-zero this many times, then succeed
+	slow   time.Duration  // how long a failing call takes, unless its context ends first
 }
 
-func (f *fake) kubectl(_ context.Context, _ time.Duration, _ bool, args ...string) ([]byte, error) {
+func (f *fake) kubectl(ctx context.Context, _ time.Duration, _ bool, args ...string) ([]byte, error) {
 	key := ""
 	for _, verb := range []string{"get", "restart", "status"} {
 		if i := slices.Index(args, verb); i >= 0 {
@@ -36,6 +37,11 @@ func (f *fake) kubectl(_ context.Context, _ time.Duration, _ bool, args ...strin
 	}
 	f.mu.Unlock()
 	if slices.Contains(f.fail, key) {
+		select {
+		case <-time.After(f.slow):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		return []byte("boom"), errors.New("exit status 1")
 	}
 	if strings.HasPrefix(key, "get ") && slices.Contains(f.absent, key[4:]) {
@@ -171,6 +177,26 @@ func TestRestartReportsARestartRefusedUntilTheDeadline(t *testing.T) {
 		if i != 1 && res.Err != nil {
 			t.Errorf("%s: err = %v, want none", res.Name, res.Err)
 		}
+	}
+}
+
+func TestRestartRetriesStopAtTheDeadlineWhenRefusalsAreSlow(t *testing.T) {
+	f := &fake{fail: []string{"restart ds/cilium", "restart deploy/cilium-operator", "restart deploy/coredns"}, slow: 80 * time.Millisecond}
+	r := f.roller()
+	r.RetryFor, r.RetryEvery = 300*time.Millisecond, time.Millisecond
+	start := time.Now()
+	rs := r.Restart()
+	if took := time.Since(start); took > r.RetryFor+100*time.Millisecond {
+		t.Errorf("Restart took %s, want the retries cut off at RetryFor (%s)", took, r.RetryFor)
+	}
+	for i, want := range []string{"restart ds/cilium", "restart deploy/coredns"} {
+		got := rs[i].Err
+		if got == nil || !strings.Contains(got.Error(), want) {
+			t.Errorf("%s err = %v, want one naming %q", rs[i].Name, got, want)
+		}
+	}
+	if !strings.Contains(rs[0].Err.Error(), "restart deploy/cilium-operator") {
+		t.Errorf("cilium err = %v, want the operator's refusal too", rs[0].Err)
 	}
 }
 
