@@ -27,7 +27,7 @@ TREE=$WORK/tree
 mkdir -p "$TREE/tools" "$TREE/build" "$TREE/docs/overrides" \
   "$TREE/docs/docs/assets" "$TREE/docs/docs/appendices"
 cp tools/lint-docs-paths.sh "$TREE/tools/"
-printf 'mkdocs_version = 1.6.0\n' > "$TREE/build/versions.mk"
+printf '# fixture\n' > "$TREE/build/versions.mk"
 printf '# fixture\n' > "$TREE/docs/mkdocs.yml"
 printf '<!-- fixture -->\n' > "$TREE/docs/overrides/main.html"
 printf '/* fixture */\n' > "$TREE/docs/docs/assets/copy-commands.js"
