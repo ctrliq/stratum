@@ -1,0 +1,192 @@
+From 70a6b73fd8c5ddf3ce8362f79c129ef7ff37a65e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Stanislav=20L=C3=A1zni=C4=8Dka?= <stlaz.devel@proton.me>
+Date: Mon, 16 Mar 2026 12:38:26 +0100
+Subject: [PATCH] kubelet/pullmanager: use image name parsers that don't modify
+ the source
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+`k8s.io/kubernetes/pkg/util/parsers.ParseImageName()` does not only parse
+the input, but also adds Docker-specific domain/org for images names
+that exclude these - "familiar" image names, such as "alpine", for
+example.
+
+While this means that previous records _are_ invalid, we should be able
+to do this change safely as if `imageRef` matches a known record, if
+we miss on the "image name" level, we will always request a new pull
+if the Pod does not present any credentials that are already recorded,
+or it will write the new "image name" record with the valid presented
+credentials.
+
+Signed-off-by: Stanislav Láznička <slznika@microsoft.com>
+Upstream-PR: https://github.com/kubernetes/kubernetes/pull/137629
+Carry-Reason: upstreamed-pending
+Justification: Second commit of the same upstream fix: image names are matched and recorded as written, without adding a default registry or organisation, as the 1.36 kubelet does. Merged upstream for 1.36; not backported to 1.35.
+---
+ .../images/pullmanager/image_pull_manager.go  |  7 ---
+ .../pullmanager/image_pull_manager_test.go    | 52 +++++++++++++++++++
+ .../images/pullmanager/image_pull_policies.go |  7 +--
+ .../pullmanager/image_pull_policies_test.go   |  4 +-
+ ...b410dfae9c8047bc6ebe57d642fe264d479e152955 |  1 +
+ ...c4cba501d1aaf06d1481935aa1e160029afd639847 |  1 +
+ 6 files changed, 60 insertions(+), 12 deletions(-)
+ create mode 100644 pkg/kubelet/images/pullmanager/testdata/pulling/sha256-5f3ca9e4d82e32203c2fafb410dfae9c8047bc6ebe57d642fe264d479e152955
+ create mode 100644 pkg/kubelet/images/pullmanager/testdata/pulling/sha256-7ffc99ef20589dc844b202c4cba501d1aaf06d1481935aa1e160029afd639847
+
+diff --git a/pkg/kubelet/images/pullmanager/image_pull_manager.go b/pkg/kubelet/images/pullmanager/image_pull_manager.go
+index 9684223e33df2..27e97381d870a 100644
+--- a/pkg/kubelet/images/pullmanager/image_pull_manager.go
++++ b/pkg/kubelet/images/pullmanager/image_pull_manager.go
+@@ -29,7 +29,6 @@ import (
+ 	"k8s.io/klog/v2"
+ 	kubeletconfiginternal "k8s.io/kubernetes/pkg/kubelet/apis/config"
+ 	kubecontainer "k8s.io/kubernetes/pkg/kubelet/container"
+-	"k8s.io/kubernetes/pkg/util/parsers"
+ )
+ 
+ var _ ImagePullManager = &PullManager{}
+@@ -576,12 +575,6 @@ func imagePullSecretLess(a, b kubeletconfiginternal.ImagePullSecret) int {
+ 	return strings.Compare(a.UID, b.UID)
+ }
+ 
+-// trimImageTagDigest removes the tag and digest from an image name
+-func trimImageTagDigest(containerImage string) (string, error) {
+-	imageName, _, _, err := parsers.ParseImageName(containerImage)
+-	return imageName, err
+-}
+-
+ // mergePullServiceAccounts merges two slices of ImagePullServiceAccount object into one while
+ // keeping the objects unique per `Namespace, Name, UID` key.
+ // The returned slice is sorted by Namespace, Name and UID (in this order).
+diff --git a/pkg/kubelet/images/pullmanager/image_pull_manager_test.go b/pkg/kubelet/images/pullmanager/image_pull_manager_test.go
+index f5ce357a9eeab..d10432a6a83e4 100644
+--- a/pkg/kubelet/images/pullmanager/image_pull_manager_test.go
++++ b/pkg/kubelet/images/pullmanager/image_pull_manager_test.go
+@@ -1147,6 +1147,58 @@ func TestFileBasedImagePullManager_RecordImagePulled(t *testing.T) {
+ 				},
+ 			},
+ 		},
++		{
++			name:     "record with familiar image name - only the last segment",
++			image:    "testing@sha256:f24acc752be18b93b0504c86312bbaf482c9efb0c45e925bbccb0a591cebd7af",
++			imageRef: "testimageref-familiarlast",
++			creds: &kubeletconfiginternal.ImagePullCredentials{
++				KubernetesServiceAccounts: []kubeletconfiginternal.ImagePullServiceAccount{
++					{UID: "test-sa-uid", Namespace: "default", Name: "test-sa"},
++				},
++			},
++			existingPulling:      []string{"sha256-7ffc99ef20589dc844b202c4cba501d1aaf06d1481935aa1e160029afd639847"},
++			expectPulled:         []string{"sha256-f2ba1256df29972c4fe11d8af7d302e37631c6077a2ed29d8bee55ee77cf26ad"},
++			pullsInFlight:        1,
++			expectPullingRemoved: "sha256-7ffc99ef20589dc844b202c4cba501d1aaf06d1481935aa1e160029afd639847",
++			checkedPullFile:      "sha256-f2ba1256df29972c4fe11d8af7d302e37631c6077a2ed29d8bee55ee77cf26ad",
++			expectUpdated:        true,
++			expectedPullRecord: kubeletconfiginternal.ImagePulledRecord{
++				ImageRef: "testimageref-familiarlast",
++				CredentialMapping: map[string]kubeletconfiginternal.ImagePullCredentials{
++					"testing": {
++						KubernetesServiceAccounts: []kubeletconfiginternal.ImagePullServiceAccount{
++							{UID: "test-sa-uid", Namespace: "default", Name: "test-sa"},
++						},
++					},
++				},
++			},
++		},
++		{
++			name:     "record with familiar image name - org and name",
++			image:    "secretorg/myimage:customtag",
++			imageRef: "testimageref-familiarwithorg",
++			creds: &kubeletconfiginternal.ImagePullCredentials{
++				KubernetesServiceAccounts: []kubeletconfiginternal.ImagePullServiceAccount{
++					{UID: "test-sa-uid", Namespace: "default", Name: "test-sa"},
++				},
++			},
++			existingPulling:      []string{"sha256-5f3ca9e4d82e32203c2fafb410dfae9c8047bc6ebe57d642fe264d479e152955"},
++			expectPulled:         []string{"sha256-ff66306c3a398c6e6b64d8f7acdd1aebc37fce76add3849f9d3f59274434234a"},
++			pullsInFlight:        1,
++			expectPullingRemoved: "sha256-5f3ca9e4d82e32203c2fafb410dfae9c8047bc6ebe57d642fe264d479e152955",
++			checkedPullFile:      "sha256-ff66306c3a398c6e6b64d8f7acdd1aebc37fce76add3849f9d3f59274434234a",
++			expectUpdated:        true,
++			expectedPullRecord: kubeletconfiginternal.ImagePulledRecord{
++				ImageRef: "testimageref-familiarwithorg",
++				CredentialMapping: map[string]kubeletconfiginternal.ImagePullCredentials{
++					"secretorg/myimage": {
++						KubernetesServiceAccounts: []kubeletconfiginternal.ImagePullServiceAccount{
++							{UID: "test-sa-uid", Namespace: "default", Name: "test-sa"},
++						},
++					},
++				},
++			},
++		},
+ 	}
+ 
+ 	for _, tt := range tests {
+diff --git a/pkg/kubelet/images/pullmanager/image_pull_policies.go b/pkg/kubelet/images/pullmanager/image_pull_policies.go
+index 17af51e0a130a..be6cf14dfe240 100644
+--- a/pkg/kubelet/images/pullmanager/image_pull_policies.go
++++ b/pkg/kubelet/images/pullmanager/image_pull_policies.go
+@@ -110,7 +110,7 @@ func (p *NeverVerifyAllowlistedImages) RequireCredentialVerificationForImage(ima
+ }
+ 
+ func (p *NeverVerifyAllowlistedImages) imageMatches(image string) bool {
+-	noTagsName, err := removeTagDigest(image)
++	noTagsName, err := trimImageTagDigest(image)
+ 	if err != nil {
+ 		// in a best-effort manner, we should still attempt to match with what
+ 		// we've got from the user
+@@ -163,7 +163,7 @@ func getAllowlistImagePattern(pattern string) (string, bool, error) {
+ 			return "", false, fmt.Errorf("at least registry hostname is required")
+ 		}
+ 	} else { // not a wildcard
+-		image, err := removeTagDigest(trimmedPattern)
++		image, err := trimImageTagDigest(trimmedPattern)
+ 		if err != nil {
+ 			return "", false, fmt.Errorf("failed to parse as an image name: %w", err)
+ 		}
+@@ -178,7 +178,8 @@ func getAllowlistImagePattern(pattern string) (string, bool, error) {
+ 	return trimmedPattern, true, nil
+ }
+ 
+-func removeTagDigest(image string) (string, error) {
++// trimImageTagDigest trims digest and tag from an image name
++func trimImageTagDigest(image string) (string, error) {
+ 	imageParsed, err := imageref.Parse(image)
+ 	if err != nil {
+ 		return "", err
+diff --git a/pkg/kubelet/images/pullmanager/image_pull_policies_test.go b/pkg/kubelet/images/pullmanager/image_pull_policies_test.go
+index 675904a4e7142..d00c6116c8f77 100644
+--- a/pkg/kubelet/images/pullmanager/image_pull_policies_test.go
++++ b/pkg/kubelet/images/pullmanager/image_pull_policies_test.go
+@@ -247,7 +247,7 @@ func TestNewNeverVerifyAllowListedPullPolicy(t *testing.T) {
+ 	}
+ }
+ 
+-func TestRemoveTagDigest(t *testing.T) {
++func TestTrimImageTagDigest(t *testing.T) {
+ 	tests := []struct {
+ 		name    string
+ 		image   string
+@@ -357,7 +357,7 @@ func TestRemoveTagDigest(t *testing.T) {
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+-			got, err := removeTagDigest(tt.image)
++			got, err := trimImageTagDigest(tt.image)
+ 			if (err != nil) != tt.wantErr {
+ 				t.Fatalf("removeTagDigest(%q) error = %v, wantErr %v", tt.image, err, tt.wantErr)
+ 			}
+diff --git a/pkg/kubelet/images/pullmanager/testdata/pulling/sha256-5f3ca9e4d82e32203c2fafb410dfae9c8047bc6ebe57d642fe264d479e152955 b/pkg/kubelet/images/pullmanager/testdata/pulling/sha256-5f3ca9e4d82e32203c2fafb410dfae9c8047bc6ebe57d642fe264d479e152955
+new file mode 100644
+index 0000000000000..f79faafc4dbd8
+--- /dev/null
++++ b/pkg/kubelet/images/pullmanager/testdata/pulling/sha256-5f3ca9e4d82e32203c2fafb410dfae9c8047bc6ebe57d642fe264d479e152955
+@@ -0,0 +1 @@
++{"kind":"ImagePullIntent","apiVersion":"kubelet.config.k8s.io/v1beta1","image":"secretorg/myimage:customtag"}
+diff --git a/pkg/kubelet/images/pullmanager/testdata/pulling/sha256-7ffc99ef20589dc844b202c4cba501d1aaf06d1481935aa1e160029afd639847 b/pkg/kubelet/images/pullmanager/testdata/pulling/sha256-7ffc99ef20589dc844b202c4cba501d1aaf06d1481935aa1e160029afd639847
+new file mode 100644
+index 0000000000000..d03b469b77bf6
+--- /dev/null
++++ b/pkg/kubelet/images/pullmanager/testdata/pulling/sha256-7ffc99ef20589dc844b202c4cba501d1aaf06d1481935aa1e160029afd639847
+@@ -0,0 +1 @@
++{"kind":"ImagePullIntent","apiVersion":"kubelet.config.k8s.io/v1beta1","image":"testing@sha256:f24acc752be18b93b0504c86312bbaf482c9efb0c45e925bbccb0a591cebd7af"}

@@ -1,0 +1,457 @@
+From be5c4d70185da841e798023801c42246a5a785e7 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Stanislav=20L=C3=A1zni=C4=8Dka?= <stlaz.devel@proton.me>
+Date: Mon, 9 Mar 2026 10:42:12 +0100
+Subject: [PATCH] kubelet/imageManager: fix allowlisting absolute path images
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When an image absolute path was specified in the allowlist,
+credential reverification would have always been required
+regardless.
+
+Signed-off-by: Stanislav Láznička <slznika@microsoft.com>
+Upstream-PR: https://github.com/kubernetes/kubernetes/pull/137629
+Carry-Reason: upstreamed-pending
+Justification: The 1.35 kubelet compares an exact allowlist entry with the full image reference, tag included, so it never matches and every allowlisted payload image outside a wildcard entry is re-verified against its registry, which fails offline or for a private image. Merged upstream for 1.36; not backported to 1.35.
+---
+ .../images/pullmanager/image_pull_policies.go |  50 +++-
+ .../pullmanager/image_pull_policies_test.go   | 245 +++++++++++++++---
+ 2 files changed, 258 insertions(+), 37 deletions(-)
+
+diff --git a/pkg/kubelet/images/pullmanager/image_pull_policies.go b/pkg/kubelet/images/pullmanager/image_pull_policies.go
+index 2642275a3d580..17af51e0a130a 100644
+--- a/pkg/kubelet/images/pullmanager/image_pull_policies.go
++++ b/pkg/kubelet/images/pullmanager/image_pull_policies.go
+@@ -20,7 +20,7 @@ import (
+ 	"fmt"
+ 	"strings"
+ 
+-	dockerref "github.com/distribution/reference"
++	imageref "github.com/distribution/reference"
+ 
+ 	"k8s.io/apimachinery/pkg/util/sets"
+ 	kubeletconfiginternal "k8s.io/kubernetes/pkg/kubelet/apis/config"
+@@ -110,11 +110,19 @@ func (p *NeverVerifyAllowlistedImages) RequireCredentialVerificationForImage(ima
+ }
+ 
+ func (p *NeverVerifyAllowlistedImages) imageMatches(image string) bool {
+-	if p.absoluteURLs.Has(image) {
++	noTagsName, err := removeTagDigest(image)
++	if err != nil {
++		// in a best-effort manner, we should still attempt to match with what
++		// we've got from the user
++		noTagsName = image
++	}
++
++	if p.absoluteURLs.Has(noTagsName) {
+ 		return true
+ 	}
++
+ 	for _, prefix := range p.prefixes {
+-		if strings.HasPrefix(image, prefix) {
++		if strings.HasPrefix(noTagsName, prefix) {
+ 			return true
+ 		}
+ 	}
+@@ -155,12 +163,12 @@ func getAllowlistImagePattern(pattern string) (string, bool, error) {
+ 			return "", false, fmt.Errorf("at least registry hostname is required")
+ 		}
+ 	} else { // not a wildcard
+-		image, err := dockerref.ParseNormalizedNamed(trimmedPattern)
++		image, err := removeTagDigest(trimmedPattern)
+ 		if err != nil {
+ 			return "", false, fmt.Errorf("failed to parse as an image name: %w", err)
+ 		}
+ 
+-		if trimmedPattern != image.Name() { // image.Name() returns the image name without tag/digest
++		if trimmedPattern != image {
+ 			return "", false, fmt.Errorf("neither tag nor digest is accepted in an image reference: %s", pattern)
+ 		}
+ 
+@@ -169,3 +177,35 @@ func getAllowlistImagePattern(pattern string) (string, bool, error) {
+ 
+ 	return trimmedPattern, true, nil
+ }
++
++func removeTagDigest(image string) (string, error) {
++	imageParsed, err := imageref.Parse(image)
++	if err != nil {
++		return "", err
++	}
++	var tag, digest string
++	if tagged, ok := imageParsed.(imageref.Tagged); ok {
++		tag = tagged.Tag()
++	}
++	if digested, ok := imageParsed.(imageref.Digested); ok {
++		digest = digested.Digest().String()
++	}
++
++	if len(digest) > 0 {
++		var foundDigest bool
++		image, foundDigest = strings.CutSuffix(image, "@"+digest)
++		if !foundDigest {
++			return "", fmt.Errorf("digest was not specified last, this does not appear to be a valid image spec: %q", image)
++		}
++	}
++
++	if len(tag) > 0 {
++		var tagFound bool
++		image, tagFound = strings.CutSuffix(image, ":"+tag)
++		if !tagFound {
++			return "", fmt.Errorf("tag %q was not specified last (or before the digest), this does not appear to be a valid image spec: %q", tag, image)
++		}
++	}
++
++	return image, nil
++}
+diff --git a/pkg/kubelet/images/pullmanager/image_pull_policies_test.go b/pkg/kubelet/images/pullmanager/image_pull_policies_test.go
+index eb8af5ee0f611..675904a4e7142 100644
+--- a/pkg/kubelet/images/pullmanager/image_pull_policies_test.go
++++ b/pkg/kubelet/images/pullmanager/image_pull_policies_test.go
+@@ -40,7 +40,7 @@ func TestNeverVerifyPreloadedPullPolicy(t *testing.T) {
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+-			if got := NeverVerifyPreloadedPullPolicy()("test-image", tt.imageRecordsExist); got != tt.want {
++			if got := NeverVerifyPreloadedPullPolicy()("test-image:sometag", tt.imageRecordsExist); got != tt.want {
+ 				t.Errorf("NeverVerifyPreloadedPullPolicy() = %v, want %v", got, tt.want)
+ 			}
+ 		})
+@@ -48,9 +48,12 @@ func TestNeverVerifyPreloadedPullPolicy(t *testing.T) {
+ }
+ 
+ func TestNewNeverVerifyAllowListedPullPolicy(t *testing.T) {
++	const basicTestImage = "test.io/test/test-image:tag"
++
+ 	tests := []struct {
+ 		name              string
+ 		imageRecordsExist bool
++		inputImage        string
+ 		allowlist         []string
+ 		expectedAbsolutes int
+ 		expectedWildcards int
+@@ -60,6 +63,7 @@ func TestNewNeverVerifyAllowListedPullPolicy(t *testing.T) {
+ 		{
+ 			name:              "there are no records about the image being pulled, not in allowlist",
+ 			imageRecordsExist: false,
++			inputImage:        basicTestImage,
+ 			want:              true,
+ 			allowlist:         []string{"test.io/test/image1", "test.io/test/image2", "test.io/test/image3"},
+ 			expectedAbsolutes: 3,
+@@ -67,6 +71,7 @@ func TestNewNeverVerifyAllowListedPullPolicy(t *testing.T) {
+ 		{
+ 			name:              "there are records about the image being pulled, not in allowlist",
+ 			imageRecordsExist: true,
++			inputImage:        basicTestImage,
+ 			want:              true,
+ 			allowlist:         []string{"test.io/test/image1", "test.io/test/image3", "test.io/test/image2", "test.io/test/image3"},
+ 			expectedAbsolutes: 3,
+@@ -74,6 +79,7 @@ func TestNewNeverVerifyAllowListedPullPolicy(t *testing.T) {
+ 		{
+ 			name:              "there are no records about the image being pulled, appears in allowlist",
+ 			imageRecordsExist: false,
++			inputImage:        basicTestImage,
+ 			want:              false,
+ 			allowlist:         []string{"test.io/test/image1", "test.io/test/image2", "test.io/test/test-image", "test.io/test/image3"},
+ 			expectedAbsolutes: 4,
+@@ -81,62 +87,74 @@ func TestNewNeverVerifyAllowListedPullPolicy(t *testing.T) {
+ 		{
+ 			name:              "there are records about the image being pulled, appears in allowlist",
+ 			imageRecordsExist: true,
++			inputImage:        basicTestImage,
+ 			want:              false,
+ 			allowlist:         []string{"test.io/test/image1", "test.io/test/image2", "test.io/test/test-image", "test.io/test/image3"},
+ 			expectedAbsolutes: 4,
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - wildcard in the middle",
+-			wantErr:   true,
+-			allowlist: []string{"image.repo/pokus*/imagename"},
++			name:       "invalid allowlist pattern - wildcard in the middle",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{"image.repo/pokus*/imagename"},
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - trailing non-segment wildcard middle",
+-			wantErr:   true,
+-			allowlist: []string{"image.repo/pokus*"},
++			name:       "invalid allowlist pattern - trailing non-segment wildcard middle",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{"image.repo/pokus*"},
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - wildcard path segment in the middle",
+-			wantErr:   true,
+-			allowlist: []string{"image.repo/*/imagename"},
++			name:       "invalid allowlist pattern - wildcard path segment in the middle",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{"image.repo/*/imagename"},
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - only wildcard segment",
+-			wantErr:   true,
+-			allowlist: []string{"/*"},
++			name:       "invalid allowlist pattern - only wildcard segment",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{"/*"},
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - ends with a '/'",
+-			wantErr:   true,
+-			allowlist: []string{"image.repo/"},
++			name:       "invalid allowlist pattern - ends with a '/'",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{"image.repo/"},
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - empty",
+-			wantErr:   true,
+-			allowlist: []string{""},
++			name:       "invalid allowlist pattern - empty",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{""},
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - asterisk",
+-			wantErr:   true,
+-			allowlist: []string{"*"},
++			name:       "invalid allowlist pattern - asterisk",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{"*"},
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - image with a tag",
+-			wantErr:   true,
+-			allowlist: []string{"test.io/test/image1:tagged"},
++			name:       "invalid allowlist pattern - image with a tag",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{"test.io/test/image1:tagged"},
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - image with a digest",
+-			wantErr:   true,
+-			allowlist: []string{"test.io/test/image1@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd"},
++			name:       "invalid allowlist pattern - image with a digest",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{"test.io/test/image1@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd"},
+ 		},
+ 		{
+-			name:      "invalid allowlist pattern - trailing whitespace",
+-			wantErr:   true,
+-			allowlist: []string{"test.io/test/image1 "},
++			name:       "invalid allowlist pattern - trailing whitespace",
++			inputImage: basicTestImage,
++			wantErr:    true,
++			allowlist:  []string{"test.io/test/image1 "},
+ 		},
+ 		{
+ 			name:              "there are no records about the image being pulled, not in allowlist - different repo wildcard",
++			inputImage:        basicTestImage,
+ 			imageRecordsExist: false,
+ 			want:              true,
+ 			allowlist:         []string{"test.io/test/image1", "test.io/test/image2", "different.repo/test/*"},
+@@ -145,6 +163,7 @@ func TestNewNeverVerifyAllowListedPullPolicy(t *testing.T) {
+ 		},
+ 		{
+ 			name:              "there are no records about the image being pulled, not in allowlist - matches org wildcard",
++			inputImage:        basicTestImage,
+ 			imageRecordsExist: false,
+ 			want:              false,
+ 			allowlist:         []string{"test.io/test/image1", "test.io/test/image2", "test.io/test/*"},
+@@ -153,12 +172,53 @@ func TestNewNeverVerifyAllowListedPullPolicy(t *testing.T) {
+ 		},
+ 		{
+ 			name:              "there are no records about the image being pulled, not in allowlist - matches repo wildcard",
++			inputImage:        basicTestImage,
+ 			imageRecordsExist: false,
+ 			want:              false,
+ 			allowlist:         []string{"test.io/test/image1", "test.io/test/image2", "test.io/*"},
+ 			expectedAbsolutes: 2,
+ 			expectedWildcards: 1,
+ 		},
++		{
++			name:              "'familiar' image name with docker-disambiguated fqdn in the allowlist - not a match",
++			inputImage:        "ubuntu",
++			imageRecordsExist: false,
++			want:              true,
++			allowlist:         []string{"docker.io/library/ubuntu"},
++			expectedAbsolutes: 1,
++		},
++		{
++			name:              "'familiar' image name with docker-disambiguated wildcard in the allowlist - not a match",
++			inputImage:        "ubuntu",
++			imageRecordsExist: false,
++			want:              true,
++			allowlist:         []string{"docker.io/library/*"},
++			expectedWildcards: 1,
++		},
++		{
++			name:              "'familiar' image name with 'familiar' image matching it in the allowlist",
++			inputImage:        "ubuntu",
++			imageRecordsExist: false,
++			want:              false,
++			allowlist:         []string{"ubuntu"},
++			expectedAbsolutes: 1,
++		},
++		{
++			name:              "'familiar' image name with a tag with 'familiar' image matching it in the allowlist",
++			inputImage:        "ubuntu:tagged",
++			imageRecordsExist: false,
++			want:              false,
++			allowlist:         []string{"ubuntu"},
++			expectedAbsolutes: 1,
++		},
++		{
++			name:              "'familiar' image name with a digest with 'familiar' image matching it in the allowlist",
++			inputImage:        "ubuntu@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd",
++			imageRecordsExist: false,
++			want:              false,
++			allowlist:         []string{"ubuntu"},
++			expectedAbsolutes: 1,
++		},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+@@ -179,10 +239,131 @@ func TestNewNeverVerifyAllowListedPullPolicy(t *testing.T) {
+ 				t.Errorf("expected %d of wildcard image URLs in the allowlist policy, got %d: %v", tt.expectedWildcards, len(policyEnforcer.prefixes), policyEnforcer.prefixes)
+ 			}
+ 
+-			got := policyEnforcer.RequireCredentialVerificationForImage("test.io/test/test-image", tt.imageRecordsExist)
++			got := policyEnforcer.RequireCredentialVerificationForImage(tt.inputImage, tt.imageRecordsExist)
+ 			if !reflect.DeepEqual(got, tt.want) {
+ 				t.Errorf("NewNeverVerifyAllowListedPullPolicy() = %v, want %v", got, tt.want)
+ 			}
+ 		})
+ 	}
+ }
++
++func TestRemoveTagDigest(t *testing.T) {
++	tests := []struct {
++		name    string
++		image   string
++		want    string
++		wantErr bool
++	}{
++		{
++			name:  "'familiar' image name, no tag or digest",
++			image: "myimage",
++			want:  "myimage",
++		},
++		{
++			name:  "'familiar' image name with tag",
++			image: "myimage:latest",
++			want:  "myimage",
++		},
++		{
++			name:  "'familiar' image name with digest",
++			image: "myimage@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd",
++			want:  "myimage",
++		},
++		{
++			name:  "'familiar' image name with tag and digest",
++			image: "myimage:v1@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd",
++			want:  "myimage",
++		},
++		{
++			name:  "single path segment, no tag",
++			image: "registry.io/myimage",
++			want:  "registry.io/myimage",
++		},
++		{
++			name:  "single path segment with tag",
++			image: "registry.io/myimage:v1.0",
++			want:  "registry.io/myimage",
++		},
++		{
++			name:  "single path segment with digest",
++			image: "registry.io/myimage@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd",
++			want:  "registry.io/myimage",
++		},
++		{
++			name:  "single path segment with tag and digest",
++			image: "registry.io/myimage:latest@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd",
++			want:  "registry.io/myimage",
++		},
++		{
++			name:  "domain and two path segments, no tag",
++			image: "registry.io/myorg/myimage",
++			want:  "registry.io/myorg/myimage",
++		},
++		{
++			name:  "domain and two path segments with tag",
++			image: "registry.io/myorg/myimage:v2",
++			want:  "registry.io/myorg/myimage",
++		},
++		{
++			name:  "domain and two path segments with digest",
++			image: "registry.io/myorg/myimage@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd",
++			want:  "registry.io/myorg/myimage",
++		},
++		{
++			name:  "domain and two path segments with tag and digest",
++			image: "registry.io/myorg/myimage:v2@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd",
++			want:  "registry.io/myorg/myimage",
++		},
++		{
++			name:  "deep path and tag",
++			image: "registry.io/a/b/c/myimage:latest",
++			want:  "registry.io/a/b/c/myimage",
++		},
++		{
++			name:    "image name ends with slash",
++			image:   "registry.io/myorg/",
++			wantErr: true,
++		},
++		{
++			name:    "last segment is only a tag",
++			image:   "registry.io/myorg/:tag",
++			wantErr: true,
++		},
++		{
++			name:    "last segment is only a digest",
++			image:   "registry.io/myorg/@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd",
++			wantErr: true,
++		},
++		{
++			name:  "domain with port and tag",
++			image: "localhost:5000/myimage:v1",
++			want:  "localhost:5000/myimage",
++		},
++		{
++			name:  "domain with port, org, and tag",
++			image: "myregistry:5000/myorg/myimage:v1",
++			want:  "myregistry:5000/myorg/myimage",
++		},
++		{
++			name:  "multiple occurrences of tag",
++			image: "docker.io/taghere/image:taghere",
++			want:  "docker.io/taghere/image",
++		},
++		{
++			name:  "multiple occurrences of digest",
++			image: "registry.io/38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd/myorg/image@sha256:38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd",
++			want:  "registry.io/38a8906435c4dd5f4258899d46621bfd8eea3ad6ff494ee3c2f17ef0321625bd/myorg/image",
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			got, err := removeTagDigest(tt.image)
++			if (err != nil) != tt.wantErr {
++				t.Fatalf("removeTagDigest(%q) error = %v, wantErr %v", tt.image, err, tt.wantErr)
++			}
++			if !tt.wantErr && got != tt.want {
++				t.Errorf("removeTagDigest(%q) = %q, want %q", tt.image, got, tt.want)
++			}
++		})
++	}
++}
