@@ -1255,6 +1255,16 @@ waitForRegistration:
 			for _, line := range hint {
 				fmt.Fprintf(os.Stderr, "stratum: %s\n", line)
 			}
+			if NextSteps != nil {
+				for _, line := range NextSteps() {
+					fmt.Fprintf(os.Stderr, "stratum: %s\n", line)
+				}
+			}
+			if stderrIsTerminal() {
+				for _, line := range foregroundNote() {
+					fmt.Fprintf(os.Stderr, "stratum: %s\n", line)
+				}
+			}
 			if labelErr != nil {
 				labelUntilApplied(ctx, hostname, labelErr)
 			}
@@ -1273,6 +1283,28 @@ waitForRegistration:
 		"run `stratum kubectl label node %s %s=true` or `stratum upgrade --cluster` will treat it as a worker\n",
 		hostname, nodeRegistrationGiveUp, hostname, k8sutil.ControlPlaneLabel)
 	<-ctx.Done()
+}
+
+// NextSteps, when set, returns lines an importer adds once the control plane
+// is up, after the dashboard's address: the step that comes next for its
+// build. cli.WithNextSteps sets it.
+var NextSteps func() []string
+
+// foregroundNote is what `up` prints last when it runs in a terminal: that the
+// node keeps running there, and how to hand it to systemd instead. Without it
+// the prompt never returns and nothing says the install is finished.
+func foregroundNote() []string {
+	return []string{
+		"Stratum keeps running in this terminal. Run the next steps from a second terminal.",
+		"To run it in the background instead, press Ctrl-C, then run: sudo systemctl start stratum",
+	}
+}
+
+// stderrIsTerminal reports whether stderr is a terminal, so the note about this
+// terminal is not written to the journal when systemd runs `up`.
+var stderrIsTerminal = func() bool {
+	fi, err := os.Stderr.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 // labelUntilApplied retries the control-plane label that first failed with

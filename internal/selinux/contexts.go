@@ -87,6 +87,12 @@ type Options struct {
 	Existing bool
 }
 
+// installPackagesHint follows a warning that the SELinux packages are
+// missing: the command that installs them, so a node that is let through
+// still shows the fix, as the refusal does.
+const installPackagesHint = "  Install the SELinux packages, then restart Stratum to label its files:\n" +
+	"    sudo dnf install container-selinux policycoreutils-python-utils libselinux-utils\n"
+
 // ErrCannotTell is what Prerequisite returns when the host's SELinux tools
 // failed in a way that says nothing about the packages: whether the policy
 // confines containers could not be asked, so the caller cannot answer the
@@ -200,7 +206,7 @@ func Ensure(o Options) error {
 	}
 	switch {
 	case o.Existing && missing:
-		fmt.Printf("  WARN: SELinux is %s and %v; Stratum's runtime and containers run unconfined until it is installed and Stratum restarted\n", mode, err)
+		fmt.Printf("  WARN: SELinux is %s and %v; Stratum's runtime and containers run unconfined until it is installed and Stratum restarted\n%s", mode, err, installPackagesHint)
 		return nil
 	case o.Existing:
 		fmt.Printf("  WARN: SELinux is %s and Stratum's files could not be labelled: %v; its runtime and containers may run unconfined\n", mode, err)
@@ -209,7 +215,7 @@ func Ensure(o Options) error {
 		if refusal := missingRefusal(mode, o, err); refusal != nil {
 			return refusal
 		}
-		fmt.Printf("  WARN: SELinux is permissive and %v; Stratum's files are not labelled until it is installed\n", err)
+		fmt.Printf("  WARN: SELinux is permissive and %v; Stratum's files are not labelled until it is installed\n%s", err, installPackagesHint)
 		return nil
 	case mode == Permissive && !o.RequiresSELinux:
 		fmt.Printf("  WARN: SELinux is permissive and Stratum's files could not be labelled: %v\n", err)

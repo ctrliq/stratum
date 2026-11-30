@@ -24,6 +24,16 @@ func WithProductName(name string) Option {
 	}
 }
 
+// WithNextSteps adds lines `up` prints once the control plane is up, after the
+// dashboard's address, so a downstream build can name the step that comes next
+// for it, such as a command the engine does not carry. fn runs at that moment,
+// so it can leave out a step the node has already taken.
+func WithNextSteps(fn func() []string) Option {
+	return func(c *rootConfig) {
+		c.nextSteps = fn
+	}
+}
+
 // product is the configured product name, or the engine's.
 func (c rootConfig) product() string {
 	return cmp.Or(c.productName, defaultProductName)

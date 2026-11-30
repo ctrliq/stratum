@@ -86,6 +86,8 @@ type rootConfig struct {
 	clusterStacks []ClusterStack
 	// profiles are contributed by importers through WithProfiles. See profiles.go.
 	profiles []Profile
+	// nextSteps is set by an importer through WithNextSteps. See product.go.
+	nextSteps func() []string
 }
 
 // Option configures the root command returned by NewRootCommand.

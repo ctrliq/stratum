@@ -67,6 +67,7 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 				return err
 			}
 			cluster.ImporterStacks = importerStacks(cfg.stacks, cfg.clusterStacks...)
+			cluster.NextSteps = cfg.nextSteps
 			return runUp(cmd.Context(), o)
 		},
 	}
