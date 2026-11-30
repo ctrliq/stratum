@@ -54,7 +54,7 @@ func TestLocalPathPrunesOnlyAfterRecordedRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deployer, err := newManifestDeployer(cfg, dir)
+	deployer, err := newManifestDeployer(cfg, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestLocalPathPrunesOnlyAfterRecordedRemoval(t *testing.T) {
 	if _, err := RecordStagedGeneration(t.Context(), cs, staged, before.ID); err != nil {
 		t.Fatal(err)
 	}
-	deployer, err = newManifestDeployer(cfg, dir)
+	deployer, err = newManifestDeployer(cfg, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

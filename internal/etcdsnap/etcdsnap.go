@@ -72,13 +72,25 @@ func ScheduledName(host, ts string) string {
 // (what Prune keys on so a node only prunes its own copies, locally and in S3).
 func scheduledHostPrefix(host string) string { return scheduledPrefix + host + "-" }
 
+// cutHostPrefix is strings.CutPrefix with the host prefix compared without
+// regard to case. Names are lowercased now, but a host an earlier release ran
+// under a mixed-case hostname wrote its files with that case, and they stay
+// this host's to prune. No two Nodes take names that differ only in case, so a
+// shared store holds no other host's files under it.
+func cutHostPrefix(name, prefix string) (string, bool) {
+	if len(name) < len(prefix) || !strings.EqualFold(name[:len(prefix)], prefix) {
+		return "", false
+	}
+	return name[len(prefix):], true
+}
+
 // hostSnapshot matches host's scheduled snapshot names: the host prefix, then
 // exactly one NowStamp and ".db". A bare prefix match would also take host
 // "cp-2"'s snapshots for host "cp"'s, and prune them first in a shared bucket.
 func hostSnapshot(host string) func(name string) bool {
 	hp := scheduledHostPrefix(host)
 	return func(name string) bool {
-		ts, ok := strings.CutPrefix(name, hp)
+		ts, ok := cutHostPrefix(name, hp)
 		if !ok {
 			return false
 		}
@@ -152,7 +164,7 @@ func snapshotContext(ctx context.Context, w io.Writer, path string) error {
 // and retention.
 type SaveOptions struct {
 	Dir    string           // local dir (default defaultSnapshotDir)
-	Host   string           // node name for the file name (default host.Hostname, short)
+	Host   string           // node name for the file name (default host.ShortName)
 	Name   string           // explicit file name (default ScheduledName(host, now))
 	S3     *objstore.Target // optional off-box copy (nil / !Enabled = local only)
 	Retain int              // keep newest N of THIS host's scheduled snapshots (0 = keep all)
@@ -177,6 +189,12 @@ type SaveOptions struct {
 	// attempt replaces the record's warnings with the tick's current ones,
 	// so a warning from a condition that has healed does not linger.
 	EvidenceWarnings []string
+	// NodeState, when set, has the save take a node-state bundle beside the
+	// snapshot: the PKI and node state a snapshot does not hold and a
+	// replacement control plane cannot start without. It is uploaded and
+	// pruned with the snapshot. A bundle that fails leaves the snapshot
+	// saved, and the save returns the bundle's error beside the path.
+	NodeState *NodeState
 }
 
 // Save takes a local snapshot, optionally uploads it to S3, then prunes both
@@ -195,14 +213,15 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 	}
 	hn := o.Host
 	if hn == "" {
-		// Short name (host.Hostname strips the domain) to match the naming used
+		// Short name (host.ShortName strips the domain) to match the naming used
 		// by `snapshot prune`, rejoin, and the rest of the codebase — an FQDN here
 		// would make manual prune (which keys on the short name) never match.
-		hn, _ = host.Hostname()
+		hn, _ = host.ShortName()
 	}
+	stamp := NowStamp()
 	name := o.Name
 	if name == "" {
-		name = ScheduledName(hn, NowStamp())
+		name = ScheduledName(hn, stamp)
 	}
 	path := filepath.Join(dir, name)
 	// The scheduled save records each attempt as it happens, so evidence of
@@ -259,6 +278,40 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 			// not touch the backup's own evidence.
 			evidence.recordPrune(pruneErrs)
 		}
+	}
+	if o.NodeState == nil {
+		// A node that takes no bundle has no current bundle attempt. One left
+		// from a tick before the recipients were removed would read as
+		// bundles still being taken.
+		if evidence != nil {
+			evidence.clearNodeState()
+		}
+		return path, uploadErr
+	}
+	// A save that was stopped after its snapshot has no bundle, and says so:
+	// returning the snapshot alone would report a backup set that is not one.
+	if cerr := ctx.Err(); cerr != nil {
+		stopped := nodeStateResult{save: cerr}
+		if evidence != nil {
+			evidence.recordNodeState(stopped)
+		}
+		return path, errors.Join(uploadErr, NodeStateIncomplete(stopped.err()))
+	}
+	ns := saveNodeState(ctx, w, dir, hn, nodeStateNameFor(hn, stamp, name, o.Name != ""), name, o.NodeState, o.S3, o.Retain)
+	for _, perr := range ns.prune {
+		fmt.Fprintf(w, "  WARN: %v\n", perr)
+		if o.PruneWarn != nil {
+			o.PruneWarn(perr)
+		}
+		if evidence != nil {
+			evidence.warnings = append(evidence.warnings, fmt.Sprintf("WARN: %v", perr))
+		}
+	}
+	if evidence != nil {
+		evidence.recordNodeState(ns)
+	}
+	if nerr := ns.err(); nerr != nil {
+		return path, errors.Join(uploadErr, NodeStateIncomplete(nerr))
 	}
 	return path, uploadErr
 }
@@ -344,6 +397,13 @@ type snapshotEvidence struct {
 	LastSaveSuccess   time.Time       `json:"lastSaveSuccess,omitzero"`
 	LastUploadSuccess time.Time       `json:"lastUploadSuccess,omitzero"`
 	Warnings          []string        `json:"warnings,omitempty"`
+	// The node-state bundle's attempts, recorded like the snapshot's and
+	// apart from them: a snapshot with no bundle restores a datastore onto a
+	// control plane that cannot be rebuilt. Absent when the node takes none.
+	NodeState                  snapshotAttempt `json:"nodeState,omitzero"`
+	NodeStateUpload            snapshotAttempt `json:"nodeStateUpload,omitzero"`
+	LastNodeStateSuccess       time.Time       `json:"lastNodeStateSuccess,omitzero"`
+	LastNodeStateUploadSuccess time.Time       `json:"lastNodeStateUploadSuccess,omitzero"`
 }
 
 // recordSave records a save attempt: the attempt itself always, the
@@ -488,6 +548,37 @@ func (r *evidenceRecorder) recordPrune(errs []error) {
 	r.mutate(func(e *snapshotEvidence) {
 		e.recordPrune(time.Now(), joined)
 		e.Warnings = r.warnings
+	})
+}
+
+// recordNodeState records the bundle's save attempt and, when one was made,
+// its S3 copy attempt.
+func (r *evidenceRecorder) recordNodeState(ns nodeStateResult) {
+	r.mutate(func(e *snapshotEvidence) {
+		at := time.Now()
+		e.NodeState = snapshotAttemptOf(at, ns.save)
+		if ns.save == nil {
+			e.LastNodeStateSuccess = at
+		}
+		// A bundle not copied off the node this tick has no current upload
+		// attempt, whatever an earlier tick with S3 set did.
+		e.NodeStateUpload = snapshotAttempt{}
+		if ns.uploaded {
+			e.NodeStateUpload = snapshotAttemptOf(at, ns.upload)
+			if ns.upload == nil {
+				e.LastNodeStateUploadSuccess = at
+			}
+		}
+		e.Warnings = r.warnings
+	})
+}
+
+// clearNodeState records that this tick took no bundle: no current save or
+// upload attempt. The last successes stay, as the history they are.
+func (r *evidenceRecorder) clearNodeState() {
+	r.mutate(func(e *snapshotEvidence) {
+		e.NodeState = snapshotAttempt{}
+		e.NodeStateUpload = snapshotAttempt{}
 	})
 }
 
@@ -680,6 +771,7 @@ type restoreEffects struct {
 	kubectlCallTimeout time.Duration
 	healthzWindow      time.Duration
 	rolloutWait        time.Duration
+	restartRetry       time.Duration
 }
 
 // The production values for the timing knobs. Constants, so no run inherits
@@ -688,6 +780,8 @@ const (
 	defaultKubectlCallTimeout = 30 * time.Second
 	defaultHealthzWindow      = 2 * time.Minute
 	defaultRolloutWait        = 60 * time.Second
+	// defaultRestartRetry outlasts an admission webhook whose backend restarts after the restore.
+	defaultRestartRetry = 2 * time.Minute
 	// healthzPollInterval is how long the health gate waits between probes.
 	healthzPollInterval = 2 * time.Second
 )
@@ -1229,7 +1323,7 @@ type workloadResult struct {
 // restartClusterWorkloads rolls every Stratum-owned workload the cluster runs,
 // through the seed's own apiserver, under the run's timing knobs.
 func (fx *restoreEffects) restartClusterWorkloads() []workloadResult {
-	rs := rollout.Roller{Kubectl: fx.seedOutput, Hint: SeedKubectlHint, CallTimeout: fx.kubectlCallTimeout, Wait: fx.rolloutWait}.Restart()
+	rs := rollout.Roller{Kubectl: fx.seedOutput, Hint: SeedKubectlHint, CallTimeout: fx.kubectlCallTimeout, Wait: fx.rolloutWait, RetryFor: fx.restartRetry}.Restart()
 	results := make([]workloadResult, len(rs))
 	for i, r := range rs {
 		results[i] = workloadResult{r.Name, r.Present, r.Warn, r.Err}
@@ -1416,6 +1510,7 @@ func Restore(w io.Writer, o RestoreOptions) error {
 		kubectlCallTimeout:       defaultKubectlCallTimeout,
 		healthzWindow:            defaultHealthzWindow,
 		rolloutWait:              defaultRolloutWait,
+		restartRetry:             defaultRestartRetry,
 	}
 	fx.restoreAcquireDataLock = func() (func(), error) { return etcddata.Lock(fx.etcdDataDir) }
 	// The steps that are themselves built from other effects close over fx: by

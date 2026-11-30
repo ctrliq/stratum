@@ -30,7 +30,7 @@ import (
 // stand in for a host it cannot prepare (dirs, sysctls, modules, firewalld) or
 // detect addresses on. Behavior-neutral indirections over internal/host.
 var (
-	hostHostname      = host.Hostname
+	hostHostname      = host.NodeName
 	hostDirs          = host.Dirs
 	hostPrereqs       = host.Prereqs
 	hostTrustPodCIDRs = host.TrustPodCIDRs
@@ -136,6 +136,11 @@ func PrepareControllerWithLease(ctx context.Context, cfg *ClusterConfig, nodeIPF
 		RuntimeHandlers: cfg.Spec.Node.RuntimeHandlers,
 	}
 	warnChangedTaints(os.Stderr, st, prev)
+	// The record is of labels on this hostname's Node. A renamed host
+	// registers a new Node, where those keys may be another writer's.
+	if prev != nil && prev.Hostname == hostname {
+		st.AppliedNodeLabels = prev.AppliedNodeLabels
+	}
 	// A join can inherit its VIP from authenticated bundle metadata without
 	// changing the config file. An unspecified address keeps that recorded
 	// address on restart; explicit addresses and local interface/BGP settings

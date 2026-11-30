@@ -32,6 +32,7 @@ import (
 	"github.com/ctrliq/stratum/internal/objstore"
 	"github.com/ctrliq/stratum/internal/operator"
 	"github.com/ctrliq/stratum/internal/runtime"
+	"github.com/ctrliq/stratum/internal/stackpath"
 	"github.com/ctrliq/stratum/internal/staticpod"
 	"github.com/ctrliq/stratum/internal/supervisor"
 	"github.com/ctrliq/stratum/internal/version"
@@ -196,7 +197,7 @@ func RunWorker(ctx context.Context, st *NodeState) error {
 	// config just written. A changed config reaches a running containerd only
 	// through whoever owns it — `stratum registry apply` (runtime.ApplyRegistry)
 	// or the in-place upgrade's own host reload.
-	if _, err := runtime.EnsureContainerdConfigs(os.Stdout, st); err != nil {
+	if err := ensureWorkerContainerdConfigs(ctx, st); err != nil {
 		return fmt.Errorf("prepare containerd: %w", err)
 	}
 	if err := prepareWorkerKubelet(st); err != nil {
@@ -397,7 +398,7 @@ func refuseForeignRuntimeClassFiles() error {
 // never the staging's to delete). An emptied stack directory goes with its
 // files, like removeStaleImporterFiles's.
 func removeStaleBundledFiles(stacks map[string][]byte) error {
-	for _, stack := range bundledStacks {
+	for _, stack := range stackpath.Bundled {
 		var files []string
 		for _, pat := range []string{"*.yaml", "*.yml"} {
 			matches, err := filepath.Glob(filepath.Join(version.ManifestsDir, stack, pat))
@@ -553,6 +554,7 @@ var (
 		var warns tickWarnings
 		opts := scheduledSaveOptions(c, snapshotLoadConfig, io.MultiWriter(os.Stdout, &warns))
 		opts.EvidenceWarnings = warns.recorded()
+		opts.NodeState = nodeStateFor(c, os.Stderr)
 		return etcdsnap.SaveContext(ctx, os.Stdout, opts)
 	}
 
@@ -667,6 +669,11 @@ var (
 	// change.
 	labelOwnNode = func(ctx context.Context, st *NodeState) {
 		label := func(ctx context.Context) error {
+			release, err := lockRuntimeHandlers(ctx, os.Stderr)
+			if err != nil {
+				return err
+			}
+			defer release()
 			cur := st
 			if saved, err := LoadState(); err == nil && saved.Hostname == st.Hostname {
 				cur = saved
@@ -690,6 +697,10 @@ var (
 	// loadedHandlers narrows a node's declared runtime handlers to those its
 	// running containerd has loaded.
 	loadedHandlers = runtime.LoadedHandlers
+
+	// lockRuntimeHandlers and ensureContainerdConfigs are seams for tests.
+	lockRuntimeHandlers     = runtime.LockHandlers
+	ensureContainerdConfigs = runtime.EnsureContainerdConfigs
 
 	// waitOwnNodeRegistered waits, as the kubelet, for a worker's Node to
 	// register, giving up after timeout.
@@ -719,12 +730,81 @@ var (
 // from st as its caller has it. A worker restart only warns about a missing
 // binary, so its handler stays unlabelled until a relabel after the binary is
 // installed. It is the one labelling rule for a kubelet or containerd start,
-// `stratum runtime apply` and `stratum runtime restart`.
+// `stratum runtime apply` and `stratum runtime restart`. It also removes a
+// label in AppliedNodeLabels that the node no longer declares.
 func reconcileNodeLabels(ctx context.Context, st *NodeState) error {
 	runnable := slices.DeleteFunc(slices.Sorted(maps.Keys(st.RuntimeHandlers)), func(n string) bool {
 		return checkHandlerBinary(st.RuntimeHandlers[n]) != nil
 	})
-	return reconcileOwnNodeLabels(ctx, st.Hostname, st.NodeLabels, loadedHandlers(runnable))
+	loaded, err := loadedHandlers(ctx, runnable)
+	if err != nil {
+		return err
+	}
+	declared := slices.Sorted(maps.Keys(st.NodeLabels))
+	owned, err := recordAppliedNodeLabels(st.Hostname, func(cur []string) []string { return sortedUnion(cur, declared) })
+	switch {
+	case errors.Is(err, errNotThisNodeState):
+		return reconcileOwnNodeLabels(ctx, st.Hostname, st.NodeLabels, loaded, nil)
+	case err != nil:
+		return fmt.Errorf("record the labels %s declares before applying them: %w", st.Hostname, err)
+	}
+	if err := reconcileOwnNodeLabels(ctx, st.Hostname, st.NodeLabels, loaded, owned); err != nil {
+		return err
+	}
+	pruned := slices.DeleteFunc(slices.Clone(owned), func(k string) bool { _, ok := st.NodeLabels[k]; return ok })
+	if len(pruned) == 0 {
+		return nil
+	}
+	if _, err := recordAppliedNodeLabels(st.Hostname, func(cur []string) []string {
+		return slices.DeleteFunc(slices.Clone(cur), func(k string) bool { return slices.Contains(pruned, k) })
+	}); err != nil {
+		return fmt.Errorf("record the labels removed from %s: %w", st.Hostname, err)
+	}
+	return nil
+}
+
+// errNotThisNodeState is recordAppliedNodeLabels' refusal of a node.yaml that
+// is missing or names another host: the labels are applied, but none recorded
+// or pruned.
+var errNotThisNodeState = errors.New("node.yaml is not this node's")
+
+// recordAppliedNodeLabels updates hostname's AppliedNodeLabels from the value
+// in node.yaml, under its mutation lock, and returns the record it leaves. A
+// record already in node.yaml is synced before it is relied on: a save that
+// replaced node.yaml but could not sync its directory leaves the record
+// visible, and a crash could still lose it, and with it the labels to prune.
+func recordAppliedNodeLabels(hostname string, update func([]string) []string) ([]string, error) {
+	var record []string
+	err := nodestate.MutateSave(func(cur *NodeState) error {
+		if cur.Hostname != hostname {
+			return errNotThisNodeState
+		}
+		next := update(cur.AppliedNodeLabels)
+		if len(next) == 0 {
+			next = nil
+		}
+		record = next
+		if slices.Equal(next, cur.AppliedNodeLabels) {
+			if err := syncStateDir(); err != nil {
+				return err
+			}
+			return nodestate.ErrUnchanged
+		}
+		cur.AppliedNodeLabels = next
+		return nil
+	}, saveState)
+	return record, err
+}
+
+// sortedUnion is the sorted, deduplicated keys of a and b.
+func sortedUnion(a, b []string) []string {
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // kubeletOnStart is the supervisor's OnStart hook, for a controller and a
@@ -1568,6 +1648,10 @@ func snapshotLoop(ctx context.Context, cfg *ClusterConfig) {
 	}
 	interval := snapshotInterval(cfg)
 	started := time.Now()
+	if len(cfg.nodeStateRecipients()) == 0 {
+		fmt.Fprintln(os.Stdout, "stratum: node-state backup is off: spec.snapshots.nodeState names no recipient, so each "+
+			"snapshot holds etcd's data alone and cannot rebuild a control plane without a separate backup of its PKI and node state")
+	}
 	// The start phase's saves run under the window's deadline: etcdctl has no
 	// timeout of its own, so a save that hangs while etcd comes up is cut off
 	// when the window ends and the window's log line still comes. A window
@@ -1802,10 +1886,11 @@ func importPayloadImages(ctx context.Context) error {
 	return nil
 }
 
-// importOperatorImages imports the operator's archives and, when it imported a
-// new one, renders kubelet.conf again so kubelet exempts its images.
+// importOperatorImages imports the operator's archives and renders kubelet.conf
+// again, so kubelet exempts their images, when it imported a new one or when
+// one was imported since kubelet.conf was last rendered.
 func importOperatorImages(ctx context.Context, w, warn io.Writer) {
-	if !importDropInImages(ctx, w, warn) {
+	if !importDropInImages(ctx, w, warn) && !dropInRenderOwed() {
 		return
 	}
 	st, err := LoadState()
@@ -1815,6 +1900,28 @@ func importOperatorImages(ctx context.Context, w, warn io.Writer) {
 	if err != nil {
 		fmt.Fprintf(warn, "stratum: warning: the operator images imported from %s are not exempt from kubelet's pull-credential check until the next start: render kubelet.conf: %v\n", version.ImagesDropInDir, err)
 	}
+}
+
+// dropInRenderOwed reports whether an operator archive was imported after
+// kubelet.conf was last rendered, so the kubelet.conf on disk does not exempt
+// its images yet. An upgrade's import (ImportStagedImages) leaves that behind:
+// it records the import without rendering, and a start that finds the archive
+// already imported would otherwise never render for it.
+func dropInRenderOwed() bool {
+	conf, err := os.Stat(runtime.KubeletConfigPath())
+	if err != nil {
+		return false
+	}
+	tars, _ := filepath.Glob(filepath.Join(version.ImagesDropInDir, "*.tar"))
+	for _, tar := range tars {
+		if !runtime.DropInImported(tar) {
+			continue
+		}
+		if stamp, err := os.Stat(runtime.DropInImportStamp(tar)); err == nil && !stamp.ModTime().Before(conf.ModTime()) {
+			return true
+		}
+	}
+	return false
 }
 
 // importDropInImages imports and pins the operator's image archives and
@@ -1834,8 +1941,7 @@ func importDropInImages(ctx context.Context, w, warn io.Writer) bool {
 	}
 	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
 	ctr := filepath.Join(version.BinDir, "ctr")
-	names := map[string]bool{}
-	imported := map[string]string{} // archive -> its stamp value before import
+	stamped := false
 	for _, tar := range tars {
 		before, err := os.Stat(tar)
 		if err != nil {
@@ -1845,6 +1951,7 @@ func importDropInImages(ctx context.Context, w, warn io.Writer) bool {
 		value := stampValue(before)
 		current := runtime.DropInImported(tar)
 		if !current {
+			fmt.Fprintf(w, "stratum: importing operator images from %s (%d MiB)\n", tar, before.Size()>>20)
 			out, err := exec.CommandContext(ctx, ctr, "--address", sock, "-n", "k8s.io", "images", "import", tar).CombinedOutput()
 			if err != nil {
 				fmt.Fprintf(warn, "stratum: warning: skipping %s: import: %v\n%s", tar, err, out)
@@ -1861,19 +1968,28 @@ func importDropInImages(ctx context.Context, w, warn io.Writer) bool {
 			fmt.Fprintf(warn, "stratum: warning: skipping %s, which changed while it was imported; it is imported again on the next start\n", tar)
 			continue
 		}
-		for _, n := range got {
-			names[n] = true
+		names := map[string]bool{}
+		for i, n := range got {
+			got[i] = containerdImageName(n)
+			names[got[i]] = true
 		}
-		if !current {
-			imported[tar] = value
+		pinned, err := pinPayloadImages(ctx, ctr, sock, names)
+		if err != nil && current {
+			fmt.Fprintf(warn, "stratum: warning: pin the operator images of %s, which image garbage collection may remove until a start pins them: %v\n", tar, err)
+			continue
 		}
-	}
-	if err := pinPayloadImages(ctx, ctr, sock, names); err != nil {
-		fmt.Fprintf(warn, "stratum: warning: pin the operator images in %s, which are imported again on the next start: %v\n", version.ImagesDropInDir, err)
-		return false
-	}
-	stamped := false
-	for tar, value := range imported {
+		if err != nil {
+			fmt.Fprintf(warn, "stratum: warning: pin the operator images of %s, which is imported again on the next start: %v\n", tar, err)
+			continue
+		}
+		if current {
+			continue
+		}
+		if gone := missingNames(got, pinned); len(gone) > 0 {
+			fmt.Fprintf(warn, "stratum: warning: %s is imported again on the next start: containerd does not list %s, which it carries, "+
+				"so the image was removed since the import or containerd names it differently\n", tar, strings.Join(gone, ", "))
+			continue
+		}
 		if err := writeDropInStamp(tar, value); err != nil {
 			fmt.Fprintf(warn, "stratum: warning: %s is not exempt from kubelet's pull-credential check, and is imported again on the next start: record its import: %v\n", tar, err)
 			continue
@@ -1881,6 +1997,51 @@ func importDropInImages(ctx context.Context, w, warn io.Writer) bool {
 		stamped = true
 	}
 	return stamped
+}
+
+// containerdImageName is name as containerd lists it once imported, for the
+// forms an archive can carry that containerd rewrites: the registry's legacy
+// host name, and a name with neither a tag nor a digest.
+func containerdImageName(name string) string {
+	if rest, ok := strings.CutPrefix(name, "index.docker.io/"); ok {
+		name = "docker.io/" + rest
+	}
+	if !strings.Contains(name, "@") && strings.LastIndex(name, ":") <= strings.LastIndex(name, "/") {
+		name += ":latest"
+	}
+	return name
+}
+
+// missingNames is the names of want that pinned lacks, sorted.
+func missingNames(want []string, pinned map[string]bool) []string {
+	var gone []string
+	for _, n := range want {
+		if !pinned[n] {
+			gone = append(gone, n)
+		}
+	}
+	slices.Sort(gone)
+	return gone
+}
+
+// ImportStagedImages imports and pins the operator's archives in
+// version.ImagesDropInDir that are not yet imported, away from a kubelet start.
+// An upgrade calls it before it restarts anything: kubelet's start waits for
+// these imports, a large archive takes minutes, and a restart that has to wait
+// for one outlasts the time the upgrade gives kubelet to come back. kubelet.conf
+// is left alone, since the node's configs are not the upgrade's to change this
+// early; the archives' exemption from the pull-credential check follows when
+// the upgrade renders them, or at the next kubelet start (dropInRenderOwed).
+// A bad archive is skipped with a warning, as on a start.
+func ImportStagedImages(ctx context.Context, w io.Writer) error {
+	if tars, _ := filepath.Glob(filepath.Join(version.ImagesDropInDir, "*.tar")); len(tars) == 0 {
+		return nil
+	}
+	if err := importWaitContainerd(ctx, 3*time.Minute); err != nil {
+		return fmt.Errorf("image import: %w", err)
+	}
+	importDropInImages(ctx, w, w)
+	return nil
 }
 
 // writeDropInStamp records that the operator archive tar, as value describes
@@ -1936,7 +2097,8 @@ func ImportImagesWithWriter(ctx context.Context, w io.Writer, dir string) error 
 	// Pinning is a handful of ctr calls — cheap enough to re-assert every
 	// start, and it also covers images imported before a stratum upgrade
 	// introduced pinning.
-	return pinPayloadImages(ctx, ctr, sock, names)
+	_, err = pinPayloadImages(ctx, ctr, sock, names)
+	return err
 }
 
 // importWaitContainerd is waitContainerd behind a seam, so a test can run ImportImages against a fake ctr.
@@ -2000,11 +2162,12 @@ func payloadImageRows(ls string, archived map[string]bool) [][2]string {
 //
 // Both were found by CI, not invented: the digest miss is why add-ons pulled
 // from a cold mirror, and a tight runner disk GC'd them minutes after import.
-func pinPayloadImages(ctx context.Context, ctr, sock string, archived map[string]bool) error {
+func pinPayloadImages(ctx context.Context, ctr, sock string, archived map[string]bool) (map[string]bool, error) {
 	out, err := exec.CommandContext(ctx, ctr, "--address", sock, "-n", "k8s.io", "images", "ls").Output()
 	if err != nil {
-		return fmt.Errorf("pin payload images: list: %w", err)
+		return nil, fmt.Errorf("pin payload images: list: %w", err)
 	}
+	pinned := map[string]bool{}
 	for _, row := range payloadImageRows(string(out), archived) {
 		ref, digest := row[0], row[1]
 		names := []string{ref}
@@ -2022,7 +2185,7 @@ func pinPayloadImages(ctx context.Context, ctr, sock string, archived map[string
 			cmd := exec.CommandContext(ctx, ctr, "--address", sock, "-n", "k8s.io",
 				"images", "tag", "--force", ref, alias)
 			if tout, err := cmd.CombinedOutput(); err != nil {
-				return fmt.Errorf("alias %s: %w\n%s", alias, err, tout)
+				return nil, fmt.Errorf("alias %s: %w\n%s", alias, err, tout)
 			}
 			names = append(names, alias)
 		}
@@ -2030,11 +2193,12 @@ func pinPayloadImages(ctx context.Context, ctr, sock string, archived map[string
 			cmd := exec.CommandContext(ctx, ctr, "--address", sock, "-n", "k8s.io",
 				"images", "label", name, "io.cri-containerd.pinned=pinned")
 			if lout, err := cmd.CombinedOutput(); err != nil {
-				return fmt.Errorf("pin %s: %w\n%s", name, err, lout)
+				return nil, fmt.Errorf("pin %s: %w\n%s", name, err, lout)
 			}
 		}
+		pinned[ref] = true
 	}
-	return nil
+	return pinned, nil
 }
 
 // saveCiliumSettings records the Cilium settings this control plane renders,
@@ -2050,6 +2214,35 @@ func saveCiliumSettings(s addons.CiliumSettings) error {
 	}
 	if err := host.WriteFileAtomically(version.CiliumSettingsPath, s.Encode(), 0o644); err != nil {
 		return fmt.Errorf("save the Cilium settings: %w", err)
+	}
+	return nil
+}
+
+// ensureWorkerContainerdConfigs writes a worker's containerd configs with the
+// runtime handlers node.yaml holds under the runtime-handlers lock, not the
+// ones st read before host preparation: a `stratum runtime apply` in between
+// saved newer ones.
+func ensureWorkerContainerdConfigs(ctx context.Context, st *NodeState) error {
+	release, err := lockRuntimeHandlers(ctx, os.Stdout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if saved, err := LoadState(); err == nil && saved.Hostname == st.Hostname {
+		st.RuntimeHandlers = saved.RuntimeHandlers
+	}
+	_, err = ensureContainerdConfigs(os.Stdout, st)
+	return err
+}
+
+// syncStateDir makes node.yaml's last replacement durable. A save that
+// returned ErrNotDurable left the new file visible, so a retry that finds
+// nothing to change syncs before it acts on what it read. A var so a test can
+// fail it.
+var syncStateDir = func() error {
+	dir := filepath.Dir(nodestate.StatePath())
+	if err := atomicfile.SyncDir(dir); err != nil {
+		return fmt.Errorf("%w: sync %s: %w", atomicfile.ErrNotDurable, dir, err)
 	}
 	return nil
 }

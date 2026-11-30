@@ -13,10 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/boundedfile"
 	"github.com/ctrliq/stratum/internal/etcddata"
+	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/netcfg/netdefault"
 	"github.com/ctrliq/stratum/internal/profile"
 	"github.com/ctrliq/stratum/internal/version"
@@ -89,6 +91,9 @@ type NodeState struct {
 	// what this node declares on its Node object. A taint is key[=value]:Effect.
 	NodeLabels map[string]string `json:"nodeLabels,omitempty"`
 	NodeTaints []string          `json:"nodeTaints,omitempty"`
+	// AppliedNodeLabels is the sorted keys of the NodeLabels this node may
+	// have put on its Node; the label reconcile removes any it no longer declares.
+	AppliedNodeLabels []string `json:"appliedNodeLabels,omitempty"`
 	// NodeTaintsCheckPending records that a worker joined with taints and
 	// has not yet checked that its Node carries them. The kubelet applies
 	// them only when it creates the Node, so a join that re-registers onto a
@@ -257,6 +262,39 @@ func stateForMutation() (*NodeState, error) {
 		return &NodeState{}, nil
 	}
 	return nil, err
+}
+
+// NodeName is the name this node's Node registered under: the saved Hostname,
+// lowercased as the kubelet lowercases it. A node an earlier release set up on
+// a mixed-case hostname saved the name with its case. It is "" when the state
+// records no hostname.
+func (st *NodeState) NodeName() string {
+	if st == nil {
+		return ""
+	}
+	return strings.ToLower(st.Hostname)
+}
+
+// RegisteredName is the name this node's Node registered under: NodeName, or,
+// with no name saved, the name the current hostname registers as. It answers
+// what was registered; host.NodeName answers what the hostname would register
+// as now, and the two differ on a host renamed since it joined.
+func (st *NodeState) RegisteredName() (string, error) {
+	if n := st.NodeName(); n != "" {
+		return n, nil
+	}
+	return host.NodeName()
+}
+
+// RegisteredNodeName is RegisteredName for the state saved on this host. With
+// no node.yaml it falls back to the hostname; a node.yaml that cannot be read
+// is an error, not a guess.
+func RegisteredNodeName() (string, error) {
+	st, err := LoadState()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("read this node's registered name: %w", err)
+	}
+	return st.RegisteredName()
 }
 
 // LoadState reads the persisted node state.

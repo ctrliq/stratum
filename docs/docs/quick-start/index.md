@@ -11,6 +11,9 @@ to it.
   cgroup v1.
 - Linux kernel 4.19.57 or later. Kernel 5.10 or later is recommended.
 - Root access to the host.
+- A hostname that is a valid Kubernetes node name once lowercased: letters,
+  digits and `-`, starting and ending with a letter or digit. See
+  [Hostname](../installation/index.md#hostname).
 - About 2 GB of free disk space for the binary and its unpacked payload.
 - On an SELinux host, such as Rocky Linux, Red Hat Enterprise Linux (RHEL) or
   Rocky Linux from CIQ (RLC), the SELinux policy packages. `stratum up` needs
@@ -19,6 +22,12 @@ to it.
     ```bash
     sudo dnf install container-selinux policycoreutils-python-utils libselinux-utils
     ```
+
+- On a host where firewalld is running, as it is by default on RLC, RHEL and
+  some Rocky Linux images, the ports the nodes use to reach each other. A
+  single node needs nothing opened, but a worker cannot join until the
+  controller's firewall admits it. See
+  [Host firewall](../installation/index.md#host-firewall).
 
 ## 1. Put the binary on the node
 
@@ -120,6 +129,18 @@ for that, the firewall port, and the other ways to connect.
     ```bash
     sudo /usr/local/bin/stratum kubectl get nodes
     ```
+
+If the join fails with a message that ends in `connect: no route to host` for
+`<controller>:6443`, a firewall is rejecting the connection. The network route
+is usually fine: firewalld rejects a connection it does not allow with an ICMP
+"administratively prohibited" reply, and Linux reports that reply as
+`no route to host`. Open the
+[ports between nodes](../installation/index.md#ports-between-nodes) on both
+nodes, and in any network firewall between them, then run the join command
+again. Do not stop firewalld to get past it; see
+[Host firewall](../installation/index.md#host-firewall) for why, and for a
+tested firewalld configuration. The same message from `kubectl` on another
+machine means the same thing for port `6443`.
 
 If the join stops with
 `worker join needs --server, --token and --discovery-token-ca-cert-hash`, the
