@@ -35,6 +35,7 @@ unpacks the payload without starting anything.
 | Network | none required for install; node IP autodetection needs a default route or a single global IPv4 address, see [Node IP](configuration.md#node-ip) |
 | Firewall | firewalld may be running; see [Host firewall](#host-firewall) |
 | Packages | on an SELinux host, the SELinux policy packages; for `stratum uninstall`, `tc`, `iptables` and `bpftool`; see [Required packages](#required-packages) |
+| Hostname | a valid Kubernetes node name once lowercased; see [Hostname](#hostname) |
 
 ### Required packages
 
@@ -72,6 +73,45 @@ sudo dnf install iproute-tc iptables bpftool
 Uninstall looks for these tools only in `/usr/sbin`, `/usr/bin`, `/sbin` and
 `/bin`, never on your `PATH`. A tool installed anywhere else counts as missing.
 
+### Hostname
+
+Stratum registers each node under its short hostname, the part before the
+first dot, in lowercase. A host named `HK-k8s-ctrl-01.example.com` registers as
+the node `hk-k8s-ctrl-01`. Use the lowercase name wherever a command names the
+node, such as `stratum kubectl get node hk-k8s-ctrl-01`.
+
+The lowercase short name must be a valid Kubernetes node name: lowercase
+letters, digits and `-`, starting and ending with a letter or digit. A name
+with an underscore or a space is not. `stratum up` refuses such a host before
+it changes anything on it, with an error that starts
+`stratum up: this host's name "<hostname>" cannot name a Kubernetes node`.
+Set a valid hostname, then run `stratum up` again:
+
+```console
+# hostnamectl set-hostname k8s-ctrl-01
+```
+
+Renaming a node after it joined affects workers and control planes
+differently:
+
+- A worker keeps the node name it registered under. Its restarts and
+  `stratum upgrade` use that saved name.
+- A control plane takes its name from the hostname again on every
+  `stratum up`. After a rename to a valid hostname it registers as a new
+  Node, and after a rename to a hostname that is not valid it refuses to
+  start. `stratum upgrade`, `--check` included, refuses a control plane whose
+  hostname no longer gives its registered name, before it changes anything.
+  Set the hostname back to the registered name, then upgrade. A difference
+  only in capital letters is not a rename.
+
+Snapshots and backup evidence are named after the current hostname,
+lowercased, whether or not it is a valid node name.
+
+A control plane that an earlier release left unregistered because its hostname
+had capital letters needs no change of hostname. Run `stratum up` again with
+this release. It reissues the node's certificates for the lowercase name, and
+the node registers.
+
 ### SELinux
 
 Stratum installs and runs on an SELinux-enforcing host, which is the default
@@ -80,6 +120,26 @@ file contexts for its paths and relabels its files. Containers run unconfined
 on this release. [SELinux](configuration.md#selinux) on the
 Configuration page lists what Stratum labels, how containers run and how to
 turn labelling off.
+
+### Data directory on another filesystem
+
+`/var/lib/stratum` holds the binaries, images, etcd and pod volumes, and may
+be too large for the root filesystem. It can be a separate filesystem mounted
+at `/var/lib/stratum`, or a bind mount of a directory on another filesystem
+(an `/etc/fstab` entry with the `bind` option).
+
+Mount it before the first `stratum up`. `stratum uninstall` empties a mounted
+`/var/lib/stratum` and leaves the mount in place.
+
+On an SELinux host, Stratum labels the mounted directory on start as it does
+one on the root filesystem. Every start also resets the labels of its binaries
+in `/var/lib/stratum/bin`, whatever type they have. A bind mount of a directory
+under `/home` needs this: the binaries get `home_bin_t` there, which a plain
+`restorecon` keeps and the container runtime cannot be started from.
+
+A symbolic link at `/var/lib/stratum` is not supported. The SELinux file
+contexts are registered for the path `/var/lib/stratum`, and the relabel does
+not follow a link.
 
 ### Host settings
 
@@ -430,6 +490,40 @@ The operator denies a request whose join token has expired or been deleted.
 Rejoin that machine with a new token. To reuse the name of a rebuilt machine, or
 to approve requests on a cluster without the operator, see
 [Reusing a node name](configuration.md#reusing-a-node-name).
+
+## If `stratum up` fails
+
+When `stratum up` stops with an error, or a node does not register, collect
+the following from the node before you change anything, and attach it to your
+report:
+
+1. Save the output of `stratum up`. When the node runs under systemd, save its
+   journal instead:
+
+    ```console
+    # journalctl -u stratum --no-pager > stratum-journal.txt
+    ```
+
+2. Record the version and the host's name:
+
+    ```console
+    # /usr/local/bin/stratum version
+
+    # hostname
+    ```
+
+3. On a control plane, list the nodes the cluster knows, when the API server
+   answers:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get nodes -o wide
+    ```
+
+4. Copy the supervised components' logs from `/var/lib/stratum/log/`:
+   `kubelet.log`, `containerd.log` and, on a control plane, `operator.log`. A
+   node that does not register usually says why in `kubelet.log`.
+
+[Logs](../cluster-admin/index.md#logs) lists where the other logs are.
 
 ## Reboot persistence
 

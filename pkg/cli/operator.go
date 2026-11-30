@@ -7,12 +7,16 @@ import (
 	"github.com/ctrliq/stratum/internal/operator"
 )
 
+// runOperatorFn is operator.Run; a variable so tests can see the options the
+// command builds without starting the operator.
+var runOperatorFn = operator.Run
+
 // newOperatorCommand runs the in-binary operator (HelmChart + manifest
 // deployer + CSR approver). Normally a supervised child of `stratum up`;
 // runnable by hand for debugging. Flag parsing is disabled here:
 // operator.ParseFlags owns its own flag.FlagSet, and passing the
 // raw args straight through avoids cobra trying to interpret them itself.
-func newOperatorCommand() *cobra.Command {
+func newOperatorCommand(cfg rootConfig) *cobra.Command {
 	return &cobra.Command{
 		Use:                "operator",
 		Short:              "Run the CRD controllers",
@@ -22,9 +26,10 @@ func newOperatorCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			o.ClusterStacks = operatorClusterStacks(cfg.clusterStacks)
 			ctx, stop := interrupt.DerivedContext(cmd.Context())
 			defer stop()
-			err = operator.Run(ctx, o)
+			err = runOperatorFn(ctx, o)
 			if interrupt.ExpectedStop(ctx, err) {
 				return &cleanStopExit{stop: ctx.Err()}
 			}

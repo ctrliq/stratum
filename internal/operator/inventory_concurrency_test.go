@@ -11,6 +11,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+
+	"github.com/ctrliq/stratum/internal/host"
+	"github.com/ctrliq/stratum/internal/nodestate"
+	"github.com/ctrliq/stratum/internal/version"
 )
 
 func TestPrunePreservesConcurrentMigrationContribution(t *testing.T) {
@@ -29,13 +33,13 @@ func TestPrunePreservesConcurrentMigrationContribution(t *testing.T) {
 		t.Fatalf("local evidence not retired: %v", err)
 	}
 	current := map[string][]objRef{"current": {kubeCM("kept")}}
-	r.d.pruneClusterInventory(ctx, snapshot, current, nil)
+	r.d.pruneClusterInventory(ctx, snapshot, current, nil, nil)
 	inv := clusterInventory(t, r.fakeCs)
 	if !containsRef(inv.union(), legacy) {
 		t.Fatalf("concurrent contribution lost: inventory %+v, deletes %v", inv, r.deleteNames())
 	}
 	// A later pass can now discover and delete the no-longer-desired object.
-	r.d.pruneClusterInventory(ctx, inv, current, nil)
+	r.d.pruneClusterInventory(ctx, inv, current, nil, nil)
 	if got := r.deleteNames(); len(got) != 1 || got[0] != legacy.Name {
 		t.Fatalf("deletes %v, want exactly %s", got, legacy.Name)
 	}
@@ -140,7 +144,7 @@ func TestLooseOwnershipSurvivesRemovalOfItsOriginalAPIVersion(t *testing.T) {
 	seedInventory(t, r.fakeCs, pruneInventory{Recovery: true, Nodes: map[string]map[string][]objRef{
 		"cp1": {}, "cp2": {"old-stack": {old}},
 	}})
-	r.d.pruneClusterInventory(ctx, clusterInventory(t, r.fakeCs), nil, []objRef{old})
+	r.d.pruneClusterInventory(ctx, clusterInventory(t, r.fakeCs), nil, []objRef{old}, nil)
 
 	// The original API version disappears before another controller migrates
 	// its record of the same resource, now using v2 and an explicit namespace.
@@ -151,7 +155,7 @@ func TestLooseOwnershipSurvivesRemovalOfItsOriginalAPIVersion(t *testing.T) {
 	if err := publishInventory(ctx, r.fakeCs, "cp2", map[string][]objRef{"old-stack": {newRef}}); err != nil {
 		t.Fatal(err)
 	}
-	r.d.pruneClusterInventory(ctx, clusterInventory(t, r.fakeCs), nil, nil)
+	r.d.pruneClusterInventory(ctx, clusterInventory(t, r.fakeCs), nil, nil, nil)
 	if got := r.deleteNames(); len(got) != 0 {
 		t.Fatalf("an API version change revived pruning ownership: deleted %v", got)
 	}
@@ -160,10 +164,10 @@ func TestLooseOwnershipSurvivesRemovalOfItsOriginalAPIVersion(t *testing.T) {
 func TestManifestInventoryUsesRegisteredNodeIdentity(t *testing.T) {
 	saved := inventoryHostname
 	t.Cleanup(func() { inventoryHostname = saved })
-	// host.Hostname supplies this short form even if the kernel hostname is
+	// host.NodeName supplies this short form even if the kernel hostname is
 	// fully qualified; the Node registers under the same short form.
 	inventoryHostname = func() (string, error) { return "registered-cp", nil }
-	d, err := newManifestDeployer(&rest.Config{Host: "https://127.0.0.1"}, t.TempDir())
+	d, err := newManifestDeployer(&rest.Config{Host: "https://127.0.0.1"}, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +190,40 @@ func TestManifestInventoryPropagatesNodeIdentityFailure(t *testing.T) {
 	t.Cleanup(func() { inventoryHostname = saved })
 	want := errors.New("hostname unavailable")
 	inventoryHostname = func() (string, error) { return "", want }
-	if _, err := newManifestDeployer(&rest.Config{Host: "https://127.0.0.1"}, t.TempDir()); !errors.Is(err, want) {
+	if _, err := newManifestDeployer(&rest.Config{Host: "https://127.0.0.1"}, t.TempDir(), nil); !errors.Is(err, want) {
 		t.Fatalf("constructor error = %v, want %v", err, want)
+	}
+}
+
+// The operator publishes under the name node.yaml saved, lowercased as the
+// kubelet registered it, not the current hostname: a controller renamed after
+// it joined, even to a name no Node can take, still starts its operator under
+// the Node that exists. A node with no saved name falls back to the hostname,
+// and a node.yaml that cannot be read is an error, not a guess.
+func TestManifestInventoryNameIsTheSavedNodeName(t *testing.T) {
+	origConf := version.K8sConfDir
+	version.K8sConfDir = t.TempDir()
+	t.Cleanup(func() { version.K8sConfDir = origConf })
+
+	if got, err := nodestate.RegisteredNodeName(); err != nil {
+		if want, werr := host.NodeName(); werr == nil {
+			t.Fatalf("with no node.yaml, name = %v; want the hostname's %q", err, want)
+		}
+	} else if want, _ := host.NodeName(); got != want {
+		t.Fatalf("with no node.yaml, name = %q; want the hostname's %q", got, want)
+	}
+
+	if err := nodestate.SaveState(&nodestate.NodeState{Role: "controller", Hostname: "HK-K8s-Ctrl-01"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := nodestate.RegisteredNodeName(); err != nil || got != "hk-k8s-ctrl-01" {
+		t.Fatalf("name = %q, %v; want the saved name lowercased", got, err)
+	}
+
+	if err := os.WriteFile(nodestate.StatePath(), []byte("hostname: [unterminated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := nodestate.RegisteredNodeName(); err == nil {
+		t.Fatalf("an unreadable node.yaml named this node %q", got)
 	}
 }

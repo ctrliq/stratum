@@ -43,7 +43,7 @@ func TestBundledOwnershipSurvivesPartialApplyAndRestart(t *testing.T) {
 	dir := t.TempDir()
 	bundle := filepath.Join(dir, "dashboard", "partial.yaml")
 	writeManifest(t, bundle, configMap("partially-applied", "kube-system")+"---\ninvalid: [unclosed\n")
-	d, err := newManifestDeployer(cfg, dir)
+	d, err := newManifestDeployer(cfg, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestBundledOwnershipSurvivesPartialApplyAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeManifest(t, filepath.Join(dir, "remaining", "keep.yaml"), configMap("kept", "kube-system"))
-	d, err = newManifestDeployer(cfg, dir)
+	d, err = newManifestDeployer(cfg, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -80,6 +80,9 @@ type Options struct {
 	// ClusterDomain is the cluster's DNS domain, for the dashboard's and the
 	// admission webhook's Service names.
 	ClusterDomain string
+	// ClusterStacks are rendered and applied by the leader each pass. Set by
+	// the embedding binary, not by a flag.
+	ClusterStacks []ClusterStack
 }
 
 // ParseFlags builds Options from `stratum operator` args.
@@ -144,7 +147,10 @@ func Run(ctx context.Context, o Options) error {
 	// state: one of each per Run, owned by the leader-loop steps below, so
 	// their apply state and cooldown are theirs alone and a restart starts
 	// clean.
-	deployer, err := newManifestDeployer(cfg, o.ManifestsDir)
+	if err := CheckClusterStacks(o.ClusterStacks); err != nil {
+		return err
+	}
+	deployer, err := newManifestDeployer(cfg, o.ManifestsDir, o.ClusterStacks)
 	if err != nil {
 		return err
 	}
@@ -251,6 +257,8 @@ func Run(ctx context.Context, o Options) error {
 	// reconciler can install with the requester's authority. Skipped when --node-ip
 	// is unset (the backstop still refuses unstamped non-privileged installs).
 	if o.NodeIP != "" {
+		// The raw hostname, which names this instance's EndpointSlice as it
+		// always has; buildEndpointSlice derives the Node name from it.
 		nodeName, _ := os.Hostname()
 		webhookDone := make(chan struct{})
 		done = append(done, webhookDone)

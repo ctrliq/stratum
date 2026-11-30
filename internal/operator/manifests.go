@@ -56,6 +56,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,8 +77,8 @@ import (
 	"k8s.io/client-go/restmapper"
 
 	"github.com/ctrliq/stratum/internal/addons"
-	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/k8sutil"
+	"github.com/ctrliq/stratum/internal/nodestate"
 )
 
 // manifestResync forces a periodic re-apply even when a file's bytes are
@@ -96,8 +97,11 @@ const CoreDNSStack = "coredns"
 // migration to the cluster inventory has closed.
 const appliedRecordName = ".applied.json"
 
-// inventoryHostname follows the short hostname used to register the Node.
-var inventoryHostname = host.Hostname
+// inventoryHostname is the name this node's Node registered under: the one
+// node.yaml saved, so an operator restarted after the host was renamed keeps
+// publishing under the Node that exists. Only a node with no saved name falls
+// back to the current hostname.
+var inventoryHostname = nodestate.RegisteredNodeName
 
 // manifestDeployer applies and prunes the YAML stacks of one manifests
 // directory. One value per operator process, built by Run and driven by the
@@ -134,6 +138,11 @@ type manifestDeployer struct {
 	// message logged for that, so a held port is logged once, not per pass.
 	yielded   bool
 	lastYield string
+	// cfg is handed to each cluster stack's Render and Observe.
+	cfg           *rest.Config
+	clusterStacks []ClusterStack
+	collided      map[string]bool
+	heldStacks    map[string]bool
 }
 
 type manifestFileState struct {
@@ -147,7 +156,7 @@ type manifestFileState struct {
 // resolving it asks discovery, and the apiserver may not answer yet when the
 // operator starts. The node name is the instance's inventory identity, the
 // short hostname the kubelet registers as its Node name.
-func newManifestDeployer(cfg *rest.Config, dir string) (*manifestDeployer, error) {
+func newManifestDeployer(cfg *rest.Config, dir string, stacks []ClusterStack) (*manifestDeployer, error) {
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -172,6 +181,9 @@ func newManifestDeployer(cfg *rest.Config, dir string) (*manifestDeployer, error
 		now:   time.Now,
 		cs:    cs,
 		node:  node,
+
+		cfg:           cfg,
+		clusterStacks: stacks,
 	}, nil
 }
 
@@ -238,7 +250,7 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 	if desired != nil && !d.stagedTreeMatches(desired, files) {
 		return
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && len(d.clusterStacks) == 0 {
 		// The early return an empty directory has always made — unless the
 		// digest check above matched a desired record, which makes this empty
 		// tree the explicitly staged desired-empty generation: the pass then
@@ -250,7 +262,7 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 			log.Printf("manifests: client init: %v", err)
 			return
 		}
-		d.pruneStacks(ctx, map[string][]objRef{}, nil)
+		d.pruneStacks(ctx, map[string][]objRef{}, nil, nil)
 		return
 	}
 
@@ -262,7 +274,9 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 	now := d.now()
 	current := map[string][]objRef{} // stack -> refs present in files this pass
 	var loose []objRef               // refs present in loose files this pass
-	pruneReady := true
+	// An empty, unrecorded directory may not have been staged yet: its cluster
+	// stacks still apply, but the pass prunes nothing.
+	pruneReady := len(files) > 0 || desired != nil
 	api := lazyAPIServer(ctx, d, vip, selfIP)
 	inputs := lazyClusterInputs(ctx, d)
 	if desired != nil && desired.Inputs != nil {
@@ -270,6 +284,12 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 	}
 	for _, path := range files {
 		stack := stackOf(d.dir, path)
+		if stack != "" && d.isClusterStack(stack) {
+			refs, ok := d.collidingFile(ctx, stack, path)
+			current[stack] = append(current[stack], refs...)
+			pruneReady = pruneReady && ok
+			continue
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			log.Printf("manifests: read %s: %v", path, err)
@@ -333,8 +353,28 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 			log.Printf("manifests: applied %s (%d docs)", path, n)
 		}
 	}
-	if pruneReady {
-		d.pruneStacks(ctx, current, loose)
+	outcomes := make([]ClusterStackOutcome, len(d.clusterStacks))
+	held := map[string]bool{}
+	for i, s := range d.clusterStacks {
+		refs, out := d.applyClusterStack(ctx, s)
+		current[s.Name] = appendUniqueRefs(current[s.Name], refs)
+		outcomes[i] = out
+		if out.Held {
+			held[s.Name] = true
+		}
+	}
+	pruned := pruneReady && d.pruneStacks(ctx, current, loose, held)
+	// Any pass whose prune did not finish and write its record records what
+	// the cluster stacks applied: a prune can stop before it writes a record
+	// (a node list that fails) or fail to write it, and a stack renders from
+	// cluster state, so the next pass may no longer declare what this one
+	// applied.
+	if !pruned {
+		d.recordClusterStacks(ctx, current)
+	}
+	for i, s := range d.clusterStacks {
+		outcomes[i].Pruned = pruned && !outcomes[i].Held
+		d.observeClusterStack(ctx, s, outcomes[i])
 	}
 }
 
@@ -654,17 +694,23 @@ func (d *manifestDeployer) keepSet(current map[string][]objRef, loose []objRef) 
 // pruneStacks closes a complete successful pass: delete what no file now
 // declares, then record the keep-set. The cluster inventory drives pruning;
 // before migration opens, the legacy local record retains that responsibility.
-// An unreadable cluster inventory suspends pruning.
-func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][]objRef, loose []objRef) {
+// An unreadable cluster inventory suspends pruning. It reports whether the
+// prune is complete: false when pruning was suspended, when a recorded
+// object could not be resolved or deleted and stays recorded for a retry, or
+// when the record of the pass could not be written. held names the cluster
+// stacks held this pass: what is recorded for them is neither deleted nor
+// dropped from the record, and is not counted as declared.
+func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][]objRef, loose []objRef, held map[string]bool) bool {
 	inv, err := loadInventory(ctx, d.cs)
 	switch {
 	case apierrors.IsNotFound(err):
 		// No inventory yet: this node's record is all the cluster knows.
-		d.pruneLocalRecord(ctx, current, loose)
+		return d.pruneLocalRecord(ctx, current, loose, held)
 	case err != nil:
 		log.Printf("manifests: prune inventory: %v (pruning suspended this pass)", err)
+		return false
 	default:
-		d.pruneClusterInventory(ctx, inv, current, loose)
+		return d.pruneClusterInventory(ctx, inv, current, loose, held)
 	}
 }
 
@@ -677,7 +723,7 @@ func (d *manifestDeployer) pruneStacks(ctx context.Context, current map[string][
 // its namespace explicit survives the very pass that applies it under its new
 // shape. Loose-file objects join the keep-set but never the record: loose
 // files stay apply-only, so the record owns nothing on their behalf.
-func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[string][]objRef, loose []objRef) {
+func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[string][]objRef, loose []objRef, held map[string]bool) bool {
 	idxPath := filepath.Join(d.dir, appliedRecordName)
 	prev := readPruneRecord(d.dir)
 	if len(loose) > 0 {
@@ -693,13 +739,15 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 			return inv
 		}); err != nil {
 			log.Printf("manifests: persist loose-file ownership handoff: %v (local inventory retained; pruning suspended)", err)
-			return
+			return false
 		}
-		d.pruneClusterInventory(ctx, migrated, current, loose)
-		return
+		return d.pruneClusterInventory(ctx, migrated, current, loose, held)
 	}
 	keep := d.keepSet(current, loose)
+	kept := d.heldRefs(held, keep, prev)
+	d.keepRefs(keep, kept)
 
+	complete := true
 	for stack, oldRefs := range prev {
 		var retry []objRef
 		for _, r := range oldRefs {
@@ -712,12 +760,18 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 				// pass rather than guess at what to delete.
 				log.Printf("manifests: prune %s %s/%s (stack %s): resolve: %v", r.GVK, r.Namespace, r.Name, stack, err)
 				retry = append(retry, r)
+				complete = false
 				continue
 			}
-			if err := d.deleteRef(ctx, id, gvr); err != nil {
+			deleted, err := d.pruneRef(ctx, stack, id, gvr)
+			if err != nil {
 				log.Printf("manifests: prune %s %s/%s (stack %s): %v", r.GVK, r.Namespace, r.Name, stack, err)
 				// Keep it in the record so the next pass retries the delete.
 				retry = append(retry, r)
+				complete = false
+				continue
+			}
+			if !deleted {
 				continue
 			}
 			log.Printf("manifests: pruned %s %s/%s (removed from stack %s)", r.GVK, r.Namespace, r.Name, stack)
@@ -727,12 +781,18 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 		}
 	}
 
-	b, err := json.MarshalIndent(current, "", "  ")
-	if err == nil {
-		if werr := os.WriteFile(idxPath+".tmp", b, 0o644); werr == nil {
-			_ = os.Rename(idxPath+".tmp", idxPath)
-		}
+	record := make(map[string][]objRef, len(current)+len(kept))
+	for stack, refs := range current {
+		record[stack] = refs
 	}
+	for stack, refs := range kept {
+		record[stack] = appendUniqueRefs(append([]objRef(nil), record[stack]...), refs)
+	}
+	if err := writeLocalRecord(idxPath, record); err != nil {
+		log.Printf("manifests: write prune record: %v", err)
+		return false
+	}
+	return complete
 }
 
 // pruneClusterInventory drives pruning from the cluster inventory once the
@@ -746,11 +806,11 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 // is deleted — a control plane that has not contributed may hold the only
 // record of objects this pass cannot see — but the pass still publishes its
 // keep-set as this node's entry, so the migration can close.
-func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneInventory, current map[string][]objRef, loose []objRef) {
+func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneInventory, current map[string][]objRef, loose []objRef, held map[string]bool) bool {
 	nodes, err := controlPlaneNodes(ctx, d.cs)
 	if err != nil {
 		log.Printf("manifests: prune inventory: list control-plane nodes: %v (pruning suspended this pass)", err)
-		return
+		return false
 	}
 	d.updateLooseOwnership(&inv, current, loose)
 	if !inv.migrationComplete(nodes) {
@@ -762,11 +822,20 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 			log.Printf("manifests: publish inventory: %v", perr)
 		}
 		log.Printf("manifests: pruning suspended until every control plane has published its inventory")
-		return
+		return false
 	}
 
 	keep := d.keepSet(current, loose)
+	kept := map[string][]objRef{}
+	for _, node := range sortedStringKeys(inv.Nodes) {
+		for stack, refs := range d.heldRefs(held, keep, inv.Nodes[node]) {
+			kept[stack] = appendUniqueRefs(kept[stack], refs)
+		}
+	}
+	d.keepRefs(keep, kept)
+	complete := true
 	deleted := map[objIdentity]bool{}
+	left := map[string]map[string][]objRef{}
 	for _, node := range sortedStringKeys(inv.Nodes) {
 		entry := inv.Nodes[node]
 		for _, stack := range sortedStringKeys(entry) {
@@ -780,6 +849,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// pass rather than guess at what to delete.
 					log.Printf("manifests: prune %s %s/%s (node %s, stack %s): resolve: %v", r.GVK, r.Namespace, r.Name, node, stack, err)
 					retained = append(retained, r)
+					complete = false
 				case keep[id]:
 					retained = append(retained, r)
 				case deleted[id]:
@@ -787,9 +857,21 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// deleted this pass: the object is gone and this reference
 					// leaves the entry with it.
 				default:
-					if derr := d.deleteRef(ctx, id, gvr); derr != nil {
+					gone, derr := d.pruneRef(ctx, stack, id, gvr)
+					if derr != nil {
 						log.Printf("manifests: prune %s %s/%s (node %s, stack %s): %v", r.GVK, r.Namespace, r.Name, node, stack, derr)
 						retained = append(retained, r)
+						complete = false
+						continue
+					}
+					if !gone {
+						// Left in place: only this reference leaves its entry.
+						// Another stack's reference to the same object still
+						// decides whether it is deleted.
+						if left[node] == nil {
+							left[node] = map[string][]objRef{}
+						}
+						left[node][stack] = append(left[node][stack], r)
 						continue
 					}
 					deleted[id] = true
@@ -810,11 +892,14 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	// concurrent writer's entry survives instead of being clobbered.
 	if err := writeInventory(ctx, d.cs, func(fresh pruneInventory) pruneInventory {
 		d.updateLooseOwnership(&fresh, current, loose)
-		for _, entry := range fresh.Nodes {
+		for node, entry := range fresh.Nodes {
 			for stack, refs := range entry {
 				retained := make([]objRef, 0, len(refs))
 				for _, r := range refs {
 					if id, _, err := d.resolveRef(r); err == nil && deleted[id] {
+						continue
+					}
+					if slices.Contains(left[node][stack], r) {
 						continue
 					}
 					retained = append(retained, r)
@@ -843,11 +928,25 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 				own[stack] = appendUniqueRefs(own[stack], []objRef{r})
 			}
 		}
+		released := map[objIdentity]bool{}
+		for _, o := range fresh.Unowned {
+			released[objIdentity{gr: o.Resource, namespace: o.Namespace, name: o.Name}] = true
+		}
+		for stack, refs := range kept {
+			for _, r := range refs {
+				if id, _, err := d.resolveRef(r); err == nil && released[id] {
+					continue
+				}
+				own[stack] = appendUniqueRefs(own[stack], []objRef{r})
+			}
+		}
 		fresh.Nodes[d.node] = own
 		return fresh
 	}); err != nil {
 		log.Printf("manifests: write prune inventory: %v", err)
+		return false
 	}
+	return complete
 }
 
 // updateLooseOwnership remembers apply-only handoffs independently of node
@@ -891,6 +990,30 @@ func (d *manifestDeployer) updateLooseOwnership(inv *pruneInventory, current map
 			}
 		}
 	}
+}
+
+// pruneRef deletes the object a recorded ref of stack stands for. A cluster
+// stack's ref is recorded before its object is applied, so the record alone
+// does not prove the stack applied it: an object that exists without the
+// stack's label was never applied by the stack, and is left where it is while
+// its ref leaves the record. deleted is false for that object: only this ref
+// is settled, and another stack's ref to the same object still stands.
+func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource) (deleted bool, err error) {
+	if d.isClusterStack(stack) {
+		obj, err := d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return false, err
+		case obj.GetLabels()[group+"/stack"] != stack:
+			log.Printf("manifests: %s %s/%s is recorded for cluster stack %s and does not carry its label; the stack never applied it, so it is left in place", id.gr, id.namespace, id.name, stack)
+			return false, nil
+		}
+	}
+	if err := d.deleteRef(ctx, id, gvr); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // deleteRef deletes the object a resolved ref stands for, at the effective

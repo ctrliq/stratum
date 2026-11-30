@@ -30,6 +30,7 @@ import (
 	"github.com/ctrliq/stratum/internal/objstore"
 	"github.com/ctrliq/stratum/internal/operator"
 	"github.com/ctrliq/stratum/internal/runtime"
+	"github.com/ctrliq/stratum/internal/stackpath"
 	"github.com/ctrliq/stratum/internal/staticpod"
 	"github.com/ctrliq/stratum/internal/supervisor"
 	"github.com/ctrliq/stratum/internal/version"
@@ -317,7 +318,7 @@ func refuseOrphaningTheDashboard(cfg *ClusterConfig) error {
 // never the staging's to delete). An emptied stack directory goes with its
 // files, like removeStaleImporterFiles's.
 func removeStaleBundledFiles(stacks map[string][]byte) error {
-	for _, stack := range bundledStacks {
+	for _, stack := range stackpath.Bundled {
 		var files []string
 		for _, pat := range []string{"*.yaml", "*.yml"} {
 			matches, err := filepath.Glob(filepath.Join(version.ManifestsDir, stack, pat))
@@ -473,6 +474,7 @@ var (
 		var warns tickWarnings
 		opts := scheduledSaveOptions(c, snapshotLoadConfig, io.MultiWriter(os.Stdout, &warns))
 		opts.EvidenceWarnings = warns.recorded()
+		opts.NodeState = nodeStateFor(c, os.Stderr)
 		return etcdsnap.SaveContext(ctx, os.Stdout, opts)
 	}
 
@@ -1274,6 +1276,10 @@ func snapshotLoop(ctx context.Context, cfg *ClusterConfig) {
 	}
 	interval := snapshotInterval(cfg)
 	started := time.Now()
+	if len(cfg.nodeStateRecipients()) == 0 {
+		fmt.Fprintln(os.Stdout, "stratum: node-state backup is off: spec.snapshots.nodeState names no recipient, so each "+
+			"snapshot holds etcd's data alone and cannot rebuild a control plane without a separate backup of its PKI and node state")
+	}
 	// The start phase's saves run under the window's deadline: etcdctl has no
 	// timeout of its own, so a save that hangs while etcd comes up is cut off
 	// when the window ends and the window's log line still comes. A window
