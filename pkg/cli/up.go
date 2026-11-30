@@ -54,6 +54,9 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 					"If the stratum unit runs this with an empty --config, rewrite it: %s. Nothing on this host was changed",
 					cluster.DefaultConfigPath, unitConfigHint)
 			}
+			if err := checkClusterStacks(cfg.clusterStacks); err != nil {
+				return err
+			}
 			// Before any host write: an unstamped build renders unpullable
 			// :unknown images (refuseUnstampedBuild has the full why).
 			if err := refuseUnstampedBuild("stratum up"); err != nil {
@@ -62,7 +65,7 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 			if err := registerProfiles(cfg); err != nil {
 				return err
 			}
-			cluster.ImporterStacks = importerStacks(cfg.stacks)
+			cluster.ImporterStacks = importerStacks(cfg.stacks, cfg.clusterStacks...)
 			return runUp(cmd.Context(), o)
 		},
 	}
@@ -86,6 +89,7 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 	fs.StringVar(&o.clusterDomain, "cluster-domain", "", "--worker join: the cluster's DNS domain, when not cluster.local (stratum token create prints it)")
 	fs.StringVar(&o.podCIDR, "pod-cidr", "", "--worker join or legacy-worker migration: the cluster's pod CIDR (stratum token create prints a non-default range)")
 	fs.StringArrayVar(&o.nodeLabels, "node-label", nil, "--worker: a label for this node's Node object, key=value (repeatable); on a join it adds to spec.node.labels, on a restart the labels given replace the saved ones")
+	fs.BoolVar(&o.clearNodeLabels, "clear-node-labels", false, "--worker restart: remove every label this worker saved, and take them off its Node")
 	fs.StringArrayVar(&o.nodeTaints, "node-taint", nil, "--worker: a taint this node registers with, key[=value]:Effect (repeatable); on a join it adds to spec.node.taints; a node registers its taints only at its join, so a restart refuses a different set")
 	fs.StringArrayVar(&o.runtimeHandlers, "runtime-handler", nil, "--worker: an extra containerd runtime handler, name=/absolute/path/to/runtime (repeatable); on a join it adds to spec.node.runtimeHandlers, on a restart the handlers given replace the saved ones")
 	return cmd
@@ -113,6 +117,7 @@ type runUpOptions struct {
 	nodeLabels      []string
 	nodeTaints      []string
 	runtimeHandlers []string
+	clearNodeLabels bool
 	// confirmEtcdQuorumLost lifts the refusal to start a recorded etcd member on
 	// an empty data dir.
 	confirmEtcdQuorumLost bool
@@ -228,6 +233,9 @@ func runUp(parent context.Context, o runUpOptions) error {
 	o.configPath = configPath
 	joinCfg, err := preflightWorkerJoinNode(o, node)
 	if err != nil {
+		return err
+	}
+	if err := preflightNodeName(o); err != nil {
 		return err
 	}
 	// The run owns its signals from here, before the first preflight call:
@@ -654,7 +662,44 @@ var (
 	// resolveJoinNodeIP is the pre-stage node-IP check's seam: the real one
 	// reads $NODE_IP and detects the host's address, so wiring tests stub it.
 	resolveJoinNodeIP = cluster.ResolveJoinNodeIP
+	// upNodeName is the pre-stage node-name check's seam: the real one reads
+	// this host's name, which a test cannot set.
+	upNodeName = host.NodeName
+	// upSavedNodeName is the name a node already set up here registered
+	// under, "" with none saved: the pre-stage check names it on a control
+	// plane's restart, where a new hostname would register a new Node.
+	upSavedNodeName = func() string {
+		st, err := nodestate.LoadState()
+		if err != nil {
+			return ""
+		}
+		return st.NodeName()
+	}
 )
+
+// preflightNodeName refuses, before the start lock, the SELinux relabel or the
+// payload stage touch the host, a start whose hostname cannot name its Node.
+// Every start that derives this node's name from the hostname is checked: a
+// control plane's, which re-derives it each time, and a worker's join. A
+// worker restart runs under the name it saved when it joined, so it is not.
+// Left to preparation, the same refusal came after the payload was staged.
+func preflightNodeName(o runUpOptions) error {
+	if o.worker && o.server == "" {
+		return nil
+	}
+	_, err := upNodeName()
+	if err == nil {
+		return nil
+	}
+	if inv := (*host.InvalidNodeNameError)(nil); errors.As(err, &inv) && !o.worker && o.join == "" {
+		if saved := upSavedNodeName(); saved != "" {
+			return fmt.Errorf("stratum up: %s. This control plane registered as Node %q: set the hostname back "+
+				"(`hostnamectl set-hostname %s`) and run `stratum up` again. Nothing on this host was changed",
+				inv.Problem(), saved, saved)
+		}
+	}
+	return fmt.Errorf("stratum up: %w. Nothing on this host was changed", err)
+}
 
 // runControllerWithEvidenceSampler runs the controller with the engine's
 // backup-evidence reader wired into its publisher: the reader's package
@@ -890,7 +935,13 @@ var unitConfigHint = "`sudo systemctl stop stratum`, then `sudo " + version.Stra
 // alike, and the node would come up on a network its operator did not ask for.
 // --node-label, --node-taint and --runtime-handler are worker flags for the
 // same reason: a control plane reads spec.node from its config file.
+// --clear-node-labels has no value to move there, and a join refuses it, so
+// it is refused on its own with the remedy that works.
 func upFlagConflict(o runUpOptions) error {
+	if !o.worker && o.clearNodeLabels {
+		return errors.New("--clear-node-labels is for a --worker restart: a control plane takes its labels from " +
+			"spec.node.labels in its --config file; remove them there, and its next start takes them off its Node")
+	}
 	if !o.worker {
 		var bad []string
 		for _, f := range []struct{ flag, value, field string }{
@@ -918,7 +969,7 @@ func upFlagConflict(o runUpOptions) error {
 			"add --worker and --server to join a workload-only node"
 		if o.join != "" {
 			network := o.podCIDR != "" || o.serviceCIDR != "" || o.clusterDomain != ""
-			node := len(o.nodeLabels)+len(o.nodeTaints)+len(o.runtimeHandlers) > 0
+			node := len(o.nodeLabels)+len(o.nodeTaints)+len(o.runtimeHandlers) > 0 || o.clearNodeLabels
 			const takesNetwork = "A control plane joining with --join takes its network from the cluster it joins, so remove "
 			const toSpecNode = "each node flag into the spec.node field named beside it in this node's --config file, " +
 				"which a control plane reads at its join and every start"
@@ -1322,6 +1373,17 @@ func (o runUpOptions) nodeSpec() (cluster.NodeSpec, error) {
 	labels, err := cluster.ParseKeyValues("--node-label", o.nodeLabels)
 	if err != nil {
 		return cluster.NodeSpec{}, fmt.Errorf("stratum up: %w. Nothing on this host was changed", err)
+	}
+	if o.clearNodeLabels {
+		switch {
+		case labels != nil:
+			return cluster.NodeSpec{}, errors.New("stratum up: --clear-node-labels cannot be combined with --node-label: " +
+				"--node-label alone replaces the saved labels. Nothing on this host was changed")
+		case o.server != "":
+			return cluster.NodeSpec{}, errors.New("stratum up: --clear-node-labels is for a worker restart, and a join " +
+				"has no saved labels to clear: leave out --node-label and spec.node.labels instead. Nothing on this host was changed")
+		}
+		labels = map[string]string{}
 	}
 	handlers, err := cluster.ParseKeyValues("--runtime-handler", o.runtimeHandlers)
 	if err != nil {

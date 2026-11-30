@@ -16,7 +16,7 @@ page that explains them.
 | `/etc/stratum/config.yaml` | the declarative ClusterConfig; see [Configuration](../installation/configuration.md#the-configuration-file) |
 | `/etc/stratum/stratum.env` | optional environment for the unit, such as S3 credentials; you create it, root-owned, mode `0600`; see [Environment for the unit](../installation/configuration.md#environment-for-the-unit) |
 | `/etc/stratum/registries.yaml` | registry mirrors, in the RKE2/k3s format; you create it, root-owned, mode `0600`; see [Registry mirrors](../runtime/index.md#registry-mirrors) |
-| `/etc/stratum/images.d/*.tar` | image archives you stage for the node; you create them, root-owned; each start imports them and exempts their repositories from the kubelet's pull-credential check; see [Images you stage on a node](../runtime/index.md#images-you-stage-on-a-node) |
+| `/etc/stratum/images.d/*.tar` | image archives you stage for the node; you create them, root-owned; a start imports each one that is new or has changed, and exempts their repositories from the kubelet's pull-credential check; see [Images you stage on a node](../runtime/index.md#images-you-stage-on-a-node) |
 | `/etc/stratum/snapshot.conf` | snapshot retention and S3 target, written by `stratum snapshot schedule`; created with mode `0600` and may hold S3 credentials, so keep an existing file root-owned and `0600`; see [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
 | `/var/lib/stratum/manifests/` | manifests the operator applies; see [Deploying manifests](../cluster-admin/index.md#deploying-manifests) |
 
@@ -35,7 +35,8 @@ page that explains them.
 | `/var/lib/stratum/kubeconfig/super-admin.conf` | the `system:masters` kubeconfig Stratum itself uses, on control planes |
 | `/var/lib/stratum/upgrade/in-progress.json` | present from an upgrade's first change until its health gate passes; see [What an upgrade leaves behind](upgrade-reference.md#what-an-upgrade-leaves-behind) |
 | `<file>.bak-<stamp>` | the file an upgrade replaced; see [What an upgrade leaves behind](upgrade-reference.md#what-an-upgrade-leaves-behind) |
-| `/var/backups/etcd/` | local etcd snapshots, unless `spec.snapshots.dir` sets another directory; pre-upgrade snapshots always go here. Local retention prunes only `etcd-snapshot-<host>-<stamp>.db`, and `snapshot list` shows only local files ending in `.db`; see [Snapshot files](snapshot-reference.md#snapshot-files) |
+| `/var/backups/etcd/` | local etcd snapshots, unless `spec.snapshots.dir` sets another directory; pre-upgrade snapshots always go here. Local retention prunes only `etcd-snapshot-<host>-<stamp>.db`, and `snapshot list` shows local files ending in `.db`, then the node-state bundles; see [Snapshot files](snapshot-reference.md#snapshot-files) |
+| `<snapshot directory>/node-state/*.bundle` | the encrypted node-state bundles a control plane takes beside its snapshots when it has a recipient; directory mode `0700`, files `0600`; see [The node-state bundle](snapshot-reference.md#the-node-state-bundle) |
 | `/var/lib/stratum/etcd.pre-restore-<stamp>/`, `/var/lib/stratum/etcd.failed-restore-<stamp>/` | the copies of etcd's data a snapshot restore keeps; `stratum snapshot prune-restores --yes` removes them; see [What restore does to the datastore](snapshot-reference.md#what-restore-does-to-the-datastore) |
 | `/var/lib/stratum/kubelet/` | the kubelet's root directory, in place of `/var/lib/kubelet`; see [Paths](../runtime/index.md#paths) |
 | `/var/lib/stratum/kubelet/pod-resources/kubelet.sock` | the kubelet's pod-resources API, which GPU metrics exporters read; see [Paths](../runtime/index.md#paths) |
@@ -76,6 +77,7 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `snapshots.intervalHours` | `12` | [Schedule settings](../cluster-admin/snapshot-restore.md#schedule-settings) |
 | `snapshots.disabled` | `false` | [Schedule settings](../cluster-admin/snapshot-restore.md#schedule-settings) |
 | `snapshots.dir` | `/var/backups/etcd`; a relative path or one with a `..` element is ignored | [The snapshot directory](snapshot-reference.md#the-snapshot-directory) |
+| `snapshots.nodeState.recipients` | none: no node-state bundle is taken; at most 16 | [Back up node state with every snapshot](../cluster-admin/snapshot-restore.md#back-up-node-state-with-every-snapshot) |
 | `snapshots.retain` | `5` | [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
 | `snapshots.s3` | none | [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
 
@@ -84,6 +86,7 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | Name | Kind | See |
 |---|---|---|
 | `stratum.ciq.com/control-plane=true` | Node label | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
+| `node-role.kubernetes.io/control-plane` | Node label on every control plane, with an empty value | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `runtime.stratum.ciq.com/<handler>=true` | Node label, one per runtime handler the node declares | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
 | `stratum.ciq.com/unverified=true:NoSchedule` | Node taint, the startup taint a node can join with | [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node) |
 | `stratum.ciq.com/verified` | Node annotation | [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node) |

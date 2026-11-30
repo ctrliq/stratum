@@ -70,7 +70,10 @@ type NodeOptions struct {
 	// set only for nodes of the orchestrator's own architecture.
 	ExpectBuild  string
 	ExpectSHA256 string
-	DryRun       bool
+	// KeepCordon leaves a controller cordoned after its upgrade, for the
+	// cluster upgrade to undo once the node's post-upgrade checks pass.
+	KeepCordon bool
+	DryRun     bool
 }
 
 // RollbackOptions configures a local per-node rollback.
@@ -154,6 +157,7 @@ var (
 var (
 	resolvePayload       = ResolveWithWriter
 	importImages         = cluster.ImportImagesWithWriter
+	importStagedImages   = cluster.ImportStagedImages
 	waitStaticPodReady   = staticpod.WaitActive
 	componentPIDs        = staticpod.PIDs
 	restartStaticPod     = staticpod.Restart
@@ -529,15 +533,16 @@ func hostSwapOrder(src string) ([]string, error) {
 // Only a supervisor started from a build with that callback re-stamps on the
 // next kubelet start. A worker has no admin.conf to stamp with;
 // `stratum upgrade --cluster` stamps it (stampVersion).
-// The node is st.Hostname, the name it registered under, not the OS hostname.
+// The node is nodeName(st), the name it registered under, not the OS hostname.
 func stampUpgraded(w io.Writer, st *nodestate.NodeState) {
 	if st.Role != "controller" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), stampWindow)
 	defer cancel()
-	if err := stampNode(ctx, st.Hostname); err != nil {
-		fmt.Fprintf(w, "  WARN: stamp the version annotations on %s: %v\n", st.Hostname, err)
+	node := nodeName(st)
+	if err := stampNode(ctx, node); err != nil {
+		fmt.Fprintf(w, "  WARN: stamp the version annotations on %s: %v\n", node, err)
 	}
 }
 
@@ -1498,16 +1503,21 @@ func nodeGate(isCP bool, node string) error {
 // what the version check must read. Kubelet runs with --hostname-override= the
 // persisted NodeState.Hostname (internal/cluster/processes.go), so that is not
 // the OS hostname once the two differ, and stampUpgraded uses it for the same
-// reason. Only with no node state at all (a rollback on a node that lost it)
-// does it fall back to the OS hostname, the name a kubelet with no override
-// registers under.
+// reason. The kubelet lowercases that name before it registers, and a worker
+// an earlier release joined on a mixed-case hostname saved it with its case,
+// so it is lowercased here too. Only with no node state at all (a rollback on
+// a node that lost it) does it fall back to the OS hostname, the name a
+// kubelet with no override registers under; "" when that is no node name.
 func nodeName(st *nodestate.NodeState) string {
-	if st != nil && st.Hostname != "" {
-		return st.Hostname
-	}
-	h, _ := host.Hostname()
-	return h
+	n, _ := st.RegisteredName()
+	return n
 }
+
+// upgradeHostNodeName is the current hostname's Node name, which `stratum up`
+// re-derives on every control-plane start: it refuses one that is no node name,
+// and registers the node under any other.
+// A var so tests can stand in a hostname.
+var upgradeHostNodeName = host.NodeName
 
 // runtimeProbeWindow bounds each running-version probe of nodeGate. A var so
 // tests can shorten it.
@@ -1829,10 +1839,25 @@ func importUpgradeImages(w io.Writer, from string) error {
 	}
 	if src.Images == "" {
 		fmt.Fprintln(w, "stratum upgrade: the upgrade binary carries no images; nothing to import")
-		return nil
+		return importStaged(w)
 	}
 	k8sutil.Step(w, "Import payload images")
-	return importImages(context.Background(), w, src.Images)
+	if err := importImages(context.Background(), w, src.Images); err != nil {
+		return err
+	}
+	return importStaged(w)
+}
+
+// importStaged imports the archives the operator staged on this node that are
+// not imported yet, while kubelet is still running. The restarts that follow
+// then find them imported: left to kubelet's start, a large archive holds
+// kubelet down for minutes, past the time a restart is given.
+func importStaged(w io.Writer) error {
+	if tars, _ := filepath.Glob(filepath.Join(version.ImagesDropInDir, "*.tar")); len(tars) == 0 {
+		return nil
+	}
+	k8sutil.Step(w, "Import staged image archives in "+version.ImagesDropInDir)
+	return importStagedImages(context.Background(), w)
 }
 
 // UpgradeNode upgrades this node to the executing binary's version:
@@ -1903,7 +1928,32 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 		return fmt.Errorf("stratum upgrade: this node runs profile %q, which this binary does not register; nothing was changed: %w", st.ProfileName(), err)
 	}
 	isCP := st.Role == "controller"
-	hostname, _ := host.Hostname()
+	// The name the node registered under, which a control plane's certificates
+	// are reissued for: the OS hostname may have been renamed since, or no
+	// longer be a node name at all, and certificates for it would lock the
+	// kubelet out of its own Node.
+	hostname, err := st.RegisteredName()
+	if err != nil {
+		return fmt.Errorf("stratum upgrade: this node's state records no node name, and %w; nothing was changed", err)
+	}
+	if isCP {
+		current, err := upgradeHostNodeName()
+		if inv := (*host.InvalidNodeNameError)(nil); errors.As(err, &inv) {
+			return fmt.Errorf("stratum upgrade: %s. The upgrade restarts this control plane with `stratum up`, which "+
+				"refuses this hostname. This control plane registered as Node %q: set the hostname back "+
+				"(`hostnamectl set-hostname %s`) and upgrade again; nothing was changed", inv.Problem(), hostname, hostname)
+		}
+		if err != nil {
+			return fmt.Errorf("stratum upgrade: %w. The upgrade restarts this control plane with `stratum up`, which "+
+				"refuses this hostname; nothing was changed", err)
+		}
+		if current != hostname {
+			return fmt.Errorf("stratum upgrade: this control plane registered as Node %q, but its hostname now names %q. "+
+				"The upgrade restarts it with `stratum up`, which would register it as %q while the upgrade's checks "+
+				"wait for %q. Set the hostname back (for example `hostnamectl set-hostname %s`) and upgrade again; "+
+				"nothing was changed", hostname, current, current, hostname, hostname)
+		}
+	}
 
 	marker, err := readUpgradeMarker()
 	if err != nil {
@@ -2012,6 +2062,11 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 				previewSupervisorHandoff(w, false)
 				return nil
 			}
+			if cur, serr := runningSupervisor(); serr == nil && cur.Stale() {
+				if err := importStaged(w); err != nil {
+					return err
+				}
+			}
 			_, err := handOverAndGate(w, "upgrade", func() error { return nodeGate(isCP, nodeName(st)) })
 			return err
 		case berr != nil && o.Check:
@@ -2081,6 +2136,13 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 		return err
 	}
 	fail := func(cause error) error { return rollbackNode(w, cause, backups, hostSwapped, ts) }
+
+	// Before anything that can fail into a rollback: a rollback restarts
+	// kubelet too, and a resume can reach one, with the host binaries already
+	// swapped, from the very next step.
+	if err := importStaged(w); err != nil {
+		return fail(err)
+	}
 
 	// Self-install FIRST (spec): a crash anywhere after this point leaves the
 	// on-disk binary and the manifests converging on the same version at the
@@ -2326,7 +2388,7 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	// use, not the OS hostname: a kubelet started with --hostname-override
 	// registers under another name, and a lookup by the OS name would find no
 	// node and leave the registered one cordoned.
-	if isCP {
+	if isCP && !o.KeepCordon {
 		node := nodeName(st)
 		if done, err := uncordonUpgraded(node, o.Target); err != nil {
 			fmt.Fprint(w, uncordonWarning(node, err))
@@ -2410,9 +2472,11 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 	if o.SoakSec == 0 {
 		o.SoakSec = 15
 	}
-	hostname, _ := host.Hostname()
 	st, _ := nodestate.LoadState()
 	isCP := st != nil && st.Role == "controller"
+	// Only named in the progress lines: a rollback restores whatever it can
+	// even on a node whose name cannot be told.
+	hostname := nodeName(st)
 
 	// The supervisor only, not every host process (ensureNodeUp): a kubelet
 	// crash-looping on an interrupted upgrade's binaries is what this restores.
