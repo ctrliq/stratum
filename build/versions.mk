@@ -26,7 +26,7 @@
 # Matches kubernetes/kubernetes v$(kubernetes_version) .go-version exactly.
 # Do not bump independently: bump kubernetes_version, then re-read .go-version.
 # renovate: datasource=golang-version depName=go
-go_version = 1.26.10
+go_version = 1.26.11
 
 # renovate: datasource=docker depName=alpine versioning=docker
 alpine_version = 3.24
@@ -54,8 +54,8 @@ pnpm_version = 12.21.0
 # --- kubernetes --------------------------------------------------------------
 
 # renovate: datasource=github-tags depName=kubernetes/kubernetes
-kubernetes_version = 1.36.6
-kubernetes_revision = 1b2171b110bb2a2542e1322035c6583ec86eb976
+kubernetes_version = 1.36.7
+kubernetes_revision = 496e42aee60ca4016d24780737a885cdfabee2a7
 kubernetes_buildimage = $(default_buildimage)
 kubernetes_build_go_tags = providerless
 kubernetes_build_go_cgo_enabled = 0
@@ -205,7 +205,7 @@ image_registry = ghcr.io/ctrliq/stratum
 # renovate: datasource=pypi depName=mkdocs
 mkdocs_version = 1.6.1
 # renovate: datasource=pypi depName=mkdocs-material
-mkdocs_material_version = 9.8.1
+mkdocs_material_version = 9.8.2
 
 # --- SKE's own version ------------------------------------------------------
 # Full version string is v$(kubernetes_version)-stratum.<N>, derived by
