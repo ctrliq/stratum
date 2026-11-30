@@ -1248,11 +1248,22 @@ waitForRegistration:
 		}
 		if registered {
 			cancelRegistration()
-			fmt.Fprintf(os.Stderr, "stratum: node %s registered after %v; labeling it control-plane and stamping its version\n", hostname, time.Since(start))
+			fmt.Fprintf(os.Stderr, "stratum: node %s registered in %v\n", hostname, time.Since(start).Round(time.Second))
 			labelErr := labelControlPlane(ctx, hostname)
 			stampNode(ctx, hostname)
+			fmt.Fprintln(os.Stderr, "stratum: the control plane is up")
 			for _, line := range hint {
 				fmt.Fprintf(os.Stderr, "stratum: %s\n", line)
+			}
+			if NextSteps != nil {
+				for _, line := range NextSteps() {
+					fmt.Fprintf(os.Stderr, "stratum: %s\n", line)
+				}
+			}
+			if stderrIsTerminal() {
+				for _, line := range foregroundNote() {
+					fmt.Fprintf(os.Stderr, "stratum: %s\n", line)
+				}
 			}
 			if labelErr != nil {
 				labelUntilApplied(ctx, hostname, labelErr)
@@ -1262,7 +1273,7 @@ waitForRegistration:
 			return
 		}
 		if ticks%progressEveryTicks == 0 {
-			fmt.Fprintf(os.Stderr, "stratum: node %s not registered yet, %v of %v elapsed\n", hostname, time.Since(start), nodeRegistrationGiveUp)
+			fmt.Fprintf(os.Stderr, "stratum: node %s not registered yet, %v of %v elapsed\n", hostname, time.Since(start).Round(time.Second), nodeRegistrationGiveUp)
 		}
 	}
 	if ctx.Err() != nil {
@@ -1272,6 +1283,28 @@ waitForRegistration:
 		"run `stratum kubectl label node %s %s=true` or `stratum upgrade --cluster` will treat it as a worker\n",
 		hostname, nodeRegistrationGiveUp, hostname, k8sutil.ControlPlaneLabel)
 	<-ctx.Done()
+}
+
+// NextSteps, when set, returns lines an importer adds once the control plane
+// is up, after the dashboard's address: the step that comes next for its
+// build. cli.WithNextSteps sets it.
+var NextSteps func() []string
+
+// foregroundNote is what `up` prints last when it runs in a terminal: that the
+// node keeps running there, and how to hand it to systemd instead. Without it
+// the prompt never returns and nothing says the install is finished.
+func foregroundNote() []string {
+	return []string{
+		"Stratum keeps running in this terminal. Run the next steps from a second terminal.",
+		"To run it in the background instead, press Ctrl-C, then run: sudo systemctl start stratum",
+	}
+}
+
+// stderrIsTerminal reports whether stderr is a terminal, so the note about this
+// terminal is not written to the journal when systemd runs `up`.
+var stderrIsTerminal = func() bool {
+	fi, err := os.Stderr.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 // labelUntilApplied retries the control-plane label that first failed with
