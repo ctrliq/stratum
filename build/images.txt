@@ -10,11 +10,11 @@
 # build of $(etcd_version) (the -N suffix is registry.k8s.io's image revision,
 # pinned to what kubernetes/kubernetes build/dependencies.yaml declares).
 # renovate: datasource=docker depName=registry.k8s.io/kube-apiserver
-registry.k8s.io/kube-apiserver:v1.35.10@sha256:4118da42e405208fd5df1e86796f353816de7c77f8530f64011361b8f9c77e07
+registry.k8s.io/kube-apiserver:v1.35.11@sha256:5b67a2a63ade27ca775f900af63ac3a69ac67c165df6bda818ef8e55b121fdda
 # renovate: datasource=docker depName=registry.k8s.io/kube-controller-manager
-registry.k8s.io/kube-controller-manager:v1.35.10@sha256:c18a4c9eafeb00c6febee8d714dce39a852a72d20fadbe0a13ad163e776bef85
+registry.k8s.io/kube-controller-manager:v1.35.11@sha256:e75df09addc04427924331d9c02a2a4a1e720ecb7a0fbca097ced8b20d1f6976
 # renovate: datasource=docker depName=registry.k8s.io/kube-scheduler
-registry.k8s.io/kube-scheduler:v1.35.10@sha256:c2a47ed697e1ff8f2e01e1ed32f9cf9c5cf55aa1d66ed59dc0d38e7f941695c8
+registry.k8s.io/kube-scheduler:v1.35.11@sha256:76a9f62f0dd3b1ba56161a52e95d0fd360a67a3f143231e007292e53c9495550
 # renovate: datasource=docker depName=registry.k8s.io/etcd
 registry.k8s.io/etcd:3.6.6-0@sha256:60a30b5d81b2217555e2cfb9537f655b7ba97220b99c39ee2e162a7127225890
 # renovate: datasource=docker depName=ghcr.io/kube-vip/kube-vip
