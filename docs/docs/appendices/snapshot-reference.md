@@ -473,6 +473,10 @@ every field the bundle states about itself.
 - Each rejoining node is added as an etcd *learner*, a member with no vote, and
   promoted to a voter once it has caught up with the seed. The seed's quorum
   does not depend on it until then.
+- Before it starts etcd, rejoin waits up to 30 seconds for the seed to connect
+  to the new learner's peer port, 2380. If the seed does not connect, rejoin
+  removes the learner again and stops, and the error says which ports to
+  open. Open them, then re-run rejoin.
 - Rejoin waits while the member makes progress: first its data directory
   changing on disk, then, once etcd answers, its applied index advancing.
 - It gives up after 5 minutes with no progress, and in any case after 30
@@ -480,6 +484,7 @@ every field the bundle states about itself.
 
 | Ending | State left |
 |---|---|
+| the seed did not connect to port 2380 within 30 seconds | the learner is removed again and etcd is not started, so a re-run adds a new learner |
 | no progress for 5 minutes, and the seed confirms a learner | this node's etcd is stopped, so a re-run replaces the learner |
 | no progress for 5 minutes, and the seed does not confirm a learner | etcd is left running, because a promote whose reply was lost may have made it a voter |
 | 30 minutes with progress | etcd is left running, so a re-run resumes the wait |

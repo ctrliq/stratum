@@ -181,9 +181,10 @@ var (
 		st, err := memberStatusAt(ip)
 		return st, err == nil
 	}
-	rejoinAddLearner   = memberAddLearner
-	rejoinRemoveMember = memberRemoveID
-	rejoinPromote      = memberPromote
+	rejoinAddLearner    = memberAddLearner
+	rejoinRemoveMember  = memberRemoveID
+	rejoinPromote       = memberPromote
+	rejoinAwaitPeerDial = awaitPeerDial
 	// rejoinHeldLock is the release capability of the data lock the running
 	// rejoin holds (RejoinEtcd): the save writes through the mutation owner's
 	// under-lock variant with it, since reacquiring would refuse against the
@@ -585,6 +586,15 @@ func RejoinEtcd(ctx context.Context, w io.Writer, cp1IP string, force bool) erro
 			return fmt.Errorf("rejoin: via %s: %w — this node's old etcd data was removed, and the add may "+
 				"still have committed if only its reply was lost; re-running rejoin is safe: it re-reads the "+
 				"membership and replaces a learner this attempt left", cp1IP, err)
+		}
+		// A learner the seed cannot reach never catches up, and etcd takes no
+		// other learner while it waits, so no other control plane could rejoin.
+		if err := rejoinAwaitPeerDial(newPeer); err != nil {
+			if rerr := rejoinRemoveMember(cp1IP, id); rerr != nil {
+				return fmt.Errorf("rejoin: %w; removing learner %x via %s also failed (%v), so a re-run replaces it",
+					err, id, cp1IP, rerr)
+			}
+			return fmt.Errorf("rejoin: %w; learner %x was removed again, so re-running rejoin is safe", err, id)
 		}
 	case rejoinResume:
 		id, learner = self.ID, self.IsLearner

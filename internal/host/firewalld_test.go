@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeFirewalld models the part of firewalld this code uses: a runtime and a
@@ -203,6 +204,43 @@ func seedLegacySource(t *testing.T, f *fakeFirewalld, cidr string) {
 	f.runtime[cidr], f.perm[cidr] = firewalldZone, firewalldZone
 	if err := writeFirewalldRecord(firewalldRecord{TrustedSources: []trustedSource{{Source: cidr, Zone: firewalldZone, Runtime: true, Permanent: true}}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFirewalldRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		running, missing, broken bool
+		want                     bool
+	}{
+		{name: "running", running: true, want: true},
+		{name: "stopped"},
+		{name: "not installed", missing: true},
+		{name: "state check fails", running: true, broken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeFirewalld(t)
+			f.running, f.cmdMissing, f.stateFailure = tc.running, tc.missing, tc.broken
+			if got := FirewalldRunning(); got != tc.want {
+				t.Errorf("FirewalldRunning() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFirewalldRunningGivesUpOnAHungCheck(t *testing.T) {
+	newFakeFirewalld(t)
+	release, done := make(chan struct{}), make(chan struct{})
+	oldRun, oldWait := runFirewall, firewalldStateWait
+	runFirewall = func(string, ...string) (string, int) { defer close(done); <-release; return "running", 0 }
+	firewalldStateWait = 10 * time.Millisecond
+	t.Cleanup(func() {
+		close(release)
+		<-done
+		runFirewall, firewalldStateWait = oldRun, oldWait
+	})
+	if FirewalldRunning() {
+		t.Error("FirewalldRunning() = true from a firewall-cmd that never answered")
 	}
 }
 

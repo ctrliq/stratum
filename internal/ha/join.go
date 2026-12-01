@@ -772,6 +772,11 @@ type joinEffects struct {
 	// memberAdd adds this node to the cluster; memberRemove removes it again.
 	memberAdd    func(cpIPs []string, name, peerURL string) (string, error)
 	memberRemove func(cpIPs []string, peerURL string) error
+	// awaitPeerDial waits for another member to connect to this node's etcd
+	// peer URL (awaitPeerDial). Only the members can test their path to this
+	// node, and they dial it only once its member-add applies, so the check
+	// runs after a fresh add and its failure removes the member again.
+	awaitPeerDial func(peerURL string) error
 	// clusterMembers reads the cluster's member list through the endpoints the
 	// join dials. The cluster's list, not the intent file, is the truth about
 	// this join's member: the join records in its intent file the ID it finds
@@ -849,6 +854,7 @@ func productionJoinEffects() joinEffects {
 		vipServes:                VIPServes,
 		memberAdd:                MemberAdd,
 		memberRemove:             MemberRemove,
+		awaitPeerDial:            awaitPeerDial,
 		clusterMembers:           joinMembership,
 		memberRemoveByID:         joinMemberRemoveByID,
 		writeRuntimeConfigs:      runtime.PrepareNodeConfigs,
@@ -1794,7 +1800,9 @@ func prepareJoinNodeWithRecovery(ctx context.Context, o JoinOptions, etcdDataDir
 // the node-state save, whose EtcdInitialCluster is the string the member-add
 // returned (or the adopted membership gave) — the one write that genuinely
 // needs the add's result. This phase runs exactly the membership effects —
-// the member-add, then the save: everything fallible that needs no add result
+// the member-add, the check that the members reach this node's peer URL,
+// which they dial only once the add applies, then the save: everything
+// fallible that needs no add result
 // already ran in preparation, so a failure here either compensates by
 // removing the member (joinPostAddFailure) or leaves the journal as the
 // re-run's recovery record. The journal survives a completed save and ends
@@ -1922,6 +1930,10 @@ func commitJoinMembership(ctx context.Context, p preparedJoin) (*nodestate.NodeS
 				fmt.Printf("stratum HA join: WARN: %v\n", err)
 			}
 		}
+		fmt.Printf("stratum HA join: waiting for the other control planes to reach %s\n", p.peer)
+		if err := p.fx.awaitPeerDial(p.peer); err != nil {
+			return nil, joinPostAddFailure(p.fx, p.etcdIPs, p.journal, err)
+		}
 	}
 
 	k8sutil.Step(os.Stdout, "Persist node state (etcd member: existing)")
@@ -1967,10 +1979,10 @@ func commitJoinMembership(ctx context.Context, p preparedJoin) (*nodestate.NodeS
 }
 
 // joinPostAddFailure compensates a join that failed after its member-add: the
-// state save is the one fallible write left after the add (every effect that
-// needs no add result runs in preparation), and its failure leaves a voting
-// etcd member for a node that never starts, so the member is removed again by
-// ID. The cluster's
+// peer-dial check and the state save are the fallible steps left after the
+// add (every effect that needs no add result runs in preparation), and their
+// failure leaves an etcd member for a node that never starts, so the member
+// is removed again by ID. The cluster's
 // member list, not the intent file, is the truth about the member: an ID the
 // journal never learned is read from the list, and a member the list does not
 // show is not removed on a guess. The removal runs only once the quorum gate

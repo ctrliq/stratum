@@ -667,6 +667,9 @@ func TestJoinAdoptingTheJournalsMemberSkipsTheVIPCheck(t *testing.T) {
 			if r.addCalls != 0 || st == nil || !strings.Contains(st.EtcdInitialCluster, "=https://192.0.2.9:2380") {
 				t.Errorf("the re-run did not adopt the recorded member: member-adds=%d state=%+v", r.addCalls, st)
 			}
+			if slices.Contains(r.order, "peer dial") {
+				t.Error("the adopting re-run waited for a peer dial; only a fresh member-add is checked")
+			}
 		})
 	}
 }

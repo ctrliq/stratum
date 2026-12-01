@@ -216,6 +216,27 @@ func TestRejoinAddsALearnerAndPromotesIt(t *testing.T) {
 	}
 }
 
+// TestRejoinRemovesALearnerTheSeedCannotReach: a learner the seed cannot
+// reach never catches up and blocks every other rejoin, so the rejoin removes
+// it again before it starts etcd.
+func TestRejoinRemovesALearnerTheSeedCannotReach(t *testing.T) {
+	f := newFakeRejoin(t, seedWith(), controller())
+	f.local = servingAfter(10*time.Second, addedID, true)
+	cause := errors.New("no other control plane connected")
+	var asked string
+	rejoinAwaitPeerDial = func(peer string) error { asked = peer; return cause }
+	err := RejoinEtcd(context.Background(), io.Discard, "10.0.0.1", false)
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "removed again") {
+		t.Fatalf("rejoin = %v, want the failed check and the learner removed again", err)
+	}
+	if asked != selfPeer {
+		t.Errorf("waited on %q, want this node's peer URL %s", asked, selfPeer)
+	}
+	if got, want := f.steps(), fmt.Sprintf("wipe, add-learner, remove %x", addedID); got != want {
+		t.Errorf("steps = %q, want %q", got, want)
+	}
+}
+
 // TestRejoinWaitFollowsProgress: the wait gives up only on a member
 // that shows no progress, so a slow but converging member still rejoins.
 func TestRejoinWaitFollowsProgress(t *testing.T) {
