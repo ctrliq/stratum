@@ -12,6 +12,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"k8s.io/client-go/rest"
 
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -173,6 +174,7 @@ what payload it carries, can stage that payload, and runs a node.`,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			pinNodeUmask(cmd, args)
 			registerProfilesForRender(cfg)
+			rest.SetDefaultWarningHandlerWithContext(apiWarnings{})
 		},
 		Args: unknownCommand,
 		RunE: func(cmd *cobra.Command, args []string) error {
