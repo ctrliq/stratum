@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,16 +16,25 @@ import (
 )
 
 // An apiserver deprecation warning names an API that stratum itself calls,
-// which the admin running the command cannot act on. Every other warning,
-// such as a PodSecurity one, still prints.
+// which the admin running the command cannot act on. Every other warning
+// still prints, even one that quotes the word, such as a PodSecurity warning
+// about a container named "deprecated".
 func TestStratumCommandsDropAPIDeprecationWarnings(t *testing.T) {
+	dropped := []string{
+		"v1 Endpoints is deprecated in v1.33+; use discovery.k8s.io/v1 EndpointSlice",
+		`metadata.annotations[seccomp.security.alpha.kubernetes.io/pod]: deprecated since v1.19, non-functional in v1.25+; use the "seccompProfile" field instead`,
+	}
+	printed := []string{
+		`would violate PodSecurity "restricted:latest": privileged (container "deprecated" must not set securityContext.privileged=true)`,
+	}
 	t.Cleanup(func() { rest.SetDefaultWarningHandlerWithContext(rest.WarningLogger{}) })
 	root := NewRootCommand()
 	root.PersistentPreRun(root, nil)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Warning", `299 - "v1 Endpoints is deprecated in v1.33+; use discovery.k8s.io/v1 EndpointSlice"`)
-		w.Header().Add("Warning", `299 - "would violate PodSecurity \"restricted:latest\": privileged"`)
+		for _, message := range append(dropped, printed...) {
+			w.Header().Add("Warning", "299 - "+strconv.Quote(message))
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"default"}}`)
 	}))
@@ -38,10 +48,14 @@ func TestStratumCommandsDropAPIDeprecationWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 	logged := logger.GetSink().(ktesting.Underlier).GetBuffer().String()
-	if strings.Contains(logged, "deprecated") {
-		t.Errorf("a deprecation warning reached the log:\n%s", logged)
+	for _, message := range dropped {
+		if strings.Contains(logged, message) {
+			t.Errorf("a deprecation warning reached the log: %s", message)
+		}
 	}
-	if !strings.Contains(logged, "PodSecurity") {
-		t.Errorf("a warning that is not a deprecation was dropped:\n%s", logged)
+	for _, message := range printed {
+		if !strings.Contains(logged, message) {
+			t.Errorf("a warning that is not a deprecation was dropped: %s\nlogged:\n%s", message, logged)
+		}
 	}
 }
