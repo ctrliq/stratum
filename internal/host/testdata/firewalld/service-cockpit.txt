@@ -1,0 +1,8 @@
+cockpit
+  ports: 9090/tcp
+  protocols: 
+  source-ports: 
+  modules: 
+  destination: 
+  includes: 
+  helpers: 

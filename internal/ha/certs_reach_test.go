@@ -77,6 +77,32 @@ func TestGetCertsSecretRetriesAnUnreachableControlPlane(t *testing.T) {
 	}
 }
 
+// When the read gives up on "no route to host", the error names the port a
+// firewall may be blocking; a refusal gets no such hint.
+func TestGetCertsSecretGivesUpWithTheFirewallHint(t *testing.T) {
+	shortCertsReach(t, 30*time.Millisecond)
+	for _, tc := range []struct {
+		name string
+		err  error
+		hint bool
+	}{
+		{"no route to host", &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("10.0.2.15"), Port: 6443},
+			Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)}, true},
+		{"connection refused", refused, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cs, _ := failingGets(1<<30, tc.err)
+			_, err := getCertsSecret(t.Context(), cs.CoreV1().Secrets("kube-system"), &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), "still unreachable after") {
+				t.Fatalf("want the give-up error, got %v", err)
+			}
+			if got := strings.Contains(err.Error(), "may be blocking 6443/tcp"); got != tc.hint {
+				t.Errorf("hint present = %v, want %v: %v", got, tc.hint, err)
+			}
+		})
+	}
+}
+
 // An answer is a decision, not an outage: it returns at once.
 func TestGetCertsSecretReturnsAnAnswerAtOnce(t *testing.T) {
 	shortCertsReach(t, time.Minute)

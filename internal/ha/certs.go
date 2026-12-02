@@ -37,6 +37,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/util/retry"
 
+	"github.com/ctrliq/stratum/internal/bootstrap"
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/netcfg"
@@ -1454,7 +1455,7 @@ func getCertsSecret(ctx context.Context, secrets corev1client.SecretInterface, o
 			return nil, ctx.Err()
 		}
 		giveUp := func() error {
-			return fmt.Errorf("%w (control plane still unreachable after %s, %d attempts)", err, certsReachWait, attempt)
+			return fmt.Errorf("%w (control plane still unreachable after %s, %d attempts)%s", err, certsReachWait, attempt, bootstrap.FirewallHint(err))
 		}
 		left := time.Until(deadline)
 		if left <= 0 {

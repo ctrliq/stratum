@@ -23,6 +23,9 @@ removes an etcd member, and recovers an interrupted join.
   announces it over BGP instead.
 - The controllers can reach each other on ports 6443 and 2379-2380. See
   [Ports between nodes](../installation/index.md#ports-between-nodes).
+  `stratum up` warns on each controller whose firewalld does not admit them.
+  A join that gets `no route to host` from the control plane says a firewall
+  may be blocking the port it dialed.
 
 ## Set the VIP
 

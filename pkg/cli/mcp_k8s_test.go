@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/ctrliq/stratum/internal/cluster"
+	"github.com/ctrliq/stratum/internal/host"
 	mcpsrv "github.com/ctrliq/stratum/internal/mcp"
 	"github.com/ctrliq/stratum/internal/mcp/kube"
 	"github.com/ctrliq/stratum/internal/mcp/kube/kubetest"
@@ -36,6 +37,9 @@ func TestMain(m *testing.M) {
 	prepareWorkerFn = func(context.Context, cluster.WorkerOptions) (*cluster.NodeState, error) {
 		return nil, errors.New("cli tests: prepareWorkerFn is not stubbed, and cluster.PrepareWorker would change this host's firewall and kernel settings")
 	}
+	// The port check reads the test host's firewalld and would print its
+	// verdict into every test that starts a node.
+	warnClosedNodePorts = func(string, string, host.NodePortRole) {}
 	// The certs commands take the node maintenance lock
 	// (internal/nodelock) at /run/stratum-upgrade.lock, which a non-root test
 	// run cannot create. Point the whole package's lock path at a temp file,

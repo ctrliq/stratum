@@ -379,6 +379,7 @@ func runUp(parent context.Context, o runUpOptions) error {
 		if err := installUnit(upExecArgv(true, "", "")); err != nil {
 			fmt.Fprintf(os.Stderr, "stratum: WARNING: could not install the reboot-persistence unit: %v\n", err)
 		}
+		warnClosedNodePorts(st.NodeIP, st.PodCIDR, host.WorkerPorts)
 		fmt.Printf("stratum %s: starting worker (server=%s)\n", version.StratumVersion, st.Server)
 		// Only the run's own signal-asked stop is a clean stop; a host's
 		// cancellation keeps its own meaning and exit code, like the
@@ -549,6 +550,9 @@ func runUp(parent context.Context, o runUpOptions) error {
 		fmt.Fprintf(os.Stderr, "stratum: WARNING: could not install the reboot-persistence unit: %v\n", err)
 	}
 
+	// After the preparation's locks are released: the check only reads
+	// firewalld, and a join and a plain start both pass here.
+	warnClosedNodePorts(st.NodeIP, st.PodCIDR, host.ControlPlanePorts)
 	fmt.Printf("stratum %s: starting control-plane node (vip=%q)\n", version.StratumVersion, st.VIP.Address)
 	fmt.Printf("stratum: kubeconfig %s\n", version.AdminConf)
 	// Only the run's own signal-asked stop is a clean stop; a host's
@@ -665,6 +669,8 @@ var (
 	// upNodeName is the pre-stage node-name check's seam: the real one reads
 	// this host's name, which a test cannot set.
 	upNodeName = host.NodeName
+	// warnClosedNodePorts reads the host's firewalld, so wiring tests stub it.
+	warnClosedNodePorts = host.WarnClosedNodePorts
 	// upSavedNodeName is the name a node already set up here registered
 	// under, "" with none saved: the pre-stage check names it on a control
 	// plane's restart, where a new hostname would register a new Node.
