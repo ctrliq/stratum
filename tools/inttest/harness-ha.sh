@@ -92,6 +92,25 @@ vip_holder() {
 # are Ready: a kubelet reaches the cluster through the VIP, so a node is Ready
 # while its own apiserver may still be restarting.
 ha_bring_up() {
+  ha_seed_up
+  local n i=2
+  for n in cp2 cp3; do
+    ha_join "$n"
+    wait_for "etcd to reach $i started voters" 300 etcd_at_least cp1 "$i" || { node_log "$n"; return 1; }
+    pass "$n joined through the VIP (etcd: $i started)"
+    i=$((i + 1))
+  done
+  wait_for "3 nodes Ready" 600 ready_at_least cp1 3 || { on cp1 "$K get nodes -o wide" || true; return 1; }
+  pass "3 control planes Ready"
+  for n in $HA_NODES; do
+    wait_for "$n's own apiserver to serve" 300 api_via "$(ip_of "$n")" cp1 || { node_log "$n"; pod_logs "$n"; return 1; }
+  done
+  pass "every control plane's own apiserver serving"
+}
+
+# ha_seed_up — cp1 up with the API on the VIP, and a control-plane join
+# command minted on it (JOIN_TOKEN, JOIN_CAHASH, JOIN_KEY_FILE).
+ha_seed_up() {
   node_up cp1
   wait_for "cp1 to start" 600 node_started cp1 || { node_log cp1; return 1; }
   wait_for "the VIP to answer" 300 api_via "$HA_VIP" cp1 || { node_log cp1; return 1; }
@@ -111,24 +130,21 @@ ha_bring_up() {
   line=$(grep -F -- '--join' <<<"$out" | head -1 || true)
   [[ -n $line ]] || { echo "token create never succeeded: $out" >&2; return 1; }
   parse_join "$line" || { echo "no parseable --join line in token output" >&2; return 1; }
+}
 
-  local n i=2
-  for n in cp2 cp3; do
-    # The key file, cp1 -> host -> node, never through argv.
-    on cp1 "cat -- '$JOIN_KEY_FILE'" | on "$n" "mkdir -p '$(dirname "$JOIN_KEY_FILE")' && umask 077 && cat > '$JOIN_KEY_FILE'"
-    node_up "$n" --join "https://$HA_VIP:6443" --token "$JOIN_TOKEN" \
-      --discovery-token-ca-cert-hash "$JOIN_CAHASH" --certificate-key-file "$JOIN_KEY_FILE"
-    wait_for "$n to join" 600 node_started "$n" || { node_log "$n"; return 1; }
-    wait_for "etcd to reach $i started voters" 300 etcd_at_least cp1 "$i" || { node_log "$n"; return 1; }
-    pass "$n joined through the VIP (etcd: $i started)"
-    i=$((i + 1))
-  done
-  wait_for "3 nodes Ready" 600 ready_at_least cp1 3 || { on cp1 "$K get nodes -o wide" || true; return 1; }
-  pass "3 control planes Ready"
-  for n in $HA_NODES; do
-    wait_for "$n's own apiserver to serve" 300 api_via "$(ip_of "$n")" cp1 || { node_log "$n"; pod_logs "$n"; return 1; }
-  done
-  pass "every control plane's own apiserver serving"
+# ha_join_start NODE — start NODE's control-plane join through the VIP with
+# the command ha_seed_up minted, and return without waiting for it.
+ha_join_start() {
+  # The key file, cp1 -> host -> node, never through argv.
+  on cp1 "cat -- '$JOIN_KEY_FILE'" | on "$1" "mkdir -p '$(dirname "$JOIN_KEY_FILE")' && umask 077 && cat > '$JOIN_KEY_FILE'"
+  node_up "$1" --join "https://$HA_VIP:6443" --token "$JOIN_TOKEN" \
+    --discovery-token-ca-cert-hash "$JOIN_CAHASH" --certificate-key-file "$JOIN_KEY_FILE"
+}
+
+# ha_join NODE — join NODE and wait until it has started.
+ha_join() {
+  ha_join_start "$1"
+  wait_for "$1 to join" 600 node_started "$1" || { node_log "$1"; return 1; }
 }
 
 # parse_join LINE — token, CA hash and key-file path out of the `--join` line,
