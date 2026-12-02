@@ -69,6 +69,18 @@ block, so `stratum rollback` refuses to roll a control plane back while its
 config has one: remove `spec.vip.bgp` first. See
 [Announce the VIP over BGP](../cluster-admin/high-availability.md#announce-the-vip-over-bgp).
 
+Every cluster now carries a minimal `CiliumNetworkPolicy` for each of its own
+services: CoreDNS, the `local-path` provisioner and the dashboard. They only
+add allows, so on their own they change no traffic. A new key,
+`spec.networkPolicy.defaultDeny.namespaces`, denies traffic to and from the
+pods in the namespaces it lists, apart from traffic within the namespace, DNS,
+the API server and the kubelet's probes. Set it on every control plane and
+restart `stratum up` on each. Without the key nothing is denied. An earlier
+release refuses a cluster config that carries the new key, and a control plane
+on an earlier release that leads the operator deletes the policies, so the
+default deny fails open during a mixed-release upgrade and after a rollback.
+See [Network policy](../networking-storage/index.md#network-policy).
+
 A control plane can take an encrypted *node-state bundle* beside each etcd
 snapshot: its PKI, `node.yaml`, `/etc/stratum` and its manifests, which a
 snapshot does not hold and a replacement control plane cannot start without.

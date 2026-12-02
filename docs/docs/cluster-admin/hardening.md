@@ -94,6 +94,15 @@ the host, so keep these pods in a namespace of their own:
 
 [GPUs](gpus.md) shows a device plugin set up this way.
 
+## Network policy
+
+Every cluster carries a minimal Cilium network policy for each of its own
+services: CoreDNS, the `local-path` provisioner and the dashboard. On their
+own they deny nothing. To deny traffic between namespaces, list them under
+`spec.networkPolicy.defaultDeny.namespaces`. Pods on the host network are
+outside these policies. See
+[Network policy](../networking-storage/index.md#network-policy).
+
 ## etcd's trust domain
 
 etcd has **its own certificate authority**, separate from the Kubernetes root.
