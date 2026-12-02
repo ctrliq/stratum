@@ -117,3 +117,34 @@ func TestJoinRemovesItsMemberWhenNoMemberReachesIt(t *testing.T) {
 		t.Errorf("kept the intent journal after removing the member: %v", err)
 	}
 }
+
+// TestJoinReRunRemovesAnAdoptedMemberNoMemberReaches: a join whose check
+// failed but whose member could not be removed tells the operator to re-run.
+// The re-run adopts that member, so it must check again rather than start a
+// learner the members still cannot reach.
+func TestJoinReRunRemovesAnAdoptedMemberNoMemberReaches(t *testing.T) {
+	joinFixture(t)
+	dir := t.TempDir()
+	cause := errors.New("no other control plane connected")
+	r1 := &recordedJoin{listMembers: listedMembers(), failPeerDial: cause, quorumHeldErr: errors.New("no quorum")}
+	if _, err := prepareControlPlaneJoin(context.Background(), freshJoinOpts(), dir, fakeJoinEffects(r1)); !errors.Is(err, cause) {
+		t.Fatalf("first join = %v, want the failed check with the member kept", err)
+	}
+	r2 := &recordedJoin{listMembers: listedMembers(), failPeerDial: cause}
+	_, err := prepareControlPlaneJoin(context.Background(), freshJoinOpts(), dir, fakeJoinEffects(r2))
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "removed again by ID") {
+		t.Fatalf("re-run = %v, want the failed check and the adopted member removed again", err)
+	}
+	if r2.addCalls != 0 {
+		t.Errorf("the re-run added a member %d times; it must adopt the recorded one", r2.addCalls)
+	}
+	if r2.removeByIDCalls != 1 || r2.removeByIDID != intentMemberID {
+		t.Errorf("removed by ID %d times (ID %d), want once, ID %d", r2.removeByIDCalls, r2.removeByIDID, intentMemberID)
+	}
+	if r2.saved != nil || slices.Contains(r2.order, "save state") {
+		t.Error("saved node state for an adopted member that was removed again")
+	}
+	if _, err := os.Stat(joinIntentPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("kept the intent journal after removing the member: %v", err)
+	}
+}

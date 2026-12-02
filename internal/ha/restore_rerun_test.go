@@ -225,9 +225,15 @@ func TestRejoinRemovesALearnerTheSeedCannotReach(t *testing.T) {
 	cause := errors.New("no other control plane connected")
 	var asked string
 	rejoinAwaitPeerDial = func(peer string) error { asked = peer; return cause }
-	err := RejoinEtcd(context.Background(), io.Discard, "10.0.0.1", false)
+	var out strings.Builder
+	err := RejoinEtcd(context.Background(), &out, "10.0.0.1", false)
 	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "removed again") {
 		t.Fatalf("rejoin = %v, want the failed check and the learner removed again", err)
+	}
+	for _, step := range []string{"rejoin: wait up to", "rejoin: nothing connected to " + selfPeer + "; removing learner"} {
+		if !strings.Contains(out.String(), step) {
+			t.Errorf("rejoin output lacks %q, so an operator cannot tell the wait or the removal from a hang:\n%s", step, out.String())
+		}
 	}
 	if asked != selfPeer {
 		t.Errorf("waited on %q, want this node's peer URL %s", asked, selfPeer)

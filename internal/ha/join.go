@@ -774,8 +774,10 @@ type joinEffects struct {
 	memberRemove func(cpIPs []string, peerURL string) error
 	// awaitPeerDial waits for another member to connect to this node's etcd
 	// peer URL (awaitPeerDial). Only the members can test their path to this
-	// node, and they dial it only once its member-add applies, so the check
-	// runs after a fresh add and its failure removes the member again.
+	// node, and they dial it once its member-add applies, so the check runs
+	// after the add, or on adopting a member an earlier run added, and its
+	// failure removes the member again. Preparation refuses retained etcd
+	// data, so this node's etcd has never held the port.
 	awaitPeerDial func(peerURL string) error
 	// clusterMembers reads the cluster's member list through the endpoints the
 	// join dials. The cluster's list, not the intent file, is the truth about
@@ -1930,10 +1932,13 @@ func commitJoinMembership(ctx context.Context, p preparedJoin) (*nodestate.NodeS
 				fmt.Printf("stratum HA join: WARN: %v\n", err)
 			}
 		}
-		fmt.Printf("stratum HA join: waiting for the other control planes to reach %s\n", p.peer)
-		if err := p.fx.awaitPeerDial(p.peer); err != nil {
-			return nil, joinPostAddFailure(p.fx, p.etcdIPs, p.journal, err)
-		}
+	}
+	// An adopted member gets the same check: a re-run after a join that
+	// failed or was killed during this wait adopts the member, and would
+	// otherwise start the learner the members cannot reach.
+	fmt.Printf("stratum HA join: waiting for the other control planes to reach %s\n", p.peer)
+	if err := p.fx.awaitPeerDial(p.peer); err != nil {
+		return nil, joinPostAddFailure(p.fx, p.etcdIPs, p.journal, err)
 	}
 
 	k8sutil.Step(os.Stdout, "Persist node state (etcd member: existing)")

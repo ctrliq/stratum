@@ -589,7 +589,10 @@ func RejoinEtcd(ctx context.Context, w io.Writer, cp1IP string, force bool) erro
 		}
 		// A learner the seed cannot reach never catches up, and etcd takes no
 		// other learner while it waits, so no other control plane could rejoin.
+		k8sutil.Step(w, fmt.Sprintf("rejoin: wait up to %v for the restored cluster to reach this member's peer URL %s",
+			peerDialWait, newPeer))
 		if err := rejoinAwaitPeerDial(newPeer); err != nil {
+			k8sutil.Step(w, fmt.Sprintf("rejoin: nothing connected to %s; removing learner %x", newPeer, id))
 			if rerr := rejoinRemoveMember(cp1IP, id); rerr != nil {
 				return fmt.Errorf("rejoin: %w; removing learner %x via %s also failed (%v), so a re-run replaces it",
 					err, id, cp1IP, rerr)

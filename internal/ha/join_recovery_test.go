@@ -624,7 +624,8 @@ func TestResumedJoinRecordsTheControllerStartsServer(t *testing.T) {
 // TestJoinAdoptingTheJournalsMemberSkipsTheVIPCheck: a re-run that adopts the
 // member its intent journal records, still listed by the cluster, adds nothing
 // to etcd, so it does not check the VIP; a check that would refuse proves it
-// never ran. That holds whether the journal carries the preparation's recovery
+// never ran. It still checks that the members reach this node, as a fresh add
+// does. That holds whether the journal carries the preparation's recovery
 // record or was left before the preparation finished, without one.
 func TestJoinAdoptingTheJournalsMemberSkipsTheVIPCheck(t *testing.T) {
 	for _, tc := range []struct {
@@ -667,8 +668,8 @@ func TestJoinAdoptingTheJournalsMemberSkipsTheVIPCheck(t *testing.T) {
 			if r.addCalls != 0 || st == nil || !strings.Contains(st.EtcdInitialCluster, "=https://192.0.2.9:2380") {
 				t.Errorf("the re-run did not adopt the recorded member: member-adds=%d state=%+v", r.addCalls, st)
 			}
-			if slices.Contains(r.order, "peer dial") {
-				t.Error("the adopting re-run waited for a peer dial; only a fresh member-add is checked")
+			if !slices.Contains(r.order, "peer dial") {
+				t.Error("the adopting re-run did not check that the members reach this node; it would start a learner that never catches up")
 			}
 		})
 	}

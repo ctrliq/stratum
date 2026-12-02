@@ -223,13 +223,16 @@ What to do depends on the refusal:
   member-add fence grant`: run `sudo /usr/local/bin/stratum token create --control-plane` on
   a controller that runs this release, and re-run the join with the new
   command.
-- `no other control plane connected to this node's etcd peer URL <url>`: a
-  firewall blocks port 2380 between the controllers. The refusal says when
-  firewalld is running on the joining node. Open 2379-2380/tcp to the other
-  controllers in the joining node's firewall and in any network firewall
-  between them, then re-run the join. See
+- `no other control plane connected to this node's etcd peer URL <url>`:
+  usually a firewall blocks port 2380 between the controllers. The refusal
+  says when firewalld is running on the joining node. Open 2379-2380/tcp to
+  the other controllers in the joining node's firewall and in any network
+  firewall between them, then re-run the join. See
   [Ports between nodes](../installation/index.md#ports-between-nodes). Do not
-  stop firewalld to get past it.
+  stop firewalld to get past it. If the ports are open, check that `<url>` is
+  on an address the other controllers can reach. On a node with several
+  network interfaces, set `spec.network.nodeIP` to that address, as
+  [Node IP](../installation/configuration.md#node-ip) describes.
 
 A joined controller whose etcd member is still a learner after 5 minutes
 prints `this node's etcd member is still a learner after 5m0s`. The usual cause
@@ -337,8 +340,9 @@ To recover, re-run the same join command. The re-run reads the journal and
 checks it against the cluster's member list:
 
 - The recorded member is still listed: the join adopts it and finishes without
-  adding a second member. This works only from the address the journal
-  recorded. If the node would join at a different address, the join refuses
+  adding a second member. It first waits for the other controllers to reach
+  the member's peer port, as a fresh join does. This works only from the
+  address the journal recorded. If the node would join at a different address, the join refuses
   and tells you to remove the member.
 - A member list backed by quorum confirms that the recorded member is absent:
   the join proceeds as a fresh one.
