@@ -66,6 +66,16 @@ them from a new bundled stack, `user-roles`: a control plane whose
 `/var/lib/stratum/manifests/user-roles/` holds files Stratum did not stage
 refuses to start, naming them, until they move to a directory of their own.
 
+An access proxy can reach a cluster through the new ClusterRole
+`stratum:access-proxy`. Its agent acts by impersonation for the people you
+list, in the group `stratum:operators-l2` or `stratum:viewers`, and only for
+the requests `stratum:operator-l2` can make. The agent cannot act in
+`system:masters` or any other group, or for a ServiceAccount or a node. A
+listed person's own bindings apply too, so list only names that have no
+binding of their own. Under the CIS profile, the audit log names both the
+agent and the person. See
+[Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy).
+
 `stratum node hold`, `stratum node release`, `stratum token create` and
 `stratum token list` act as the person who runs them, through `--kubeconfig`,
 else `KUBECONFIG`, else `~/.kube/config`, else the control plane's

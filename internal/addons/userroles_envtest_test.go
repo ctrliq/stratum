@@ -2,12 +2,13 @@ package addons
 
 // userroles_envtest_test.go — the user roles, as shipped, evaluated by a real
 // apiserver's RBAC authorizer and admission for people who sign in with a
-// client certificate, as people sign in to a Stratum cluster.
+// client certificate, as people sign in to a Stratum cluster, or for whom an
+// access proxy's agent acts.
 //
-// `go test -v -run TestUserRolesAuthorization` prints every check with the
-// apiserver's answer, and the audit events of the Node updates, so its output
-// is the record of what each role can and cannot do and of whom the API
-// server's audit log names.
+// `go test -v -run 'TestUserRolesAuthorization|TestAccessProxy'` prints every
+// check with the apiserver's answer, and the audit events of the Node updates,
+// so its output is the record of what each role can and cannot do and of whom
+// the API server's audit log names.
 
 import (
 	"bufio"
@@ -35,13 +36,14 @@ import (
 	"github.com/ctrliq/stratum/internal/k8sutil"
 )
 
-// person is someone signed in with a client certificate, and the role their
-// binding gives them.
+// person is someone signed in with a client certificate, or for whom proxy,
+// an access proxy's agent, acts, and the role their binding gives them.
 type person struct {
-	name string
-	role string
-	cfg  *rest.Config
-	cs   kubernetes.Interface
+	name  string
+	role  string
+	proxy string
+	cfg   *rest.Config
+	cs    kubernetes.Interface
 }
 
 // roleCheck is one request a person makes, and whether their role must allow
@@ -203,6 +205,63 @@ var userRoleEscalations = []roleCheck{
 // each can and cannot do, then deletes the L2 binding and checks that the L2
 // user is refused from then on.
 func TestUserRolesAuthorization(t *testing.T) {
+	env, admin, auditLog := startUserRoles(t)
+	ctx := t.Context()
+
+	l2 := signIn(t, env, envtest.User{Name: "l2-alice"}, "stratum:operator-l2")
+	viewer := signIn(t, env, envtest.User{Name: "bob", Groups: []string{"ops-viewers"}}, "stratum:viewer")
+	bindRole(t, admin, l2, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "l2-alice"})
+	bindRole(t, admin, viewer, rbacv1.Subject{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "ops-viewers"})
+	carol := signIn(t, env, envtest.User{Name: "carol"}, "cluster-admin")
+	bindRole(t, admin, carol, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "carol"})
+	waitForNodeMaintenancePolicy(t, l2)
+
+	t.Run(l2.role, func(t *testing.T) {
+		runRoleChecks(t, l2, slices.Concat(userRoleReads, nodeMaintenance(true), nodeEdits(false), userRoleEscalations))
+		n, err := admin.CoreV1().Nodes().Get(ctx, "worker-1", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !n.Spec.Unschedulable || len(n.Spec.Taints) == 0 {
+			t.Errorf("worker-1 after cordon and taint: unschedulable %v, taints %v", n.Spec.Unschedulable, n.Spec.Taints)
+		}
+	})
+	t.Run(viewer.role, func(t *testing.T) {
+		runRoleChecks(t, viewer, slices.Concat(userRoleReads, nodeMaintenance(false), nodeEdits(false), userRoleEscalations))
+	})
+	t.Run(carol.role, func(t *testing.T) {
+		runRoleChecks(t, carol, nodeEdits(true))
+	})
+	t.Run("audit log", func(t *testing.T) {
+		for _, want := range []struct {
+			user string
+			code int
+		}{{l2.name, 200}, {viewer.name, 403}} {
+			events := waitForNodeUpdatesAudited(t, auditLog, want.user, "", want.code, 2)
+			for _, e := range events {
+				t.Logf("audited: %s", e)
+			}
+		}
+	})
+
+	t.Run("access removal", func(t *testing.T) {
+		if err := admin.RbacV1().ClusterRoleBindings().Delete(ctx, l2.name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("deleted ClusterRoleBinding %s", l2.name)
+		took, err := waitForRBACRefusal(t, l2, l2.name)
+		t.Logf("%s refused %v after the binding was deleted: %v", l2.name, took, err)
+		runRoleChecks(t, l2, nodeMaintenance(false)[:1])
+		runRoleChecks(t, viewer, userRoleReads[1:2])
+	})
+}
+
+// startUserRoles starts an apiserver that writes Node updates to an audit
+// log, applies the user-roles stack to it, and creates the objects the checks
+// act on. It returns the environment, an administrator's client, and the
+// audit log's path.
+func startUserRoles(t *testing.T) (*envtest.Environment, kubernetes.Interface, string) {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS is unset; run `make test-envtest`")
 	}
@@ -277,63 +336,96 @@ func TestUserRolesAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return env, admin, auditLog
+}
 
-	l2 := signIn(t, env, envtest.User{Name: "l2-alice"}, "stratum:operator-l2")
-	viewer := signIn(t, env, envtest.User{Name: "bob", Groups: []string{"ops-viewers"}}, "stratum:viewer")
-	bindRole(t, admin, l2, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "l2-alice"})
-	bindRole(t, admin, viewer, rbacv1.Subject{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "ops-viewers"})
-	carol := signIn(t, env, envtest.User{Name: "carol"}, "cluster-admin")
-	bindRole(t, admin, carol, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "carol"})
-	waitForNodeMaintenancePolicy(t, l2)
+// TestAccessProxyActsForTheL2Role signs an access proxy's agent in with a
+// client certificate, binds it to stratum:access-proxy, lists alice and carol
+// as the people it may act for, and binds the group stratum:operators-l2 to
+// stratum:operator-l2. Acting for alice in that group, the agent can do what
+// the L2 role does and nothing more, and every Node update it makes for her is
+// audited with the agent as the user and alice as the one it acted for.
+// Acting for carol, bound to cluster-admin by user name, it makes only the L2
+// role's requests, but with her own bindings too: she needs no group, and the
+// node-maintenance policy does not hold her, which is why the hardening guide
+// lists only names that have no binding of their own. It cannot act for anyone
+// else, in another group, or in its own name. Once alice is off the list, her
+// next request is refused.
+func TestAccessProxyActsForTheL2Role(t *testing.T) {
+	env, admin, auditLog := startUserRoles(t)
+	ctx := t.Context()
 
-	t.Run(l2.role, func(t *testing.T) {
-		runRoleChecks(t, l2, slices.Concat(userRoleReads, nodeMaintenance(true), nodeEdits(false), userRoleEscalations))
-		n, err := admin.CoreV1().Nodes().Get(ctx, "worker-1", metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !n.Spec.Unschedulable || len(n.Spec.Taints) == 0 {
-			t.Errorf("worker-1 after cordon and taint: unschedulable %v, taints %v", n.Spec.Unschedulable, n.Spec.Taints)
-		}
+	agent := signIn(t, env, envtest.User{Name: "access-proxy"}, "stratum:access-proxy")
+	user := func(name string) rbacv1.Subject {
+		return rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}
+	}
+	listed := func(names ...string) []rbacv1.PolicyRule {
+		return []rbacv1.PolicyRule{{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"users"},
+			Verbs: []string{"impersonate:user-info"}, ResourceNames: names}}
+	}
+	if _, err := admin.RbacV1().ClusterRoles().Create(ctx, &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "access-proxy-users"}, Rules: listed("alice", "carol"),
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	createBinding(t, admin, "access-proxy", agent.role, user(agent.name))
+	createBinding(t, admin, "access-proxy-users", "access-proxy-users", user(agent.name))
+	alice := actingFor(t, agent, "stratum:operator-l2", "alice", "stratum:operators-l2")
+	bindRole(t, admin, alice, rbacv1.Subject{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "stratum:operators-l2"})
+	carol := actingFor(t, agent, "cluster-admin", "carol", "stratum:operators-l2")
+	bindRole(t, admin, carol, user("carol"))
+	waitForNodeMaintenancePolicy(t, alice)
+
+	t.Run("acting for alice in stratum:operators-l2", func(t *testing.T) {
+		runRoleChecks(t, alice, slices.Concat(userRoleReads, nodeMaintenance(true), nodeEdits(false), userRoleEscalations))
 	})
-	t.Run(viewer.role, func(t *testing.T) {
-		runRoleChecks(t, viewer, slices.Concat(userRoleReads, nodeMaintenance(false), nodeEdits(false), userRoleEscalations))
+	t.Run("acting for carol, a cluster-admin by user name", func(t *testing.T) {
+		runRoleChecks(t, carol, slices.Concat(userRoleReads, nodeEdits(true), userRoleEscalations))
+		runRoleChecks(t, actingFor(t, agent, "cluster-admin", "carol"), userRoleReads[1:2])
 	})
-	t.Run(carol.role, func(t *testing.T) {
-		runRoleChecks(t, carol, nodeEdits(true))
+	t.Run("acting for anyone else", func(t *testing.T) {
+		actFor := func(what, name string, groups ...string) roleCheck {
+			as := actingFor(t, agent, "", name, groups...)
+			return roleCheck{what, false, func(ctx context.Context, _ person) error {
+				_, err := as.cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+				return err
+			}}
+		}
+		runRoleChecks(t, agent, []roleCheck{
+			actFor("act for dave, who is not listed", "dave", "stratum:operators-l2"),
+			actFor("act for alice in group stratum:cluster-admins", "alice", "stratum:cluster-admins"),
+			actFor("act for alice in group system:masters", "alice", "system:masters"),
+			actFor("act for ServiceAccount kube-system/builder", "system:serviceaccount:kube-system:builder"),
+			actFor("act for node worker-1", "system:node:worker-1"),
+			{"list nodes in its own name", false, func(ctx context.Context, p person) error {
+				_, err := p.cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+				return err
+			}},
+		})
+		runRoleChecks(t, actingFor(t, agent, "", "alice"), []roleCheck{
+			{"list nodes for alice in no group, as she has no binding of her own", false, userRoleReads[1].do},
+		})
 	})
 	t.Run("audit log", func(t *testing.T) {
-		for _, want := range []struct {
-			user string
-			code int
-		}{{l2.name, 200}, {viewer.name, 403}} {
-			events := waitForNodeUpdatesAudited(t, auditLog, want.user, want.code, 2)
-			for _, e := range events {
-				t.Logf("audited: %s", e)
+		for _, e := range waitForNodeUpdatesAudited(t, auditLog, agent.name, alice.name, 200, 2) {
+			t.Logf("audited: %s", e)
+			if !slices.Contains(e.ImpersonatedUser.Groups, "stratum:operators-l2") ||
+				e.AuthenticationMetadata.ImpersonationConstraint != "impersonate:user-info" {
+				t.Errorf("the event does not name the group the agent acted in, or the constraint that allowed it: %s", e)
 			}
 		}
 	})
 
 	t.Run("access removal", func(t *testing.T) {
-		if err := admin.RbacV1().ClusterRoleBindings().Delete(ctx, l2.name, metav1.DeleteOptions{}); err != nil {
+		if _, err := admin.RbacV1().ClusterRoles().Update(ctx, &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "access-proxy-users"}, Rules: listed("carol"),
+		}, metav1.UpdateOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("deleted ClusterRoleBinding %s", l2.name)
-		deleted := time.Now()
-		var err error
-		for {
-			_, err = l2.cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
-			if refusedByRBAC(err, l2.name) || time.Since(deleted) > 30*time.Second {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if !refusedByRBAC(err, l2.name) {
-			t.Fatalf("%s can still list nodes 30s after the binding was deleted: %v", l2.name, err)
-		}
-		t.Logf("%s refused %v after the binding was deleted: %v", l2.name, time.Since(deleted).Round(time.Millisecond), err)
-		runRoleChecks(t, l2, nodeMaintenance(false)[:1])
-		runRoleChecks(t, viewer, userRoleReads[1:2])
+		t.Log("took alice off the ClusterRole access-proxy-users")
+		took, err := waitForRBACRefusal(t, alice, agent.name)
+		t.Logf("acting for alice refused %v after she was taken off the list: %v", took, err)
+		runRoleChecks(t, carol, userRoleReads[1:2])
 	})
 }
 
@@ -352,19 +444,38 @@ func signIn(t *testing.T, env *envtest.Environment, user envtest.User, role stri
 	return person{name: user.Name, role: role, cfg: u.Config(), cs: cs}
 }
 
+// actingFor is agent, an access proxy's agent, acting for user in groups, as
+// the proxy does for the person signed in to it, who holds role.
+func actingFor(t *testing.T, agent person, role, user string, groups ...string) person {
+	t.Helper()
+	cfg := rest.CopyConfig(agent.cfg)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: groups}
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return person{name: user, role: role, proxy: agent.name, cfg: cfg, cs: cs}
+}
+
+// createBinding creates the ClusterRoleBinding name of role to subject.
+func createBinding(t *testing.T, admin kubernetes.Interface, name, role string, subject rbacv1.Subject) {
+	t.Helper()
+	if _, err := admin.RbacV1().ClusterRoleBindings().Create(t.Context(), &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
+		Subjects:   []rbacv1.Subject{subject},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("bound %s %s to %s", strings.ToLower(subject.Kind), subject.Name, role)
+}
+
 // bindRole binds p's role to subject, named after p, and waits for the
 // authorizer to see it.
 func bindRole(t *testing.T, admin kubernetes.Interface, p person, subject rbacv1.Subject) {
 	t.Helper()
 	ctx := t.Context()
-	if _, err := admin.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: p.name},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: p.role},
-		Subjects:   []rbacv1.Subject{subject},
-	}, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("bound %s %s to %s", strings.ToLower(subject.Kind), subject.Name, p.role)
+	createBinding(t, admin, p.name, p.role, subject)
 	for start := time.Now(); ; time.Sleep(100 * time.Millisecond) {
 		_, err := p.cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 		if err == nil {
@@ -372,6 +483,22 @@ func bindRole(t *testing.T, admin kubernetes.Interface, p person, subject rbacv1
 		}
 		if time.Since(start) > 30*time.Second {
 			t.Fatalf("%s's binding to %s never took effect: %v", p.name, p.role, err)
+		}
+	}
+}
+
+// waitForRBACRefusal lists nodes as p until the authorizer refuses user, and
+// returns how long that took and the refusal. It fails the test after 30
+// seconds.
+func waitForRBACRefusal(t *testing.T, p person, user string) (time.Duration, error) {
+	t.Helper()
+	for start := time.Now(); ; time.Sleep(100 * time.Millisecond) {
+		_, err := p.cs.CoreV1().Nodes().List(t.Context(), metav1.ListOptions{})
+		if refusedByRBAC(err, user) {
+			return time.Since(start).Round(time.Millisecond), err
+		}
+		if time.Since(start) > 30*time.Second {
+			t.Fatalf("%s can still list nodes 30s after access was removed: %v", p.name, err)
 		}
 	}
 }
@@ -415,12 +542,34 @@ rules:
 	return path
 }
 
+// nodeUpdate is the part of an update's audit event the checks read.
+type nodeUpdate struct {
+	Verb             string                    `json:"verb"`
+	User             struct{ Username string } `json:"user"`
+	ImpersonatedUser *struct {
+		Username string
+		Groups   []string
+	} `json:"impersonatedUser"`
+	AuthenticationMetadata struct{ ImpersonationConstraint string } `json:"authenticationMetadata"`
+	ObjectRef              struct{ Resource, Name string }          `json:"objectRef"`
+	ResponseStatus         struct{ Code int }                       `json:"responseStatus"`
+}
+
+func (e nodeUpdate) String() string {
+	s := fmt.Sprintf("user %s, verb %s, %s/%s, code %d", e.User.Username, e.Verb, e.ObjectRef.Resource, e.ObjectRef.Name, e.ResponseStatus.Code)
+	if e.ImpersonatedUser != nil {
+		s += fmt.Sprintf(", impersonated user %s in groups %v, constraint %s",
+			e.ImpersonatedUser.Username, e.ImpersonatedUser.Groups, e.AuthenticationMetadata.ImpersonationConstraint)
+	}
+	return s
+}
+
 // waitForNodeUpdatesAudited waits until the audit log at path holds at least
-// n updates of node worker-1 by user that the apiserver answered with code,
-// and returns those events.
-func waitForNodeUpdatesAudited(t *testing.T, path, user string, code, n int) []string {
+// n updates of node worker-1 by user, acting for actingFor or for no one when
+// it is empty, that the apiserver answered with code, and returns them.
+func waitForNodeUpdatesAudited(t *testing.T, path, user, actingFor string, code, n int) []nodeUpdate {
 	t.Helper()
-	var found []string
+	var found []nodeUpdate
 	for start := time.Now(); ; time.Sleep(100 * time.Millisecond) {
 		found = found[:0]
 		f, err := os.Open(path)
@@ -428,15 +577,13 @@ func waitForNodeUpdatesAudited(t *testing.T, path, user string, code, n int) []s
 			lines := bufio.NewScanner(f)
 			lines.Buffer(nil, 1<<20)
 			for lines.Scan() {
-				var e struct {
-					Verb      string                          `json:"verb"`
-					User      struct{ Username string }       `json:"user"`
-					ObjectRef struct{ Resource, Name string } `json:"objectRef"`
-					Response  struct{ Code int }              `json:"responseStatus"`
+				var e nodeUpdate
+				if json.Unmarshal(lines.Bytes(), &e) != nil || e.Verb != "update" || e.User.Username != user ||
+					e.ObjectRef.Resource != "nodes" || e.ObjectRef.Name != "worker-1" || e.ResponseStatus.Code != code {
+					continue
 				}
-				if json.Unmarshal(lines.Bytes(), &e) == nil && e.Verb == "update" && e.User.Username == user &&
-					e.ObjectRef.Resource == "nodes" && e.ObjectRef.Name == "worker-1" && e.Response.Code == code {
-					found = append(found, fmt.Sprintf("user %s, verb update, nodes/worker-1, code %d", user, code))
+				if (e.ImpersonatedUser == nil && actingFor == "") || (e.ImpersonatedUser != nil && e.ImpersonatedUser.Username == actingFor) {
+					found = append(found, e)
 				}
 			}
 			err = lines.Err()
@@ -446,7 +593,7 @@ func waitForNodeUpdatesAudited(t *testing.T, path, user string, code, n int) []s
 			return found
 		}
 		if time.Since(start) > 10*time.Second {
-			t.Fatalf("the audit log holds %d updates of worker-1 by %s with code %d, want %d (%v)", len(found), user, code, n, err)
+			t.Fatalf("the audit log holds %d updates of worker-1 by %s acting for %q with code %d, want %d (%v)", len(found), user, actingFor, code, n, err)
 		}
 	}
 }
@@ -466,7 +613,7 @@ func runRoleChecks(t *testing.T, p person, checks []roleCheck) {
 				t.Logf("%s: allowed", p.name)
 			case c.allowed:
 				t.Errorf("%s was refused: %v", p.name, err)
-			case refusedByRBAC(err, p.name) || refusedByNodeMaintenance(err):
+			case refusedByRBAC(err, p.name) || (p.proxy != "" && refusedByRBAC(err, p.proxy)) || refusedByNodeMaintenance(err):
 				t.Logf("%s: refused: %v", p.name, err)
 			default:
 				t.Errorf("%s was not refused by RBAC or the node-maintenance policy: %v", p.name, err)
