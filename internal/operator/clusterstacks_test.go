@@ -415,13 +415,18 @@ func TestCheckClusterStacksRefusesBadRegistrations(t *testing.T) {
 		"bundled":     {{Name: "cilium", Render: render}},
 		"no Render":   {{Name: "gpu"}},
 		"twice":       {{Name: "gpu", Render: render}, {Name: "gpu", Render: render}},
+		// The engine's own stack name is reserved from an importer, and the
+		// engine mark does not make any other name the engine's.
+		"engine name, importer":     {{Name: "network-policy", Render: render}},
+		"engine mark, other name":   {{Engine: true, Name: "gpu", Render: render}},
+		"engine mark, bundled name": {{Engine: true, Name: "cilium", Render: render}},
 	}
 	for name, stacks := range cases {
 		if err := CheckClusterStacks(stacks); err == nil {
 			t.Errorf("%s: accepted %+v", name, stacks)
 		}
 	}
-	if err := CheckClusterStacks([]ClusterStack{{Name: "gpu", Render: render}}); err != nil {
+	if err := CheckClusterStacks([]ClusterStack{{Engine: true, Name: "network-policy", Render: render}, {Name: "gpu", Render: render}}); err != nil {
 		t.Errorf("a valid stack refused: %v", err)
 	}
 }
