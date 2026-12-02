@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/ctrliq/stratum/internal/addons"
@@ -163,22 +164,26 @@ func waitJoinFenceEnforcement(ctx context.Context, cs kubernetes.Interface) erro
 	}
 }
 
+// joinFenceAPIServers lists, as URLs, every apiserver the kubernetes Service
+// publishes. It keeps the ones that are not ready too, so the grant waits for
+// every one of them to enforce the policy.
 func joinFenceAPIServers(ctx context.Context, cs kubernetes.Interface) ([]string, error) {
-	endpoints, err := cs.CoreV1().Endpoints("default").Get(ctx, "kubernetes", metav1.GetOptions{})
+	slice, err := cs.DiscoveryV1().EndpointSlices(metav1.NamespaceDefault).Get(ctx, "kubernetes", metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
 	var targets []string
-	for _, subset := range endpoints.Subsets {
-		for _, port := range subset.Ports {
-			if port.Name != "https" || port.Protocol != corev1.ProtocolTCP {
-				continue
-			}
-			for _, address := range append(subset.Addresses, subset.NotReadyAddresses...) {
-				if net.ParseIP(address.IP) == nil || port.Port <= 0 || port.Port > 65535 {
-					return nil, fmt.Errorf("invalid apiserver endpoint %q:%d", address.IP, port.Port)
+	for _, port := range slice.Ports {
+		if ptr.Deref(port.Name, "") != "https" || ptr.Deref(port.Protocol, "") != corev1.ProtocolTCP {
+			continue
+		}
+		number := ptr.Deref(port.Port, 0)
+		for _, endpoint := range slice.Endpoints {
+			for _, address := range endpoint.Addresses {
+				if net.ParseIP(address) == nil || number <= 0 || number > 65535 {
+					return nil, fmt.Errorf("invalid apiserver endpoint %q:%d", address, number)
 				}
-				targets = append(targets, "https://"+net.JoinHostPort(address.IP, strconv.Itoa(int(port.Port))))
+				targets = append(targets, "https://"+net.JoinHostPort(address, strconv.Itoa(int(number))))
 			}
 		}
 	}
