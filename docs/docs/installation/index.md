@@ -265,13 +265,14 @@ firewalld configuration and checks that the
 from its own network. A control plane checks every port in that table; a
 worker checks `10250/tcp`, `8472/udp`, `4240/tcp` and ICMP echo. Each node also
 checks that its pod range is a source of a zone with target `ACCEPT`, such as
-`trusted`, or that the default zone has target `ACCEPT`. A worker joined
-without `--pod-cidr` does not know the pod range and skips that check.
+`trusted`, or that the default zone has target `ACCEPT`. A worker skips that
+check when it has no saved pod range, as after a join without `--pod-cidr`.
 
 The zones checked are the zone of the interface that holds the node IP (the
 default zone when the interface is in none) and every zone with a source on
 the node IP's network. A port counts as admitted when one of those zones has
-target `ACCEPT`, lists the port or its protocol, or has a service that does.
+target `ACCEPT`, lists the port or its protocol, or has a service that does,
+directly or through the services it includes.
 When none does, `stratum up` prints one line and starts the node anyway:
 
 ```text
@@ -284,10 +285,11 @@ then restart Stratum with `sudo systemctl restart stratum` to check again.
 
 The check reads the running configuration only. A port added without
 `--permanent` passes the check and closes again on the next reload or reboot.
-It does not evaluate rich rules, policies or direct rules, and cannot tell
-which nodes an ipset or MAC address source holds. When any of these could
-apply, the line says `may not admit` instead of `does not admit`. No line
-means the zones admit the ports, not that every rule on the path does.
+It does not evaluate rich rules or policies, and cannot tell which nodes an
+ipset or MAC address source holds. When any of these could apply, the line
+says `may not admit` instead of `does not admit`. It does not read direct
+rules. No line means the zones admit the ports, not that every rule on the
+path does.
 
 | The warning says | Cause | Fix |
 |---|---|---|

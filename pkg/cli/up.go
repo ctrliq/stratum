@@ -550,8 +550,7 @@ func runUp(parent context.Context, o runUpOptions) error {
 		fmt.Fprintf(os.Stderr, "stratum: WARNING: could not install the reboot-persistence unit: %v\n", err)
 	}
 
-	// After the preparation's locks are released: the check only reads
-	// firewalld, and a join and a plain start both pass here.
+	// Outside the preparation's locks, on both a join and a plain start.
 	warnClosedNodePorts(st.NodeIP, st.PodCIDR, host.ControlPlanePorts)
 	fmt.Printf("stratum %s: starting control-plane node (vip=%q)\n", version.StratumVersion, st.VIP.Address)
 	fmt.Printf("stratum: kubeconfig %s\n", version.AdminConf)

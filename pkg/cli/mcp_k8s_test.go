@@ -37,8 +37,7 @@ func TestMain(m *testing.M) {
 	prepareWorkerFn = func(context.Context, cluster.WorkerOptions) (*cluster.NodeState, error) {
 		return nil, errors.New("cli tests: prepareWorkerFn is not stubbed, and cluster.PrepareWorker would change this host's firewall and kernel settings")
 	}
-	// The port check reads the test host's firewalld and would print its
-	// verdict into every test that starts a node.
+	// The port check would read the test host's firewalld.
 	warnClosedNodePorts = func(string, string, host.NodePortRole) {}
 	// The certs commands take the node maintenance lock
 	// (internal/nodelock) at /run/stratum-upgrade.lock, which a non-root test

@@ -46,6 +46,14 @@ func TestFirewallHint(t *testing.T) {
 	}
 }
 
+func TestFirewallHintWholeLine(t *testing.T) {
+	want := `; a firewall on the control plane or between the nodes may be blocking 6443/tcp, or the control plane is down: ` +
+		`open the ports between nodes on both nodes ("Ports between nodes" in the Stratum installation docs), then run the join again`
+	if got := FirewallHint(dialErr(syscall.EHOSTUNREACH)); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
 // droppedSYN stands in for a network whose firewall drops the SYN: the dial
 // starts, as net.Dialer reports it to the request's trace, and never
 // completes. startTrace false blocks before any connect starts, as a name

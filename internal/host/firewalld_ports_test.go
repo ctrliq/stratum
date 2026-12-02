@@ -41,7 +41,6 @@ type portsHost struct {
 	badService string
 	iface      string
 	prefix     netip.Prefix
-	calls      []string
 	block      chan struct{}
 }
 
@@ -51,17 +50,19 @@ func newPortsHost(t *testing.T, zones string) *portsHost {
 		t: t, state: "running", zones: zones, def: "public",
 		policies: fixture(t, "rocky9-policies.txt"),
 		services: map[string]string{
-			"ssh":            fixture(t, "service-ssh.txt"),
-			"cockpit":        fixture(t, "service-cockpit.txt"),
-			"dhcpv6-client":  fixture(t, "service-dhcpv6-client.txt"),
-			"kube-apiserver": fixture(t, "service-kube-apiserver.txt"),
+			"ssh":                fixture(t, "service-ssh.txt"),
+			"cockpit":            fixture(t, "service-cockpit.txt"),
+			"dhcpv6-client":      fixture(t, "service-dhcpv6-client.txt"),
+			"kube-apiserver":     fixture(t, "service-kube-apiserver.txt"),
+			"kube-control-plane": fixture(t, "service-kube-control-plane.txt"),
+			"etcd-client":        fixture(t, "service-etcd-client.txt"),
+			"etcd-server":        fixture(t, "service-etcd-server.txt"),
 		},
 		iface: "eth0", prefix: netip.MustParsePrefix("10.0.2.0/24"),
 	}
 }
 
 func (h *portsHost) run(bin string, args ...string) (string, int) {
-	h.calls = append(h.calls, bin+" "+strings.Join(args, " "))
 	if h.block != nil {
 		<-h.block
 	}
@@ -263,6 +264,15 @@ func TestWarnClosedNodePortsMay(t *testing.T) {
 		{"active policy rejects into the host", func(h *portsHost) {
 			h.policies += "\nlockdown (active)\n  priority: -1\n  target: REJECT\n  ingress-zones: public\n  egress-zones: HOST\n  rich rules: \n"
 		}},
+		{"active policy accepts into the host", func(h *portsHost) {
+			h.policies += "\nopen (active)\n  priority: -1\n  target: ACCEPT\n  ingress-zones: public\n  egress-zones: HOST\n  rich rules: \n"
+		}},
+		{"active policy opens a port into the host", func(h *portsHost) {
+			h.policies += "\nopen (active)\n  priority: -1\n  target: CONTINUE\n  ingress-zones: public\n  egress-zones: HOST\n  services: \n  ports: 10250/tcp\n  protocols: \n  rich rules: \n"
+		}},
+		{"active policy has an accept rich rule for a port", func(h *portsHost) {
+			h.policies += "\nopen (active)\n  priority: -1\n  target: CONTINUE\n  ingress-zones: ANY\n  egress-zones: HOST\n  rich rules: \n\trule family=\"ipv4\" port port=\"10250\" protocol=\"tcp\" accept\n"
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newPortsHost(t, fixture(t, "rocky9-zones-default.txt"))
@@ -310,11 +320,66 @@ func TestICMPEchoByTarget(t *testing.T) {
 		{"echo-request blocked", zoneBlock{target: "default", icmpBlocks: []string{"echo-request"}}, false},
 		{"inversion without echo-request", zoneBlock{target: "default", icmpInversion: true}, false},
 		{"inversion with echo-request", zoneBlock{target: "default", icmpInversion: true, icmpBlocks: []string{"echo-request"}}, true},
+		{"IPv6 node, DROP with ipv6-icmp protocol", zoneBlock{target: "DROP", protos: []string{"ipv6-icmp"}}, true},
+		{"IPv6 node, DROP with icmp protocol", zoneBlock{target: "DROP", protos: []string{"icmp"}}, false},
 	} {
+		ip := ip
+		if strings.HasPrefix(tc.name, "IPv6") {
+			ip = netip.MustParseAddr("fd00::15")
+		}
 		got, err := zoneAdmits(tc.z, nodePort{proto: "icmp"}, ip, noService)
 		if err != nil || got != tc.want {
 			t.Errorf("%s: admits = %v, %v; want %v", tc.name, got, err, tc.want)
 		}
+	}
+}
+
+func TestWarnClosedNodePortsReadsForwardPorts(t *testing.T) {
+	// firewall-cmd prints each forward port on its own tab-indented line.
+	zones := fixture(t, "rocky10-zones-default.txt")
+	withForward := strings.Replace(zones, "  forward-ports: \n", "  forward-ports: \n\tport=8080:proto=tcp:toport=80:toaddr=\n", 1)
+	if withForward == zones {
+		t.Fatal("fixture has no forward-ports line")
+	}
+	h := newPortsHost(t, withForward)
+	h.iface = "enp0s4"
+	want := `  WARN: firewalld: zone "public" does not admit 10250/tcp, 8472/udp, 4240/tcp from other nodes; ` +
+		`other nodes and their pods cannot reach this node on them. Open them as "Ports between nodes" in the Stratum installation docs describes`
+	if got := h.check(WorkerPorts, ""); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestWarnClosedNodePortsFollowsServiceIncludes(t *testing.T) {
+	// kube-control-plane opens nothing itself; its includes open 6443, 2379 and 2380.
+	h := newPortsHost(t, zoneText("public", "default", "eth0", "", "kube-control-plane", "10250/tcp 9448/tcp 4240/tcp", "udp"))
+	want := `  WARN: firewalld: zone "public" does not admit pod range 10.245.0.0/16 from other nodes; ` +
+		`other nodes and their pods cannot reach this node on them. Open them as "Ports between nodes" in the Stratum installation docs describes`
+	if got := h.check(ControlPlanePorts, "10.245.0.0/16"); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestServiceIncludesStopOnACycle(t *testing.T) {
+	svc := map[string]*firewalldService{
+		"a": {includes: []string{"b"}},
+		"b": {includes: []string{"a"}},
+	}
+	lookup := func(n string) (*firewalldService, error) { return svc[n], nil }
+	var ports, protos []string
+	if err := serviceOpens("a", netip.MustParseAddr("10.0.2.15"), lookup, map[string]bool{}, &ports, &protos); err != nil || len(ports)+len(protos) > 0 {
+		t.Fatalf("ports %v, protos %v, err %v", ports, protos, err)
+	}
+}
+
+func TestWarnClosedNodePortsNamesEveryZoneAndEachPodRange(t *testing.T) {
+	h := newPortsHost(t, zoneText("public", "default", "eth0", "", "ssh", "", "")+"\n"+
+		zoneText("peers", "default", "", "10.0.2.20/32", "", "10250/tcp", "")+"\n"+
+		zoneText("trusted", "ACCEPT", "", "10.245.0.0/16", "", "", ""))
+	want := `  WARN: firewalld: zone "public", "peers" do not admit 8472/udp, 4240/tcp; pod range fd00:10:245::/56 from other nodes; ` +
+		`other nodes and their pods cannot reach this node on them. Open them as "Ports between nodes" in the Stratum installation docs describes`
+	if got := h.check(WorkerPorts, "10.245.0.0/16,fd00:10:245::/56"); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
 	}
 }
 

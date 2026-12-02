@@ -42,6 +42,7 @@ import (
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/bootstrap/clusterinfo"
+	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -116,13 +117,10 @@ func transientDialError(err error) bool {
 	return isTimeout(err)
 }
 
-// clusterInfoDial dials the cluster-info fetch's connections: the zero
-// net.Dialer an http.Transport uses when it is given none. A var so a test can
-// stand in for a network that drops the SYN.
+// A test swaps this for a network that drops the SYN.
 var clusterInfoDial = (&net.Dialer{}).DialContext
 
-// connectTimeoutError is a fetch that timed out while its TCP connection to
-// addr was still being set up, as when a firewall drops the SYN.
+// connectTimeoutError is a fetch that timed out before its TCP connection to addr came up.
 type connectTimeoutError struct {
 	addr string
 	err  error
@@ -131,12 +129,8 @@ type connectTimeoutError struct {
 func (e *connectTimeoutError) Error() string { return e.err.Error() }
 func (e *connectTimeoutError) Unwrap() error { return e.err }
 
-// FirewallHint is the advice appended to a join's final "control plane still
-// unreachable" error when the connection was refused by a firewall's reject
-// or dropped by its drop. firewalld refuses a port it does not admit with an
-// ICMP host-prohibited reply, which Linux reports as EHOSTUNREACH; a drop
-// zone sends nothing, and the connect times out. It names the dialed port. A
-// timeout after the connection came up gets no hint: that is a slow server.
+// FirewallHint names the dialed port when err looks like a firewall's reject or drop.
+// firewalld's reject reaches Linux as EHOSTUNREACH; a drop leaves the connect to time out.
 func FirewallHint(err error) string {
 	addr := ""
 	var ct *connectTimeoutError
@@ -156,7 +150,7 @@ func FirewallHint(err error) string {
 		port = p + "/tcp"
 	}
 	return fmt.Sprintf(`; a firewall on the control plane or between the nodes may be blocking %s, or the control plane is down: `+
-		`open the ports between nodes on both nodes ("Ports between nodes" in the Stratum installation docs), then run the join again`, port)
+		`open the ports between nodes on both nodes (%s), then run the join again`, port, host.PortsBetweenNodesDocs)
 }
 
 func isTimeout(err error) bool {
@@ -337,9 +331,7 @@ func fetchClusterInfoData(server string, timeout time.Duration) (map[string]stri
 	if err != nil {
 		return nil, fmt.Errorf("fetch cluster-info: %w", err)
 	}
-	// The client's timeout reads the same whether the TCP connection never
-	// came up or the server is slow to answer on it. The trace tells them
-	// apart, so a firewall that drops the SYN gets FirewallHint.
+	// A client timeout reads the same for a dropped SYN and a slow server; the trace tells them apart.
 	var dialing atomic.Pointer[string]
 	var connected atomic.Bool
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{

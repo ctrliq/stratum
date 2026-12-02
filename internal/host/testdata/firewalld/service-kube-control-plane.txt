@@ -1,0 +1,8 @@
+kube-control-plane
+  ports:
+  protocols:
+  source-ports:
+  modules:
+  destination:
+  includes: etcd-client etcd-server kube-apiserver kube-controller-manager kube-scheduler
+  helpers:
