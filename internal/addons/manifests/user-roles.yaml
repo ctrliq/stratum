@@ -1,0 +1,179 @@
+# The user roles: ClusterRoles a ClusterRoleBinding gives to a person's user
+# name or group. Each rule names its resources and verbs: a wildcard would
+# grant whatever a later API or CRD adds, Secrets included.
+#
+# stratum:viewer reads the objects an operator looks at. It cannot read
+# Secrets, RBAC objects or ServiceAccount tokens, reach a pod or the kubelet
+# (exec, attach, port-forward, proxy), or change anything.
+#
+# stratum:operator-l2 is stratum:viewer plus node maintenance: cordon and taint
+# a node (patch) and drain it (evict its pods, which respects
+# PodDisruptionBudgets). It holds no other write, and the policy
+# stratum-node-maintenance below holds its patch to the cordon and the taints.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stratum:viewer
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, endpoints, events, limitranges, namespaces, nodes,
+                persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers,
+                resourcequotas, serviceaccounts, services]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [controllerrevisions, daemonsets, deployments, replicasets, statefulsets]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses, ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers, csinodes, storageclasses, volumeattachments]
+    verbs: [get, list, watch]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [stratum.ciq.com]
+    resources: [helmchartconfigs, helmcharts]
+    verbs: [get, list, watch]
+  - apiGroups: [cilium.io]
+    resources: [ciliumclusterwidenetworkpolicies, ciliuml2announcementpolicies,
+                ciliumloadbalancerippools, ciliumnetworkpolicies]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stratum:operator-l2
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, endpoints, events, limitranges, namespaces, nodes,
+                persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers,
+                resourcequotas, serviceaccounts, services]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [controllerrevisions, daemonsets, deployments, replicasets, statefulsets]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses, ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers, csinodes, storageclasses, volumeattachments]
+    verbs: [get, list, watch]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [stratum.ciq.com]
+    resources: [helmchartconfigs, helmcharts]
+    verbs: [get, list, watch]
+  - apiGroups: [cilium.io]
+    resources: [ciliumclusterwidenetworkpolicies, ciliuml2announcementpolicies,
+                ciliumloadbalancerippools, ciliumnetworkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: [create]
+  - apiGroups: [stratum.ciq.com]
+    resources: [nodes]
+    verbs: [maintain]
+---
+# Patch on Nodes would also let stratum:operator-l2 change what else a Node
+# carries: a label Stratum trusts, such as stratum.ciq.com/control-plane, or an
+# ownerReference to an owner that does not exist, for which the garbage
+# collector deletes the Node. So whoever holds the marker permission `maintain`
+# on nodes.stratum.ciq.com, and cannot delete nodes anyway, may change only a
+# Node's cordon and taints. Nobody else is matched.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stratum-node-maintenance
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: node-maintenance-only
+      expression: >-
+        authorizer.group('stratum.ciq.com').resource('nodes').check('maintain').allowed() &&
+        !authorizer.group('').resource('nodes').check('delete').allowed()
+  validations:
+    - expression: >-
+        object.metadata.?labels == oldObject.metadata.?labels &&
+        object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+        object.spec.?podCIDR == oldObject.spec.?podCIDR &&
+        object.spec.?podCIDRs == oldObject.spec.?podCIDRs &&
+        object.spec.?providerID == oldObject.spec.?providerID &&
+        object.spec.?configSource == oldObject.spec.?configSource &&
+        object.spec.?externalID == oldObject.spec.?externalID
+      reason: Forbidden
+      message: node maintenance may change only a Node's cordon (spec.unschedulable) and taints (spec.taints)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stratum-node-maintenance
+spec:
+  policyName: stratum-node-maintenance
+  validationActions: [Deny]

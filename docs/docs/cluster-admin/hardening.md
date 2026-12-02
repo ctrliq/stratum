@@ -268,6 +268,79 @@ A control plane upgraded from an earlier release gets `super-admin.conf`, and
 an `admin.conf` that the binding governs, on its first start of the new
 release; see [Upgraded clusters and system:masters](#upgraded-clusters-and-systemmasters).
 
+## User roles
+
+Give each person who works on the cluster their own identity and only the
+rights their job needs, rather than a copy of `admin.conf`. Bind each person to
+one of these ClusterRoles:
+
+| Role | Can | Cannot |
+|---|---|---|
+| `cluster-admin` | everything | — |
+| `stratum:operator-l2` | everything `stratum:viewer` can, and cordon, taint and drain nodes | read Secrets or RBAC objects, change RBAC, impersonate, create pods, get ServiceAccount tokens, exec, attach or port-forward into a pod, reach the kubelet API, delete nodes, or change anything else |
+| `stratum:viewer` | read pods and their logs, nodes, namespaces, workloads, Services, ConfigMaps, events, storage, network policies, CRDs and `HelmChart`s | read Secrets or RBAC objects, or change anything |
+
+`stratum:operator-l2` and `stratum:viewer` name every resource and verb they
+grant, with no wildcard, so a new API or CRD adds nothing to them.
+`stratum:operator-l2` cordons and taints with `patch` on Nodes. The
+ValidatingAdmissionPolicy `stratum-node-maintenance` holds that patch to a
+Node's cordon (`spec.unschedulable`) and taints, so the role cannot change a
+Node's labels, annotations, owners or finalizers. The policy applies to anyone
+whose role grants the permission `maintain` on `nodes.stratum.ciq.com`, as
+`stratum:operator-l2` does, and who cannot delete nodes. To hold a role of your
+own to the same limit, grant it that permission. A drain evicts pods, so it
+respects PodDisruptionBudgets.
+
+The operator applies both roles and the policy in every cluster from the
+bundled stack `user-roles`, and puts them back within five minutes if they are
+edited or deleted. To grant a different set of rights, create a ClusterRole with a name
+of your own and bind that. With `spec.operator: false` on every control plane,
+nothing applies them.
+
+**Binding a role.** A role grants nothing until a ClusterRoleBinding gives it
+to someone. A person signs in with a client certificate: the API server takes
+the user name from its `CN` and the groups from its `O` values. Bind a role to
+the user name, or to a group:
+
+```console
+# /usr/local/bin/stratum kubectl create clusterrolebinding l2-alice \
+  --clusterrole=stratum:operator-l2 --user=alice
+
+# /usr/local/bin/stratum kubectl create clusterrolebinding ops-viewers \
+  --clusterrole=stratum:viewer --group=ops-viewers
+
+# /usr/local/bin/stratum kubectl create clusterrolebinding admin-carol \
+  --clusterrole=cluster-admin --user=carol
+```
+
+Bind to the user name when you must be able to remove one person alone. A
+group binding gives the role to every certificate that carries the group.
+
+**Checking what a binding grants.** Ask the API server rather than reading the
+role:
+
+```console
+# /usr/local/bin/stratum kubectl auth can-i --list --as=alice
+
+# /usr/local/bin/stratum kubectl auth can-i get secrets -n kube-system --as=alice
+no
+
+# /usr/local/bin/stratum kubectl auth can-i create clusterrolebindings --as=alice
+no
+```
+
+For a group, add `--as-group=<group>` for each group the certificate carries.
+
+**Removing access.** Delete the binding:
+
+```console
+# /usr/local/bin/stratum kubectl delete clusterrolebinding l2-alice
+```
+
+The API server refuses the person's next request. Deleting the binding does not
+revoke the certificate. It still authenticates until it expires, with whatever
+its groups and `system:authenticated` are granted.
+
 ## kube-vip's identity
 
 On a control plane that holds a [virtual IP (VIP)](../appendices/glossary.md),

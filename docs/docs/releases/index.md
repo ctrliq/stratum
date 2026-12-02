@@ -53,6 +53,18 @@ refuses rather than letting you find out afterwards.
 
 ### Changes awaiting release
 
+Every cluster has two user roles, ClusterRoles to bind to people:
+`stratum:operator-l2`, which reads most objects and can cordon, taint and drain
+nodes, and `stratum:viewer`, which only reads. Neither can read Secrets, change
+RBAC, impersonate or exec into a pod, and the ValidatingAdmissionPolicy
+`stratum-node-maintenance` holds the L2 role's node edits to the cordon and
+taints. Bind the roles to a certificate's user name or group, and bind
+administrators to `cluster-admin`. See
+[User roles](../cluster-admin/hardening.md#user-roles). The operator applies
+them from a new bundled stack, `user-roles`: a control plane whose
+`/var/lib/stratum/manifests/user-roles/` holds files Stratum did not stage
+refuses to start, naming them, until they move to a directory of their own.
+
 A control plane can take an encrypted *node-state bundle* beside each etcd
 snapshot: its PKI, `node.yaml`, `/etc/stratum` and its manifests, which a
 snapshot does not hold and a replacement control plane cannot start without.
