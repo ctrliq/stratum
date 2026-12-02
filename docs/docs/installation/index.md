@@ -268,8 +268,9 @@ checks that its pod range is a source of a zone with target `ACCEPT`, such as
 `trusted`, or that the default zone has target `ACCEPT`. A worker skips that
 check when it has no saved pod range, as after a join without `--pod-cidr`.
 
-The zones checked are the zone of the interface that holds the node IP (the
-default zone when the interface is in none) and every zone with a source on
+The zones checked are the zone of the interface that holds the node IP, by
+its name or a binding such as `eth+` (the default zone when the interface is
+in none), and every zone with a source on
 the node IP's network. A port counts as admitted when one of those zones has
 target `ACCEPT`, lists the port or its protocol, or has a service that does,
 directly or through the services it includes.

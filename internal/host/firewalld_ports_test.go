@@ -270,6 +270,9 @@ func TestWarnClosedNodePortsMay(t *testing.T) {
 		{"active policy opens a port into the host", func(h *portsHost) {
 			h.policies += "\nopen (active)\n  priority: -1\n  target: CONTINUE\n  ingress-zones: public\n  egress-zones: HOST\n  services: \n  ports: 10250/tcp\n  protocols: \n  rich rules: \n"
 		}},
+		{"active policy accepts ICMP echo into the host", func(h *portsHost) {
+			h.policies += "\nping (active)\n  priority: -1\n  target: CONTINUE\n  ingress-zones: public\n  egress-zones: HOST\n  rich rules: \n\trule family=\"ipv4\" icmp-type name=\"echo-request\" accept\n"
+		}},
 		{"active policy has an accept rich rule for a port", func(h *portsHost) {
 			h.policies += "\nopen (active)\n  priority: -1\n  target: CONTINUE\n  ingress-zones: ANY\n  egress-zones: HOST\n  rich rules: \n\trule family=\"ipv4\" port port=\"10250\" protocol=\"tcp\" accept\n"
 		}},
@@ -357,6 +360,56 @@ func TestWarnClosedNodePortsFollowsServiceIncludes(t *testing.T) {
 		`other nodes and their pods cannot reach this node on them. Open them as "Ports between nodes" in the Stratum installation docs describes`
 	if got := h.check(ControlPlanePorts, "10.245.0.0/16"); got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+const allNodePortsOpen = "6443/tcp 10250/tcp 2379-2380/tcp 9448/tcp 4240/tcp"
+
+func TestWarnClosedNodePortsWildcardInterfaceBinding(t *testing.T) {
+	h := newPortsHost(t, zoneText("public", "default", "", "", "ssh", "", "")+"\n"+
+		zoneText("lan", "default", "eth+", "", "", allNodePortsOpen, "udp"))
+	if got := h.check(ControlPlanePorts, ""); got != "" {
+		t.Fatalf("want silence, got %q", got)
+	}
+}
+
+func TestCandidateZonesExactAndWildcardBindingIsUnsure(t *testing.T) {
+	zones := []zoneBlock{
+		{name: "public", target: "default", interfaces: []string{"eth0"}},
+		{name: "lan", target: "default", interfaces: []string{"eth+"}},
+	}
+	cands, unsure := candidateZones(zones, "eth0", "public", netip.MustParsePrefix("10.0.2.0/24"))
+	if len(cands) != 2 || !unsure {
+		t.Fatalf("candidates %v, unsure %v", cands, unsure)
+	}
+}
+
+func TestICMPEchoFromAServiceProtocol(t *testing.T) {
+	lookup := func(string) (*firewalldService, error) { return &firewalldService{protos: []string{"icmp"}}, nil }
+	z := zoneBlock{target: "DROP", services: []string{"ping"}}
+	if ok, err := zoneAdmits(z, nodePort{proto: "icmp"}, netip.MustParseAddr("10.0.2.15"), lookup); !ok || err != nil {
+		t.Fatalf("admits = %v, %v", ok, err)
+	}
+}
+
+func TestWarnClosedNodePortsPodRangeInANonAcceptZone(t *testing.T) {
+	h := newPortsHost(t, zoneText("public", "default", "eth0", "", "", allNodePortsOpen, "udp")+"\n"+
+		zoneText("pods", "DROP", "", "10.245.0.0/16", "", "", ""))
+	want := `  WARN: firewalld: zone "public" may not admit pod range 10.245.0.0/16 from other nodes; ` +
+		`other nodes and their pods cannot reach this node on them. Rich rules, ipset or MAC sources, zone priorities or policies may change this, and are not checked. ` +
+		`Open them as "Ports between nodes" in the Stratum installation docs describes`
+	if got := h.check(ControlPlanePorts, "10.245.0.0/16"); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestWarnClosedNodePortsPolicyOnTheDefaultZoneCountsForThePodRange(t *testing.T) {
+	h := newPortsHost(t, zoneText("public", "default", "", "", "ssh", "", "")+"\n"+
+		zoneText("internal", "default", "eth0", "", "", allNodePortsOpen, "udp"))
+	h.policies += "\nopen (active)\n  priority: -1\n  target: ACCEPT\n  ingress-zones: public\n  egress-zones: HOST\n  rich rules: \n"
+	got := h.check(ControlPlanePorts, "10.245.0.0/16")
+	if !strings.Contains(got, `zone "internal" may not admit pod range 10.245.0.0/16 from other nodes`) {
+		t.Fatalf("got %q", got)
 	}
 }
 

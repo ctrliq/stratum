@@ -183,7 +183,12 @@ func checkNodePorts(run firewallRunner, where func(netip.Addr) (string, netip.Pr
 		if code != 0 {
 			return notChecked(fmt.Sprintf("firewall-cmd --list-all-policies: %s (exit %d)", out, code))
 		}
-		unsure = policiesMayChange(parseFirewalldPolicies(out), cands)
+		polZones := cands
+		if len(podMissing) > 0 && !slices.ContainsFunc(cands, func(z zoneBlock) bool { return z.name == def }) {
+			// Pod traffic with no source binding lands in the default zone.
+			polZones = append(slices.Clone(cands), zoneBlock{name: def})
+		}
+		unsure = policiesMayChange(parseFirewalldPolicies(out), polZones)
 	}
 
 	names := make([]string, 0, len(cands))
@@ -309,14 +314,22 @@ func parseFirewalldZones(out string) ([]zoneBlock, error) {
 // candidateZones returns the interface's zone and every zone with a source on prefix.
 // A port is reported only when every candidate refuses it, so their order does not matter.
 func candidateZones(zones []zoneBlock, iface, def string, prefix netip.Prefix) (cands []zoneBlock, unsure bool) {
-	ifZone := def
+	ifZones := map[string]bool{}
 	for _, z := range zones {
-		if slices.Contains(z.interfaces, iface) {
-			ifZone = z.name
+		if slices.ContainsFunc(z.interfaces, func(b string) bool { return bindsInterface(b, iface) }) {
+			ifZones[z.name] = true
 		}
 	}
+	switch len(ifZones) {
+	case 0:
+		ifZones[def] = true
+	case 1:
+	default:
+		// An exact name and a wildcard both match; which one firewalld applies is not checked.
+		unsure = true
+	}
 	for _, z := range zones {
-		include := z.name == ifZone
+		include := ifZones[z.name]
 		for _, s := range z.sources {
 			if p, err := netip.ParsePrefix(s); err == nil {
 				include = include || p.Overlaps(prefix)
@@ -340,23 +353,17 @@ func candidateZones(zones []zoneBlock, iface, def string, prefix netip.Prefix) (
 	return cands, unsure
 }
 
+// bindsInterface reports whether a zone's interface binding covers iface; a trailing + is a prefix.
+func bindsInterface(binding, iface string) bool {
+	if prefix, ok := strings.CutSuffix(binding, "+"); ok {
+		return strings.HasPrefix(iface, prefix)
+	}
+	return binding == iface
+}
+
 func zoneAdmits(z zoneBlock, p nodePort, ip netip.Addr, service func(string) (*firewalldService, error)) (bool, error) {
 	if z.target == "ACCEPT" {
 		return true, nil
-	}
-	if p.proto == "icmp" {
-		proto := "icmp"
-		if ip.Is6() {
-			proto = "ipv6-icmp"
-		}
-		if slices.Contains(z.protos, proto) {
-			return true, nil
-		}
-		// Only the default target accepts ICMP that no icmp-block refuses.
-		if z.target != "default" {
-			return false, nil
-		}
-		return slices.Contains(z.icmpBlocks, "echo-request") == z.icmpInversion, nil
 	}
 	ports, protos := slices.Clone(z.ports), slices.Clone(z.protos)
 	seen := map[string]bool{}
@@ -364,6 +371,20 @@ func zoneAdmits(z zoneBlock, p nodePort, ip netip.Addr, service func(string) (*f
 		if err := serviceOpens(name, ip, service, seen, &ports, &protos); err != nil {
 			return false, err
 		}
+	}
+	if p.proto == "icmp" {
+		proto := "icmp"
+		if ip.Is6() {
+			proto = "ipv6-icmp"
+		}
+		if slices.Contains(protos, proto) {
+			return true, nil
+		}
+		// Only the default target accepts ICMP that no icmp-block refuses.
+		if z.target != "default" {
+			return false, nil
+		}
+		return slices.Contains(z.icmpBlocks, "echo-request") == z.icmpInversion, nil
 	}
 	return portsCover(ports, protos, p), nil
 }
@@ -512,7 +533,7 @@ func podRangeTrusted(zones []zoneBlock, def, podCIDR string) (missing []string, 
 				missing = append(missing, r)
 			}
 		case "other":
-			unsure = true
+			missing, unsure = append(missing, r), true
 		}
 	}
 	return missing, unsure
@@ -563,7 +584,7 @@ func parseFirewalldPolicies(out string) []firewalldPolicy {
 }
 
 // policiesMayChange reports whether an active policy into HOST can accept or refuse a port.
-// ICMP-type rules, as in firewalld's own allow-host-ipv6, cannot.
+// ICMP-type rules other than echo-request, as in firewalld's own allow-host-ipv6, cannot.
 func policiesMayChange(ps []firewalldPolicy, cands []zoneBlock) bool {
 	for _, p := range ps {
 		if !p.active {
@@ -584,7 +605,7 @@ func policiesMayChange(ps []firewalldPolicy, cands []zoneBlock) bool {
 		}
 		for _, r := range p.richRules {
 			f := strings.Fields(r)
-			if slices.Contains(f, "reject") || slices.Contains(f, "drop") || !strings.Contains(r, "icmp-type") {
+			if slices.Contains(f, "reject") || slices.Contains(f, "drop") || !strings.Contains(r, "icmp-type") || strings.Contains(r, "echo-request") {
 				return true
 			}
 		}
