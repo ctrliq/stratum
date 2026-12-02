@@ -70,6 +70,12 @@ func (b *VIPBGP) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// HasBGPBlock reports whether spec.vip.bgp is a peering block, which a
+// release before this one refuses at load.
+func (v VIPConfig) HasBGPBlock() bool {
+	return v.BGP.enabled() && !v.BGP.legacyTrue
+}
+
 // enabled reports whether spec.vip.bgp asks for BGP: any block (an empty
 // one is then refused by validate) or `bgp: true`, but not `bgp: false`.
 func (b *VIPBGP) enabled() bool {
@@ -105,7 +111,8 @@ func (v VIPConfig) validate() error {
 	b := v.BGP
 	if b.legacyTrue {
 		return errors.New("bgp: true is no longer accepted: it never announced the VIP, because kube-vip had no peers. " +
-			"Replace it with this control plane's peering, e.g. bgp: {localASN: 64512, peers: [{address: 10.0.0.1, asn: 64500}]}")
+			"Remove it (every release loads the config without it), and once this release is installed add this control plane's " +
+			"peering, e.g. bgp: {localASN: 64512, peers: [{address: 10.0.0.1, asn: 64500}]}")
 	}
 	if v.Address != "" {
 		if !nodestate.IsIPv4(v.Address) {

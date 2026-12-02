@@ -112,7 +112,9 @@ How it behaves:
 `bgp: true` with no block, which earlier releases accepted, never announced
 the VIP: kube-vip had no peers. Stratum now refuses it at load, and
 `stratum upgrade` refuses to upgrade a controller whose config still has it.
-Replace it with the block, then upgrade.
+The running release refuses the block in turn, so do not write the block
+first: remove `bgp: true` (both releases load the config without it), upgrade,
+then add the block and restart the controller.
 
 ## Growing to three controllers
 
