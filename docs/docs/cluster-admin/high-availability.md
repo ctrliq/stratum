@@ -23,6 +23,9 @@ removes an etcd member, and recovers an interrupted join.
   announces it over BGP instead.
 - The controllers can reach each other on ports 6443 and 2379-2380. See
   [Ports between nodes](../installation/index.md#ports-between-nodes).
+  `stratum up` warns on each controller whose firewalld does not admit them.
+  A join that gets `no route to host` from the control plane says a firewall
+  may be blocking the port it dialed.
 
 ## Set the VIP
 
@@ -190,6 +193,13 @@ check covers both address families. It reads the existing controllers' Node
 records through the join server. If the VIP fails, the join names the VIP it
 checked and adds nothing to etcd.
 
+After the join adds itself to etcd, it waits up to 30 seconds for an existing
+controller to connect to its etcd peer port, 2380. etcd makes every member
+connect to a new member at once, so no connection means the existing
+controllers cannot reach the joining node. Its member would stay a learner,
+and no other controller could join. The join removes the member again and
+stops.
+
 What to do depends on the refusal:
 
 - `cannot check whether VIP <vip> is a controller's node address`: the join
@@ -216,6 +226,22 @@ What to do depends on the refusal:
   member-add fence grant`: run `sudo /usr/local/bin/stratum token create --control-plane` on
   a controller that runs this release, and re-run the join with the new
   command.
+- `no other control plane connected to this node's etcd peer URL <url>`:
+  usually a firewall blocks port 2380 between the controllers. The refusal
+  says when firewalld is running on the joining node. Open 2379-2380/tcp to
+  the other controllers in the joining node's firewall and in any network
+  firewall between them, then re-run the join. See
+  [Ports between nodes](../installation/index.md#ports-between-nodes). Do not
+  stop firewalld to get past it. If the ports are open, check that `<url>` is
+  on an address the other controllers can reach. On a node with several
+  network interfaces, set `spec.network.nodeIP` to that address, as
+  [Node IP](../installation/configuration.md#node-ip) describes.
+
+A joined controller whose etcd member is still a learner after 5 minutes
+prints `this node's etcd member is still a learner after 5m0s`. The usual cause
+is the same blocked port, for example when only some controllers reach the new
+one. Open the ports the warning names. The learner catches up without a new
+join.
 
 Mint join commands on a controller that runs this release. A join command
 minted by an earlier release carries no VIP. A controller that joins with it
@@ -317,8 +343,11 @@ To recover, re-run the same join command. The re-run reads the journal and
 checks it against the cluster's member list:
 
 - The recorded member is still listed: the join adopts it and finishes without
-  adding a second member. This works only from the address the journal
-  recorded. If the node would join at a different address, the join refuses
+  adding a second member. It first waits for the other controllers to reach
+  the member's peer port, as a fresh join does. If they cannot, and an
+  earlier run already saved this node's state, the join keeps the member and
+  stops. Open the ports, then re-run the join. This works only from the
+  address the journal recorded. If the node would join at a different address, the join refuses
   and tells you to remove the member.
 - A member list backed by quorum confirms that the recorded member is absent:
   the join proceeds as a fresh one.
