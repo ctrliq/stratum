@@ -148,3 +148,33 @@ func TestJoinReRunRemovesAnAdoptedMemberNoMemberReaches(t *testing.T) {
 		t.Errorf("kept the intent journal after removing the member: %v", err)
 	}
 }
+
+// TestJoinReRunKeepsAMemberItsSavedStateRecords: a join that saved its state
+// but stopped before etcd wrote its data resumes from the journal. If the
+// members cannot reach it on that re-run, removing the member would leave a
+// node.yaml that the next start refuses for lack of a WAL. So the re-run keeps
+// the member and the journal, and says to open the ports and re-run.
+func TestJoinReRunKeepsAMemberItsSavedStateRecords(t *testing.T) {
+	joinFixture(t)
+	dir := t.TempDir()
+	r1 := &recordedJoin{listMembers: listedMembers()}
+	if _, err := prepareControlPlaneJoin(context.Background(), freshJoinOpts(), dir, fakeJoinEffects(r1)); err != nil {
+		t.Fatalf("first join = %v, want it to save its state", err)
+	}
+	// The fake save only records the state: publish it as the real one does.
+	if err := saveJoinState(r1.saved); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("no other control plane connected")
+	r2 := &recordedJoin{listMembers: listedMembers(), failPeerDial: cause}
+	_, err := prepareControlPlaneJoin(context.Background(), freshJoinOpts(), dir, fakeJoinEffects(r2))
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "re-run `stratum up --join`") {
+		t.Fatalf("re-run = %v, want the failed check and a re-run once the ports are open", err)
+	}
+	if r2.removeByIDCalls != 0 || r2.removeCalled {
+		t.Errorf("removed the member its saved state records: by ID %d times, by peer URL %v", r2.removeByIDCalls, r2.removeCalled)
+	}
+	if _, err := os.Stat(joinIntentPath); err != nil {
+		t.Errorf("dropped the journal the next re-run resumes from: %v", err)
+	}
+}

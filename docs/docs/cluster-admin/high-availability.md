@@ -341,7 +341,9 @@ checks it against the cluster's member list:
 
 - The recorded member is still listed: the join adopts it and finishes without
   adding a second member. It first waits for the other controllers to reach
-  the member's peer port, as a fresh join does. This works only from the
+  the member's peer port, as a fresh join does. If they cannot, and an
+  earlier run already saved this node's state, the join keeps the member and
+  stops. Open the ports, then re-run the join. This works only from the
   address the journal recorded. If the node would join at a different address, the join refuses
   and tells you to remove the member.
 - A member list backed by quorum confirms that the recorded member is absent:

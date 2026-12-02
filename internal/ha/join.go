@@ -877,7 +877,7 @@ func saveJoinStateUnderLock(release func(), st *nodestate.NodeState) error {
 	if err != nil {
 		// A previous failed save may already have published node.yaml. Do
 		// not compensate membership while that record can still survive.
-		if _, statErr := os.Stat(nodestate.StatePath()); !errors.Is(statErr, fs.ErrNotExist) {
+		if joinStatePublished() {
 			return fmt.Errorf("%w: save state: %w", errJoinStatePublished, err)
 		}
 		return err
@@ -1935,9 +1935,14 @@ func commitJoinMembership(ctx context.Context, p preparedJoin) (*nodestate.NodeS
 	}
 	// An adopted member gets the same check: a re-run after a join that
 	// failed or was killed during this wait adopts the member, and would
-	// otherwise start the learner the members cannot reach.
+	// otherwise start the learner the members cannot reach. A member whose
+	// node state an earlier run saved stays, as it does when a save fails.
 	fmt.Printf("stratum HA join: waiting for the other control planes to reach %s\n", p.peer)
 	if err := p.fx.awaitPeerDial(p.peer); err != nil {
+		if joinStatePublished() {
+			return nil, fmt.Errorf("HA join: %w; an earlier run saved this node's state, so its member stays and %s "+
+				"keeps it. Open the ports, then re-run `stratum up --join`", err, joinIntentPath)
+		}
 		return nil, joinPostAddFailure(p.fx, p.etcdIPs, p.journal, err)
 	}
 
