@@ -205,6 +205,9 @@ func PrepareControllerWithLease(ctx context.Context, cfg *ClusterConfig, nodeIPF
 				return err
 			}
 			st.NodeIP, st.KubeletNodeIP = primary, nodeIP
+			if err := st.VIP.CheckRouterID(primary); err != nil {
+				return err
+			}
 			// A fresh boot seeds a single-member cluster; keepEtcdMembership lets
 			// a pre-existing state win, so a restarted member keeps its recorded
 			// membership and is never reset to state=new.

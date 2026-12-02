@@ -110,6 +110,32 @@ func TestVIPEqual(t *testing.T) {
 	}
 }
 
+func TestVIPCheckRouterID(t *testing.T) {
+	withID := peeredVIP
+	noID := peeredVIP
+	noID.BGPPeering.RouterID = ""
+	for _, tc := range []struct {
+		name    string
+		vip     VIP
+		nodeIP  string
+		wantErr bool
+	}{
+		{"arp on IPv6", VIP{Address: "fd00::20"}, "fd00::9", false},
+		{"legacy bgp on IPv6", VIP{Address: "10.0.0.20", BGP: true}, "fd00::9", false},
+		{"peered, IPv4 node, no router ID", noID, "10.0.0.9", false},
+		{"peered, IPv6 node, router ID set", withID, "fd00::9", false},
+		{"peered, IPv6 node, no router ID", noID, "fd00::9", true},
+		{"peered, IPv4-mapped node, no router ID", noID, "::ffff:10.0.0.9", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.vip.CheckRouterID(tc.nodeIP)
+			if (err != nil) != tc.wantErr || (err != nil && !strings.Contains(err.Error(), "set spec.vip.bgp.routerID")) {
+				t.Errorf("CheckRouterID(%q) = %v, want error %v naming spec.vip.bgp.routerID", tc.nodeIP, err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestVIPModeAndCheckResolved(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

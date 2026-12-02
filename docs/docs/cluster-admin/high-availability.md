@@ -79,7 +79,7 @@ spec:
 | `peers[].asn` | required | the router's AS number |
 | `peers[].port` | `179` | the router's BGP port |
 | `peers[].multihop` | `false` | the router is not directly connected |
-| `routerID` | the node IP | this controller's BGP router ID, an IPv4 address unique among the controllers |
+| `routerID` | the node IP | this controller's BGP router ID, an IPv4 address unique among the controllers; required on a controller whose node IP is IPv6, which `stratum up` and the join refuse without it |
 | `sourceAddress` | kube-vip's choice | the local IPv4 address the sessions are opened from |
 | `holdTime` | `30` | seconds without a keepalive before a router drops the session and its routes |
 | `keepaliveTime` | `10` | seconds between keepalives; less than `holdTime` |

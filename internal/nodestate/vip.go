@@ -85,6 +85,18 @@ func (v VIP) CheckResolved() error {
 	return nil
 }
 
+// CheckRouterID checks that kube-vip will have an IPv4 BGP router ID on a
+// node at nodeIP: an explicit spec.vip.bgp.routerID, or the node's own
+// address when that is IPv4. It runs once the node IP is resolved and
+// before anything depends on the node coming up, so a joining control plane
+// is refused before it is added to etcd rather than when kube-vip renders.
+func (v VIP) CheckRouterID(nodeIP string) error {
+	if !v.Peered() || v.BGPPeering.RouterID != "" || IsIPv4(nodeIP) {
+		return nil
+	}
+	return fmt.Errorf("spec.vip.bgp needs an IPv4 router ID and the node IP %q is not IPv4: set spec.vip.bgp.routerID", nodeIP)
+}
+
 // IsIPv4 reports whether s is an IPv4 address written as one: dotted quad,
 // not an IPv4-mapped IPv6 form such as ::ffff:10.0.0.1. kube-vip's
 // colon-delimited --bgppeers cannot carry the latter.

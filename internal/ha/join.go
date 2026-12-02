@@ -1544,6 +1544,10 @@ func prepareJoinNodeWithRecovery(ctx context.Context, o JoinOptions, etcdDataDir
 			fmt.Printf("stratum HA join: node IP %s (%s)\n", choice.IP, choice.Source)
 			primary = host.Primary(choice.IP)
 			st.NodeIP, st.KubeletNodeIP = primary, choice.IP
+			// Here, not when kube-vip renders: by then this member is in etcd.
+			if err := st.VIP.CheckRouterID(primary); err != nil {
+				return fmt.Errorf("HA join: %w (no certificates were issued and nothing was added to etcd)", err)
+			}
 			return nil
 		},
 		IssueCerts: func(host, nodeIP string, sans *pki.APISANs) error {

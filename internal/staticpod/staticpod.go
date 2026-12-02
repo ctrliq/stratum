@@ -813,10 +813,8 @@ func renderWith(name string, st *nodestate.NodeState, p profile.Profile) (*corev
 		if st.VIP.Address == "" {
 			return nil, fmt.Errorf("kube-vip: node state has no VIP")
 		}
-		if st.VIP.Peered() && st.VIP.BGPPeering.RouterID == "" {
-			if !nodestate.IsIPv4(st.NodeIP) {
-				return nil, fmt.Errorf("kube-vip: BGP needs an IPv4 router ID and node IP %q is not IPv4; set spec.vip.bgp.routerID", st.NodeIP)
-			}
+		if err := st.VIP.CheckRouterID(st.NodeIP); err != nil {
+			return nil, fmt.Errorf("kube-vip: %w", err)
 		}
 		c = corev1.Container{
 			Name:  "kube-vip",
