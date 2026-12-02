@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -127,6 +128,27 @@ func firewalldState() (bool, error) {
 		return false, fmt.Errorf("firewall-cmd --state: %w: %s", errFirewalldNotInstalled, out)
 	default:
 		return false, fmt.Errorf("firewall-cmd --state: %s (exit %d)", out, code)
+	}
+}
+
+// firewalldStateWait bounds FirewalldRunning. One of its callers is the
+// controller's learner loop, which a hung firewall-cmd must not stall.
+var firewalldStateWait = 5 * time.Second
+
+// FirewalldRunning reports whether firewalld is running on this host. A check
+// that fails, or takes longer than firewalldStateWait, reports false: it only
+// words advice to the operator. A firewall-cmd that hangs finishes on its own.
+func FirewalldRunning() bool {
+	answer := make(chan bool, 1)
+	go func() {
+		running, err := firewalldState()
+		answer <- err == nil && running
+	}()
+	select {
+	case running := <-answer:
+		return running
+	case <-time.After(firewalldStateWait):
+		return false
 	}
 }
 

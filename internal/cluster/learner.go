@@ -10,6 +10,7 @@ import (
 
 	"github.com/ctrliq/stratum/internal/etcddata"
 	"github.com/ctrliq/stratum/internal/ha"
+	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/nodestate"
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -21,9 +22,10 @@ var learnerPromotePoll = 5 * time.Second
 // The learner task's seams, so a test can drive it without etcd or the host's
 // data dir.
 var (
-	promoteLocalLearner = ha.PromoteLearner
-	confirmLocalVoter   = ha.ConfirmVoter
-	lockEtcdData        = func() (func(), error) { return etcddata.Lock(version.EtcdDataDir) }
+	promoteLocalLearner  = ha.PromoteLearner
+	confirmLocalVoter    = ha.ConfirmVoter
+	lockEtcdData         = func() (func(), error) { return etcddata.Lock(version.EtcdDataDir) }
+	hostFirewalldRunning = host.FirewalldRunning
 )
 
 // learnerWarnAfter is how long the learner task waits on a learner that
@@ -108,7 +110,10 @@ func promoteLearnerOnce(look *learnerLook) bool {
 		case !look.waitWarned && time.Since(look.waitingSince) >= learnerWarnAfter:
 			look.waitWarned = true
 			fmt.Fprintf(os.Stderr, "stratum: WARN: this node's etcd member is still a learner after %v (%v); "+
-				"no other control plane can join until it is promoted (still retrying)\n", learnerWarnAfter, err)
+				"no other control plane can join until it is promoted (still retrying). The usual cause is that the "+
+				"other control planes cannot reach this node's etcd peer URL %s: %s. The learner catches up on its "+
+				"own once they can\n", learnerWarnAfter, err, nodestate.EtcdPeerURL(st.NodeIP),
+				ha.PeerPortAdvice(hostFirewalldRunning()))
 		}
 		return false
 	}
