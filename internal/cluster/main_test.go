@@ -14,7 +14,8 @@ package cluster
 // /etc/cni/net.d among them, which no redirect of the version paths reaches;
 // hostTrustPodCIDRs runs firewall-cmd, which on a test host with firewalld
 // running would change its real trusted zone and write the production
-// ownership record; hostPrereqs loads modules and writes sysctls; and the
+// ownership record, and hostFirewalldRunning runs it too, from inside the
+// learner task's synctest bubbles; hostPrereqs loads modules and writes sysctls; and the
 // AppArmor runc profile loop reads the host's AppArmor, starts
 // its runc traced and loads profiles with apparmor_parser. The loop's policy
 // watcher also waits in epoll on a host with AppArmor's securityfs, where
@@ -53,6 +54,7 @@ func TestMain(m *testing.M) {
 	}
 	hostDirs = func() error { return nil }
 	hostTrustPodCIDRs = func(string) {}
+	hostFirewalldRunning = func() bool { return false }
 	hostPrereqs = func(host.PrereqOptions) error { return nil }
 	watchAppArmorPolicy = func(context.Context) <-chan struct{} { return nil }
 	reconcileAppArmor = func(context.Context) (bool, error) { return false, nil }
@@ -75,6 +77,7 @@ func TestTestMainStubsTheHostSeams(t *testing.T) {
 	}{
 		{"hostDetectNodeIPs", hostDetectNodeIPs, host.DetectNodeIPs},
 		{"hostTrustPodCIDRs", hostTrustPodCIDRs, host.TrustPodCIDRs},
+		{"hostFirewalldRunning", hostFirewalldRunning, host.FirewalldRunning},
 		{"hostPrereqs", hostPrereqs, host.Prereqs},
 		{"hostDirs", hostDirs, host.Dirs},
 		{"watchAppArmorPolicy", watchAppArmorPolicy, apparmor.WatchPolicy},

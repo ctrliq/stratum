@@ -257,6 +257,48 @@ cannot reach it. Fix the cause, then run `sudo systemctl restart stratum`:
 A veth you created yourself with a name that starts with `lxc` also matches
 `lxc+`, and Stratum cannot tell it from a pod interface.
 
+#### When `stratum up` warns about the ports between nodes
+
+On every start, after it prepares the node, `stratum up` reads the running
+firewalld configuration and checks that the
+[ports between nodes](#ports-between-nodes) this node receives are admitted
+from its own network. A control plane checks every port in that table; a
+worker checks `10250/tcp`, `8472/udp`, `4240/tcp` and ICMP echo. Each node also
+checks that its pod range is a source of a zone with target `ACCEPT`, such as
+`trusted`, or that the default zone has target `ACCEPT`. A worker skips that
+check when it has no saved pod range, as after a join without `--pod-cidr`.
+
+The zones checked are the zone of the interface that holds the node IP, by
+its name or a binding such as `eth+` (the default zone when the interface is
+in none), and every zone with a source on
+the node IP's network. A port counts as admitted when one of those zones has
+target `ACCEPT`, lists the port or its protocol, or has a service that does,
+directly or through the services it includes.
+When none does, `stratum up` prints one line and starts the node anyway:
+
+```text
+WARN: firewalld: zone "public" does not admit 6443/tcp, 10250/tcp, 2379-2380/tcp, 9448/tcp, 8472/udp, 4240/tcp; pod range 10.245.0.0/16 from other nodes; ...
+```
+
+A single-node cluster does not need these ports, and the line can be ignored
+there. Otherwise apply [a tested firewalld configuration](#a-tested-firewalld-configuration),
+then restart Stratum with `sudo systemctl restart stratum` to check again.
+
+The check reads the running configuration only. A port added without
+`--permanent` passes the check and closes again on the next reload or reboot.
+It does not evaluate rich rules or policies, and cannot tell which nodes an
+ipset or MAC address source holds. When any of these could apply, the line
+says `may not admit` instead of `does not admit`. It does not read direct
+rules. No line means the zones admit the ports, not that every rule on the
+path does.
+
+| The warning says | Cause | Fix |
+|---|---|---|
+| `zone "<zone>" does not admit <ports>` | no zone that receives traffic from the node network opens those ports | open them, for example with the tested configuration |
+| `pod range <range>` | no zone with target `ACCEPT` has the pod range as a source | add the pod range to the `trusted` zone, as the tested configuration does |
+| `may not admit` | rich rules, an ipset or MAC source, a zone priority, a policy, or a pod-range source zone without target `ACCEPT` could change the result | check those rules by hand |
+| `did not check the ports between nodes: <reason>` | `firewall-cmd` failed, printed output the check cannot read, took longer than 10 seconds, or no interface holds the node IP | fix the reason it names, then restart Stratum |
+
 ### Ports between nodes
 
 On a multi-node cluster, nodes have to reach each other on their node IPs.
@@ -275,6 +317,10 @@ the other nodes depends on your network:
 
 The table covers IPv4 and the Cilium configuration Stratum ships, a VXLAN tunnel
 with kube-proxy replacement.
+
+A control-plane join checks port 2380. If the existing control planes cannot
+reach the joining node on it, the join removes the etcd member it added and
+stops. See [If the join refuses](../cluster-admin/high-availability.md#if-the-join-refuses).
 
 Pods also have to reach the node. A pod's call to the `kubernetes` Service
 (`10.96.0.1:443`) reaches the API server as `<node IP>:6443`, from the pod's
@@ -348,8 +394,9 @@ How the configuration behaves:
   interface. The `stratum` zone does not compete with the zone NetworkManager
   assigns to each connection. Traffic from outside the node subnet, including
   the public interface, still falls into that interface's own zone.
-- firewalld zones accept ICMP unless you block it, so the health checks need no
-  ICMP rule.
+- A zone with the default target, such as `public` or `stratum`, accepts ICMP
+  unless you block it, so the health checks need no ICMP rule. The `drop` and
+  `block` zones refuse ICMP too.
 - Stratum never removes bindings you made, so these survive `stratum up` and
   `stratum uninstall`.
 - On the nftables backend, reloading, restarting or stopping firewalld leaves
@@ -377,11 +424,24 @@ How the configuration behaves:
 ### Troubleshooting: `no route to host` to port 6443
 
 firewalld rejects a packet with an ICMP "administratively prohibited" reply,
-which Go reports as `connect: no route to host`. When a worker join fails with
-`dial tcp <control-plane-ip>:6443: connect: no route to host`, or a pod logs
+which Go reports as `connect: no route to host`. When a pod logs
 `dial tcp 10.96.0.1:443: connect: no route to host`, check the host firewall
-before the routes. A worker join retries an unreachable control plane for up to
-two minutes, then fails.
+before the routes.
+
+A join retries an unreachable control plane for up to two minutes. When the
+last attempt failed with `no route to host`, it stops with:
+
+```text
+... dial tcp <control-plane-ip>:6443: connect: no route to host (control plane still unreachable after 2m0s, <n> attempts); a firewall on the control plane or between the nodes may be blocking 6443/tcp, or the control plane is down: open the ports between nodes on both nodes ("Ports between nodes" in the Stratum installation docs), then run the join again
+```
+
+A firewall that drops packets instead of rejecting them, such as the `drop`
+zone, makes the connection time out before it is set up. The join gives the
+same hint then, after a timeout error instead of `no route to host`. A
+timeout after the connection is set up gets no hint: that is a control plane
+slow to answer. `stratum up` on the control plane also warns about closed
+ports; see
+[When `stratum up` warns about the ports between nodes](#when-stratum-up-warns-about-the-ports-between-nodes).
 
 To see what firewalld rejects, log denied packets on the receiving node and
 read the kernel log. Changing the setting reloads firewalld, so use these
