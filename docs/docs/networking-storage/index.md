@@ -484,6 +484,77 @@ egress from them. It does that on its own, whether or not
 `stratum-default-deny` covers the pods, so it restricts them in a namespace
 you did not list too.
 
+### Allow traffic out of the cluster
+
+Under the default deny, a pod in a listed namespace reaches nothing outside the
+cluster. To allow a destination, add an egress policy in the pod's namespace
+that names it by address, with `toCIDR`, or by DNS name, with `toFQDNs`. For
+example, to let the `client` pods in `tenant-a` reach `192.0.2.10` on port
+443:
+
+```yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-client-to-192-0-2-10
+  namespace: tenant-a
+spec:
+  endpointSelector:
+    matchLabels:
+      app: client
+  egress:
+  - toCIDR:
+    - 192.0.2.10/32
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+```
+
+A rule by DNS name needs a DNS rule beside it. The DNS rule sends the pod's
+lookups through Cilium's DNS proxy, which learns the addresses the name
+resolves to and admits only those. To let the same pods reach `api.example.com`
+on port 443:
+
+```yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-client-to-api-example-com
+  namespace: tenant-a
+spec:
+  endpointSelector:
+    matchLabels:
+      app: client
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+    toPorts:
+    - ports:
+      - port: "53"
+        protocol: UDP
+      - port: "53"
+        protocol: TCP
+      rules:
+        dns:
+        - matchPattern: "*"
+  - toFQDNs:
+    - matchName: api.example.com
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+```
+
+Each policy opens only the destination it names, for the pods it selects.
+Every other address and name stays denied. A rule by address does not match
+the cluster's own nodes. To allow a node, use `toEntities` with `host` or
+`remote-node`. See Cilium's
+[DNS-based policy](https://docs.cilium.io/en/stable/security/policy/language/#dns-based)
+documentation for the patterns `toFQDNs` accepts.
+
 ### When the policies appear
 
 The policies need Cilium's custom resource definitions, which the Cilium
@@ -520,6 +591,32 @@ the cluster currently applies the default deny to:
 ```console
 $ kubectl -n kube-system get configmap stratum-network-policy -o yaml
 ```
+
+### Export the policies
+
+To hand the policies to a reviewer, or to keep them as a record, write every
+policy on the cluster to one file:
+
+```console
+$ kubectl get ciliumclusterwidenetworkpolicies,ciliumnetworkpolicies -A -o yaml > network-policies.yaml
+```
+
+The file holds `stratum-default-deny`, each
+`stratum-allow-same-namespace-<namespace>`, the policies for the cluster's own
+services, and every policy you created.
+
+### See dropped traffic
+
+Stratum ships Cilium with Hubble off. Each Cilium agent still reports the
+packets it drops on its node. To watch them, find the agent on the node of the
+pod whose traffic is denied, then run `cilium-dbg monitor` in it:
+
+```console
+$ kubectl -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName=<node> -o name
+$ kubectl -n kube-system exec <cilium-pod> -c cilium-agent -- cilium-dbg monitor --type drop
+```
+
+A packet that a policy denies shows as `Policy denied`. Press Ctrl+C to stop.
 
 ### Turn the default deny off
 
