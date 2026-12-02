@@ -7,6 +7,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -27,6 +28,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/pki"
 )
@@ -480,6 +482,102 @@ func TestIssueKeepsAFileCreatedAtItsPathMeanwhile(t *testing.T) {
 	}
 	if n, m := len(f.csrs(t)), len(f.records(t)); n != 0 || m != 0 {
 		t.Errorf("%d requests and %d records left, want none", n, m)
+	}
+}
+
+func swap[T any](t *testing.T, p *T, v T) {
+	t.Helper()
+	old := *p
+	*p = v
+	t.Cleanup(func() { *p = old })
+}
+
+func TestIssueCleansUpAFailedKubeconfigWrite(t *testing.T) {
+	boom := errors.New("boom")
+	syncFails := func(path string, b []byte, perm os.FileMode) (os.FileInfo, error) {
+		fi, err := atomicfile.CreateExclusive(path, b, perm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi, errors.New("dir sync failed")
+	}
+	for _, tc := range []struct {
+		name       string
+		create     func(string, []byte, os.FileMode) (os.FileInfo, error)
+		remove     func(string) error
+		syncDir    func(string) error
+		want       string
+		fileLeft   bool
+		recordLeft bool
+	}{
+		{name: "a write that creates nothing", create: func(string, []byte, os.FileMode) (os.FileInfo, error) { return nil, boom },
+			want: "boom (its record was deleted) (the request was deleted)"},
+		{name: "a created file it removes", create: syncFails,
+			want: "dir sync failed (the kubeconfig was removed) (its record was deleted) (the request was deleted)"},
+		{name: "a created file it cannot remove", create: syncFails, remove: func(string) error { return boom }, fileLeft: true, recordLeft: true,
+			want: "dir sync failed (the kubeconfig could NOT be removed (boom): delete "},
+		{name: "a removal it cannot make durable", create: syncFails, syncDir: func(string) error { return boom }, recordLeft: true,
+			want: "dir sync failed (the kubeconfig was removed, but the removal could not be made durable (boom): check that "},
+		{name: "a stray temporary copy", recordLeft: true,
+			create: func(string, []byte, os.FileMode) (os.FileInfo, error) {
+				return nil, fmt.Errorf("/tmp/.x.tmp-1: %w (boom)", atomicfile.ErrStrayCopy)
+			},
+			want: "(boom) (the temporary file named above holds the key: delete it); the record kube-system/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			swap(t, &createKubeconfig, tc.create)
+			if tc.remove != nil {
+				swap(t, &removeKubeconfig, tc.remove)
+			}
+			if tc.syncDir != nil {
+				swap(t, &syncOutDir, tc.syncDir)
+			}
+			r := f.req("alice")
+			_, err := Issue(t.Context(), f.d, r)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Issue = %v, want it to contain %q", err, tc.want)
+			}
+			if recs := f.records(t); tc.recordLeft && len(recs) == 1 && !strings.Contains(err.Error(),
+				"was kept so list-users still shows the certificate: once no copy of the key is left, run "+
+					"`sudo /usr/local/bin/stratum kubectl -n kube-system delete configmap "+recs[0].Name+"` (the request was deleted)") {
+				t.Errorf("Issue = %v, want the kept record and its delete command", err)
+			}
+			if _, err := os.Lstat(r.Out); (err == nil) != tc.fileLeft {
+				t.Errorf("kubeconfig left = %v, want %v", err == nil, tc.fileLeft)
+			}
+			if m := len(f.records(t)); (m == 1) != tc.recordLeft {
+				t.Errorf("%d records left, want record kept = %v", m, tc.recordLeft)
+			}
+			if n := len(f.csrs(t)); n != 0 {
+				t.Errorf("%d requests left, want none", n)
+			}
+		})
+	}
+}
+
+func TestIssueLeavesAFileThatReplacedItsKubeconfig(t *testing.T) {
+	f := newFixture(t)
+	r := f.req("alice")
+	swap(t, &createKubeconfig, func(path string, b []byte, perm os.FileMode) (os.FileInfo, error) {
+		fi, err := atomicfile.CreateExclusive(path, b, perm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("someone else's"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return fi, errors.New("dir sync failed")
+	})
+	_, err := Issue(t.Context(), f.d, r)
+	if err == nil || !strings.Contains(err.Error(), "is not the one this command wrote; it was left in place) (its record was deleted)") {
+		t.Fatalf("Issue = %v, want the other file left and the record deleted", err)
+	}
+	if b, _ := os.ReadFile(r.Out); string(b) != "someone else's" {
+		t.Errorf("%s = %q, want it untouched", r.Out, b)
 	}
 }
 

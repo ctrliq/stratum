@@ -126,8 +126,8 @@ func printIssued(w io.Writer, got *usercert.Issued, r usercert.Request) {
 	fmt.Fprintf(w, "issued %s (serial %s), valid until %s, recorded as kube-system/%s\n",
 		got.Name, got.Serial, got.NotAfter.UTC().Format(time.RFC3339), got.Record)
 	fmt.Fprintf(w, "wrote %s (mode 0600). Hand it to %s over a channel only they can read.\n", r.Out, got.Name)
-	fmt.Fprintf(w, "grant rights to the user name, for example:\n  sudo /usr/local/bin/stratum kubectl create clusterrolebinding %s-view --clusterrole view --user %s\n",
-		got.Name, got.Name)
+	fmt.Fprintf(w, "grant rights to the user name, for example:\n  sudo /usr/local/bin/stratum kubectl create clusterrolebinding %s --clusterrole view --user %s\n",
+		shellQuote(got.Name+"-view"), shellQuote(got.Name))
 }
 
 func newCertsListUsersCommand() *cobra.Command {

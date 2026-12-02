@@ -40,9 +40,18 @@ func TestPrintIssuedPrintsEachWarningFirst(t *testing.T) {
 		"issued bob (serial 1f), valid until 2027-01-01T12:00:00Z, recorded as kube-system/stratum-user-cert-0123456789abcdef\n" +
 		"wrote /root/bob.kubeconfig (mode 0600). Hand it to bob over a channel only they can read.\n" +
 		"grant rights to the user name, for example:\n" +
-		"  sudo /usr/local/bin/stratum kubectl create clusterrolebinding bob-view --clusterrole view --user bob\n"
+		"  sudo /usr/local/bin/stratum kubectl create clusterrolebinding 'bob-view' --clusterrole view --user 'bob'\n"
 	if b.String() != want {
 		t.Errorf("printIssued:\n%s\nwant:\n%s", b.String(), want)
+	}
+}
+
+func TestPrintIssuedQuotesTheNameInTheGrantHint(t *testing.T) {
+	var b bytes.Buffer
+	printIssued(&b, &usercert.Issued{Name: "o'neil $(id) x", Serial: "1f", Record: "r"}, usercert.Request{Out: "/root/x"})
+	want := `clusterrolebinding 'o'"'"'neil $(id) x-view' --clusterrole view --user 'o'"'"'neil $(id) x'` + "\n"
+	if !strings.HasSuffix(b.String(), want) {
+		t.Errorf("printIssued:\n%s\nwant it to end with:\n%s", b.String(), want)
 	}
 }
 

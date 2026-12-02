@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 	"k8s.io/client-go/util/certificate/csr"
 	"k8s.io/client-go/util/keyutil"
 
+	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/pki"
 )
@@ -222,12 +224,18 @@ func Issue(ctx context.Context, d Deps, r Request) (*Issued, error) {
 	if err := writeRecord(ctx, d, record, certPEM, r.IssuedBy); err != nil {
 		return nil, fmt.Errorf("record certificate %s: %w; no kubeconfig was written%s", serial(cert), err, abandon(d.Client, name, uid))
 	}
+	var created os.FileInfo
 	keyPEM, err := keyutil.MarshalPrivateKeyToPEM(key)
 	if err == nil {
-		err = writeKubeconfig(r, trust, certPEM, keyPEM)
+		created, err = writeKubeconfig(r, trust, certPEM, keyPEM)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("write %s: %w%s%s", r.Out, err, dropRecord(d.Client, record), abandon(d.Client, name, uid))
+		gone, note := takeBack(r.Out, created, err)
+		if !gone {
+			return nil, fmt.Errorf("write %s: %w%s; the record kube-system/%s was kept so list-users still shows the certificate: "+
+				"once no copy of the key is left, run %s%s", r.Out, err, note, record, deleteRecordCmd(record), abandon(d.Client, name, uid))
+		}
+		return nil, fmt.Errorf("write %s: %w%s%s%s", r.Out, err, note, dropRecord(d.Client, record), abandon(d.Client, name, uid))
 	}
 	return &Issued{Name: r.Name, Groups: r.Groups, NotAfter: cert.NotAfter, Serial: serial(cert), Record: record, Warnings: warnings}, nil
 }
@@ -376,9 +384,13 @@ func dropRecord(cs kubernetes.Interface, name string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Sprintf(" (delete its record: `sudo /usr/local/bin/stratum kubectl -n %s delete configmap %s`)", metav1.NamespaceSystem, name)
+		return " (delete its record: " + deleteRecordCmd(name) + ")"
 	}
 	return " (its record was deleted)"
+}
+
+func deleteRecordCmd(name string) string {
+	return fmt.Sprintf("`sudo /usr/local/bin/stratum kubectl -n %s delete configmap %s`", metav1.NamespaceSystem, name)
 }
 
 // RecordName is the kube-system ConfigMap that records cert.
@@ -397,7 +409,15 @@ func writeRecord(ctx context.Context, d Deps, name string, certPEM []byte, issue
 	return err
 }
 
-func writeKubeconfig(r Request, ca, certPEM, keyPEM []byte) error {
+// Seams for the kubeconfig write and its cleanup.
+var (
+	createKubeconfig = atomicfile.CreateExclusive
+	removeKubeconfig = os.Remove
+	syncOutDir       = atomicfile.SyncDir
+)
+
+// writeKubeconfig returns the created file's FileInfo whenever the file reached r.Out, even with an error.
+func writeKubeconfig(r Request, ca, certPEM, keyPEM []byte) (os.FileInfo, error) {
 	cfg := clientcmdapi.NewConfig()
 	ctxName := r.Name + "@" + clusterName
 	cfg.Clusters[clusterName] = &clientcmdapi.Cluster{Server: r.Server, CertificateAuthorityData: ca}
@@ -406,21 +426,36 @@ func writeKubeconfig(r Request, ca, certPEM, keyPEM []byte) error {
 	cfg.CurrentContext = ctxName
 	b, err := clientcmd.Write(*cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	f, err := os.OpenFile(r.Out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
+	return createKubeconfig(r.Out, b, 0o600)
+}
+
+// takeBack removes the kubeconfig a failed write created at path, leaving any other file there alone.
+// gone is true only when no copy of the new key is known to be left on disk.
+func takeBack(path string, created os.FileInfo, cause error) (gone bool, note string) {
+	if created != nil {
+		cur, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return false, fmt.Sprintf(" (could not inspect %s to remove the kubeconfig (%v): delete it)", path, err)
+		case !os.SameFile(cur, created):
+			note = fmt.Sprintf(" (the file now at %s is not the one this command wrote; it was left in place)", path)
+		default:
+			if err := removeKubeconfig(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return false, fmt.Sprintf(" (the kubeconfig could NOT be removed (%v): delete %s)", err, path)
+			}
+			if err := syncOutDir(filepath.Dir(path)); err != nil {
+				return false, fmt.Sprintf(" (the kubeconfig was removed, but the removal could not be made durable (%v): check that %s is gone)", err, path)
+			}
+			note = " (the kubeconfig was removed)"
+		}
 	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
+	if errors.Is(cause, atomicfile.ErrStrayCopy) {
+		return false, note + " (the temporary file named above holds the key: delete it)"
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return true, note
 }
 
 func parseCert(certPEM []byte) (*x509.Certificate, error) {
