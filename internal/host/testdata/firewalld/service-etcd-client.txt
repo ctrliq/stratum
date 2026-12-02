@@ -1,0 +1,8 @@
+etcd-client
+  ports: 2379/tcp
+  protocols:
+  source-ports:
+  modules:
+  destination:
+  includes:
+  helpers:
