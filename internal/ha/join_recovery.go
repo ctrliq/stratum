@@ -21,6 +21,15 @@ var errJoinStatePublished = errors.New("published join state could not be made d
 
 var errJoinIntentStale = errors.New("recorded join member is absent; repeat online preparation")
 
+// joinStatePublished reports whether node.yaml may be on disk, from this run
+// or an earlier one. The join never removes a member that record may outlive:
+// a later start would take the member-restart path and refuse for lack of a
+// WAL. A stat error counts as published, fail closed.
+func joinStatePublished() bool {
+	_, err := os.Stat(nodestate.StatePath())
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
 func saveJoinState(st *nodestate.NodeState) error {
 	return saveJoinStateWithSync(st, syncJoinFile)
 }
@@ -29,7 +38,7 @@ func saveJoinStateWithSync(st *nodestate.NodeState, syncPath func(string) error)
 	if err := nodestate.SaveState(st); err != nil {
 		// A previous failed save may already have published node.yaml. Do
 		// not compensate membership while that record can still survive.
-		if _, stateErr := os.Stat(nodestate.StatePath()); !errors.Is(stateErr, fs.ErrNotExist) {
+		if joinStatePublished() {
 			return fmt.Errorf("%w: save state: %w", errJoinStatePublished, err)
 		}
 		return err

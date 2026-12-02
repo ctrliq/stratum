@@ -440,8 +440,12 @@ type recordedJoin struct {
 	// and the address it was asked about; vipAfterKubeconfigs and intentAtVIP
 	// record, at the moment it ran, whether the kubeconfigs it reads the
 	// cluster CA from were written and whether the intent file existed.
-	failVIP             error
-	vipCalls            int
+	failVIP  error
+	vipCalls int
+	// failPeerDial is the peer-dial check's answer, and peerDialURL the peer
+	// URL it waited on.
+	failPeerDial        error
+	peerDialURL         string
 	vipAddr             string
 	vipAfterKubeconfigs bool
 	intentAtVIP         bool
@@ -536,6 +540,11 @@ func fakeJoinEffects(r *recordedJoin) joinEffects {
 				return "", r.failRetry
 			}
 			return "cp1=https://10.0.0.11:2380,cp9=https://192.0.2.9:2380", nil
+		},
+		awaitPeerDial: func(peerURL string) error {
+			r.order = append(r.order, "peer dial")
+			r.peerDialURL = peerURL
+			return r.failPeerDial
 		},
 		memberRemove: func(cpIPs []string, peerURL string) error {
 			r.order = append(r.order, "member-remove")
@@ -663,7 +672,7 @@ func TestControlPlaneJoinRunsEffectsInSafetyOrder(t *testing.T) {
 			if tc.cis {
 				want = append(want, "profile configs")
 			}
-			want = append(want, "probe etcd", "controller addresses", "vip check", "runtime configs", "member-add", "save state")
+			want = append(want, "probe etcd", "controller addresses", "vip check", "runtime configs", "member-add", "peer dial", "save state")
 			if !slices.Equal(r.order, want) {
 				t.Fatalf("effects ran in another order:\n got %v\nwant %v", r.order, want)
 			}
@@ -2824,8 +2833,8 @@ func TestJoinSplitsIntoPreparationAndMembershipCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("membership commit: %v", err)
 	}
-	if !slices.Equal(r.order, append(slices.Clone(prepareWant), "member-add", "save state")) {
-		t.Fatalf("the commit ran another order:\n got %v\nwant %v with member-add then save state",
+	if !slices.Equal(r.order, append(slices.Clone(prepareWant), "member-add", "peer dial", "save state")) {
+		t.Fatalf("the commit ran another order:\n got %v\nwant %v with member-add, peer dial, then save state",
 			r.order, prepareWant)
 	}
 	if !r.intentAtAdd {
@@ -3402,7 +3411,7 @@ func TestControlPlaneJoinTakesTheMaintenanceFenceAroundTheMemberAdd(t *testing.T
 			"stage", "host directories", "prerequisites", "discover", "bootstrap kubeconfig",
 			"clear cilium settings", "download", "trust pod cidrs", "resolve node ip",
 			"issue certificates", "write kubeconfigs", "probe etcd", "controller addresses", "vip check", "runtime configs",
-			"maintenance fence", "member-add", "save state", "maintenance fence released",
+			"maintenance fence", "member-add", "peer dial", "save state", "maintenance fence released",
 		}
 		if !slices.Equal(r.order, want) {
 			t.Fatalf("the join ran another order:\n got %v\nwant %v", r.order, want)
