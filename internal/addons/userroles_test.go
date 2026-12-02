@@ -99,11 +99,11 @@ func TestUserRolesNameEveryResourceAndVerb(t *testing.T) {
 func TestTheL2OperatorIsTheViewerPlusNodeMaintenance(t *testing.T) {
 	roles := decodeUserRoles(t).roles
 	want := append(slices.Clone(roles["stratum:viewer"].Rules),
-		rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"patch"}},
+		rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"patch", "update"}},
 		rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods/eviction"}, Verbs: []string{"create"}},
 		rbacv1.PolicyRule{APIGroups: []string{"stratum.ciq.com"}, Resources: []string{"nodes"}, Verbs: []string{"maintain"}},
 	)
 	if got := roles["stratum:operator-l2"].Rules; !reflect.DeepEqual(got, want) {
-		t.Errorf("stratum:operator-l2 rules =\n%+v\nwant the viewer's rules plus node patch, pod eviction and the maintain marker:\n%+v", got, want)
+		t.Errorf("stratum:operator-l2 rules =\n%+v\nwant the viewer's rules plus node patch and update, pod eviction and the maintain marker:\n%+v", got, want)
 	}
 }

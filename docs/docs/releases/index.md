@@ -54,16 +54,30 @@ refuses rather than letting you find out afterwards.
 ### Changes awaiting release
 
 Every cluster has two user roles, ClusterRoles to bind to people:
-`stratum:operator-l2`, which reads most objects and can cordon, taint and drain
-nodes, and `stratum:viewer`, which only reads. Neither can read Secrets, change
-RBAC, impersonate or exec into a pod, and the ValidatingAdmissionPolicy
-`stratum-node-maintenance` holds the L2 role's node edits to the cordon and
-taints. Bind the roles to a certificate's user name or group, and bind
-administrators to `cluster-admin`. See
+`stratum:operator-l2`, which reads most objects and can cordon, taint, drain,
+hold and release nodes, and `stratum:viewer`, which only reads. Neither can
+read Secrets, change RBAC, impersonate or exec into a pod, and the
+ValidatingAdmissionPolicy `stratum-node-maintenance` holds the node edits of
+`stratum:operator-l2` to the cordon, the taints and the hold annotations.
+Bind the roles to a certificate's user name or group, and bind administrators
+to `cluster-admin`. See
 [User roles](../cluster-admin/hardening.md#user-roles). The operator applies
 them from a new bundled stack, `user-roles`: a control plane whose
 `/var/lib/stratum/manifests/user-roles/` holds files Stratum did not stage
 refuses to start, naming them, until they move to a directory of their own.
+
+`stratum node hold`, `stratum node release`, `stratum token create` and
+`stratum token list` act as the person who runs them, through `--kubeconfig`,
+else `KUBECONFIG`, else `~/.kube/config`, else the control plane's
+`admin.conf`. The API server checks the request against that person's role,
+and an API audit log, as the CIS profile writes, names them. Earlier releases
+acted through `super-admin.conf`, which RBAC does not check. Minting or listing
+tokens needs `cluster-admin`, and `stratum token create` refuses a kubeconfig
+for another cluster. Pass
+`--kubeconfig /var/lib/stratum/kubeconfig/super-admin.conf` only when RBAC
+itself is broken. See
+[Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node)
+and [Topologies](../installation/index.md#topologies).
 
 A control plane can take an encrypted *node-state bundle* beside each etcd
 snapshot: its PKI, `node.yaml`, `/etc/stratum` and its manifests, which a

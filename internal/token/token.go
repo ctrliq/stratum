@@ -160,8 +160,8 @@ func RepinCAWith(ctx context.Context, cs kubernetes.Interface) error {
 // alone carries k8sutil.ControlPlaneBootstrapGroup and so may read stratum-certs.
 //
 // cs is the client every call rides — the caller decides the credential, not
-// this function: the CLI hands the admin client from this node's admin.conf,
-// the MCP token_create handler the node connector's. A minting operation the
+// this function: the CLI hands the client on the caller's kubeconfig, the MCP
+// token_create handler the node connector's. A minting operation the
 // front end cannot scope is one a narrowed server credential could be silently
 // widened to serve.
 //
@@ -224,14 +224,9 @@ type TokenInfo struct {
 }
 
 // List returns every bootstrap-token Secret in kube-system with its expiry, so an
-// operator can see which join tokens are live and when they age out.
-// Sorted by id for stable output.
-func List() ([]TokenInfo, error) {
-	cs, err := k8sutil.AdminClientset()
-	if err != nil {
-		return nil, err
-	}
-	ctx := context.Background()
+// operator can see which join tokens are live and when they age out. It reads
+// through cs, the caller's credential. Sorted by id for stable output.
+func List(ctx context.Context, cs kubernetes.Interface) ([]TokenInfo, error) {
 	secs, err := cs.CoreV1().Secrets("kube-system").List(ctx, metav1.ListOptions{
 		FieldSelector: "type=" + string(corev1.SecretTypeBootstrapToken),
 	})
@@ -302,6 +297,12 @@ func RevokeOnFailure(tokenStr string, cause error) error {
 			"find and delete it with\n\n"+
 			"  kubectl -n kube-system get secrets --field-selector type=bootstrap.kubernetes.io/token\n", cause, err)
 	}
+	return revokeTokenBounded(cs.CoreV1().Secrets("kube-system"), tokenStr, cause)
+}
+
+// RevokeOnFailureWith is RevokeOnFailure through cs, the credential that
+// minted the token, in place of this node's admin client.
+func RevokeOnFailureWith(cs kubernetes.Interface, tokenStr string, cause error) error {
 	return revokeTokenBounded(cs.CoreV1().Secrets("kube-system"), tokenStr, cause)
 }
 

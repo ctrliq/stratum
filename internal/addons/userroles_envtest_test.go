@@ -5,13 +5,17 @@ package addons
 // client certificate, as people sign in to a Stratum cluster.
 //
 // `go test -v -run TestUserRolesAuthorization` prints every check with the
-// apiserver's answer, so its output is the record of what each role can and
-// cannot do.
+// apiserver's answer, and the audit events of the Node updates, so its output
+// is the record of what each role can and cannot do and of whom the API
+// server's audit log names.
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,6 +31,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/ctrliq/stratum/internal/k8sutil"
 )
 
 // person is someone signed in with a client certificate, and the role their
@@ -71,7 +77,8 @@ var userRoleReads = []roleCheck{
 }
 
 // nodeMaintenance is the node maintenance only stratum:operator-l2 may do: cordon,
-// taint and drain.
+// taint and drain, and hold and release as `stratum node hold` and `stratum
+// node release` do.
 func nodeMaintenance(allowed bool) []roleCheck {
 	return []roleCheck{
 		{"cordon node worker-1", allowed, func(ctx context.Context, p person) error {
@@ -89,10 +96,18 @@ func nodeMaintenance(allowed bool) []roleCheck {
 				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
 			})
 		}},
+		{"stratum node hold worker-1", allowed, func(ctx context.Context, p person) error {
+			return k8sutil.HoldNode(ctx, p.cs, "worker-1", p.name, "burn-in", time.Now())
+		}},
+		{"stratum node release worker-1", allowed, func(ctx context.Context, p person) error {
+			_, err := k8sutil.ReleaseNode(ctx, p.cs, "worker-1", p.name, true, time.Now())
+			return err
+		}},
 	}
 }
 
-// nodeEdits are the changes to a Node beyond cordon and taints. RBAC refuses
+// nodeEdits are the changes to a Node beyond cordon, taints and the hold
+// annotations. RBAC refuses
 // them to the viewer, the stratum-node-maintenance policy to stratum:operator-l2,
 // and an administrator may make them.
 func nodeEdits(allowed bool) []roleCheck {
@@ -107,6 +122,8 @@ func nodeEdits(allowed bool) []roleCheck {
 			`{"metadata":{"labels":{"stratum.ciq.com/control-plane":"true"}}}`),
 		patch("annotate node worker-1",
 			`{"metadata":{"annotations":{"example.com/note":"x"}}}`),
+		patch("remove annotation example.com/owner from node worker-1",
+			`{"metadata":{"annotations":{"example.com/owner":null}}}`),
 		patch("give node worker-1 a missing owner, for which the garbage collector deletes it",
 			`{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"Namespace","name":"default","uid":"00000000-0000-0000-0000-000000000000"}]}}`),
 		patch("add a finalizer to node worker-1",
@@ -189,7 +206,11 @@ func TestUserRolesAuthorization(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS is unset; run `make test-envtest`")
 	}
+	auditLog := filepath.Join(t.TempDir(), "audit.log")
 	env := &envtest.Environment{}
+	env.ControlPlane.GetAPIServer().Configure().
+		Set("audit-policy-file", writeNodeUpdateAuditPolicy(t)).
+		Set("audit-log-path", auditLog)
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +246,9 @@ func TestUserRolesAuthorization(t *testing.T) {
 	}
 	for _, create := range []func() error{
 		func() error {
-			_, err := admin.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, metav1.CreateOptions{})
+			_, err := admin.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name: "worker-1", Annotations: map[string]string{"example.com/owner": "ops"},
+			}}, metav1.CreateOptions{})
 			return err
 		},
 		func() error {
@@ -278,6 +301,17 @@ func TestUserRolesAuthorization(t *testing.T) {
 	})
 	t.Run(carol.role, func(t *testing.T) {
 		runRoleChecks(t, carol, nodeEdits(true))
+	})
+	t.Run("audit log", func(t *testing.T) {
+		for _, want := range []struct {
+			user string
+			code int
+		}{{l2.name, 200}, {viewer.name, 403}} {
+			events := waitForNodeUpdatesAudited(t, auditLog, want.user, want.code, 2)
+			for _, e := range events {
+				t.Logf("audited: %s", e)
+			}
+		}
 	})
 
 	t.Run("access removal", func(t *testing.T) {
@@ -354,6 +388,65 @@ func waitForNodeMaintenancePolicy(t *testing.T, p person) {
 		}
 		if time.Since(start) > 30*time.Second {
 			t.Fatalf("the stratum-node-maintenance policy never refused %s: %v", p.name, err)
+		}
+	}
+}
+
+// writeNodeUpdateAuditPolicy writes an audit policy that records every Node
+// update, as stratum node hold and release make, at the Metadata level, and
+// nothing else, and returns its path.
+func writeNodeUpdateAuditPolicy(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit-policy.yaml")
+	policy := `apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+  - level: Metadata
+    verbs: [update]
+    resources:
+      - group: ""
+        resources: [nodes]
+  - level: None
+`
+	if err := os.WriteFile(path, []byte(policy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// waitForNodeUpdatesAudited waits until the audit log at path holds at least
+// n updates of node worker-1 by user that the apiserver answered with code,
+// and returns those events.
+func waitForNodeUpdatesAudited(t *testing.T, path, user string, code, n int) []string {
+	t.Helper()
+	var found []string
+	for start := time.Now(); ; time.Sleep(100 * time.Millisecond) {
+		found = found[:0]
+		f, err := os.Open(path)
+		if err == nil {
+			lines := bufio.NewScanner(f)
+			lines.Buffer(nil, 1<<20)
+			for lines.Scan() {
+				var e struct {
+					Verb      string                          `json:"verb"`
+					User      struct{ Username string }       `json:"user"`
+					ObjectRef struct{ Resource, Name string } `json:"objectRef"`
+					Response  struct{ Code int }              `json:"responseStatus"`
+				}
+				if json.Unmarshal(lines.Bytes(), &e) == nil && e.Verb == "update" && e.User.Username == user &&
+					e.ObjectRef.Resource == "nodes" && e.ObjectRef.Name == "worker-1" && e.Response.Code == code {
+					found = append(found, fmt.Sprintf("user %s, verb update, nodes/worker-1, code %d", user, code))
+				}
+			}
+			err = lines.Err()
+			f.Close()
+		}
+		if len(found) >= n {
+			return found
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("the audit log holds %d updates of worker-1 by %s with code %d, want %d (%v)", len(found), user, code, n, err)
 		}
 	}
 }

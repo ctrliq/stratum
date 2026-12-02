@@ -831,10 +831,18 @@ func collectBundle(rotating bool) (map[string][]byte, error) {
 // stalled refuses the publication instead of overwriting the successor's
 // bundle with this node's snapshot.
 func UploadCerts(certKeyHex string, owner *metav1.OwnerReference, confirm func(context.Context) error) error {
-	return uploadCerts(certKeyHex, owner, false, false, confirm)
+	return uploadCerts(uploadClientset, certKeyHex, owner, false, false, confirm)
 }
 
-func uploadCerts(certKeyHex string, owner *metav1.OwnerReference, rotating, invalidateGrants bool, confirm func(context.Context) error) error {
+// UploadCertsWith is UploadCerts through cs, the credential of the person who
+// mints the grant, in place of this node's admin client.
+func UploadCertsWith(cs kubernetes.Interface, certKeyHex string, owner *metav1.OwnerReference, confirm func(context.Context) error) error {
+	return uploadCerts(func() (kubernetes.Interface, error) { return cs, nil }, certKeyHex, owner, false, false, confirm)
+}
+
+// uploadCerts calls client only after the local checks, so a node that is not
+// a control plane gets that refusal rather than a missing admin.conf.
+func uploadCerts(client func() (kubernetes.Interface, error), certKeyHex string, owner *metav1.OwnerReference, rotating, invalidateGrants bool, confirm func(context.Context) error) error {
 	if err := requireControlPlanePKI(rotating); err != nil {
 		return err
 	}
@@ -845,7 +853,7 @@ func uploadCerts(certKeyHex string, owner *metav1.OwnerReference, rotating, inva
 	if err != nil {
 		return err
 	}
-	cs, err := uploadClientset()
+	cs, err := client()
 	if err != nil {
 		return err
 	}
@@ -1264,7 +1272,9 @@ func requireEtcdCA(files map[string][]byte) error {
 // renews the lease for its whole run, and its phase machinery pins what each
 // phase applied, so no per-write recheck here — the rotation engine owns the
 // fence and its resumability.
-func ReUploadCerts(certKeyHex string) error { return uploadCerts(certKeyHex, nil, true, true, nil) }
+func ReUploadCerts(certKeyHex string) error {
+	return uploadCerts(uploadClientset, certKeyHex, nil, true, true, nil)
+}
 
 // RekeySharedCerts replaces the shared bundle and removes all per-token
 // ciphertexts in one Secret update, so no previous certificate-key can still
@@ -1275,7 +1285,7 @@ func ReUploadCerts(certKeyHex string) error { return uploadCerts(certKeyHex, nil
 // calls between the take and the Secret write, and a lease lost while one of
 // them stalled must refuse the publication.
 func RekeySharedCerts(certKeyHex string, confirm func(context.Context) error) error {
-	return uploadCerts(certKeyHex, nil, false, true, confirm)
+	return uploadCerts(uploadClientset, certKeyHex, nil, false, true, confirm)
 }
 
 // stagedReplacements maps each old signing key in sharedCerts to the key a CA

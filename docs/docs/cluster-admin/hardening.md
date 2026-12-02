@@ -231,7 +231,7 @@ Each control plane holds two administrator kubeconfigs, as kubeadm does:
 
 | File | Certificate | Rights | Used by |
 |---|---|---|---|
-| `/var/lib/stratum/kubeconfig/admin.conf` | `CN=admin`, group `stratum:cluster-admins` | `cluster-admin`, through the ClusterRoleBinding `stratum:cluster-admins` | `stratum kubectl`, `stratum mcp` when given no other kubeconfig, and people |
+| `/var/lib/stratum/kubeconfig/admin.conf` | `CN=admin`, group `stratum:cluster-admins` | `cluster-admin`, through the ClusterRoleBinding `stratum:cluster-admins` | `stratum kubectl`, and `stratum mcp`, `stratum node hold`, `stratum node release`, `stratum token create` and `stratum token list` when given no other kubeconfig |
 | `/var/lib/stratum/kubeconfig/super-admin.conf` | `CN=super-admin`, group `system:masters` | everything; RBAC never applies | Stratum itself: the operator, the start-up bindings, certificate rotation, snapshot restore, upgrades |
 
 Both are root-only (0600) and stay on the node they were issued on. Use
@@ -277,15 +277,18 @@ one of these ClusterRoles:
 | Role | Can | Cannot |
 |---|---|---|
 | `cluster-admin` | everything | — |
-| `stratum:operator-l2` | everything `stratum:viewer` can, and cordon, taint and drain nodes | read Secrets or RBAC objects, change RBAC, impersonate, create pods, get ServiceAccount tokens, exec, attach or port-forward into a pod, reach the kubelet API, delete nodes, or change anything else |
+| `stratum:operator-l2` | everything `stratum:viewer` can, and cordon, taint, drain, hold and release nodes | read Secrets or RBAC objects, change RBAC, impersonate, create pods, get ServiceAccount tokens, exec, attach or port-forward into a pod, reach the kubelet API, delete nodes, or change anything else |
 | `stratum:viewer` | read pods and their logs, nodes, namespaces, workloads, Services, ConfigMaps, events, storage, network policies, CRDs and `HelmChart`s | read Secrets or RBAC objects, or change anything |
 
 `stratum:operator-l2` and `stratum:viewer` name every resource and verb they
 grant, with no wildcard, so a new API or CRD adds nothing to them.
-`stratum:operator-l2` cordons and taints with `patch` on Nodes. The
-ValidatingAdmissionPolicy `stratum-node-maintenance` holds that patch to a
-Node's cordon (`spec.unschedulable`) and taints, so the role cannot change a
-Node's labels, annotations, owners or finalizers. The policy applies to anyone
+`stratum:operator-l2` cordons and taints with `patch` on Nodes, and
+`stratum node hold` and `stratum node release` write with `update`. The
+ValidatingAdmissionPolicy `stratum-node-maintenance` holds both to a Node's
+cordon (`spec.unschedulable`), its taints, and the `stratum.ciq.com/held`,
+`stratum.ciq.com/held-reason` and `stratum.ciq.com/verified` annotations that
+hold and release record. So the role cannot change a Node's labels, other
+annotations, owners or finalizers. The policy applies to anyone
 whose role grants the permission `maintain` on `nodes.stratum.ciq.com`, as
 `stratum:operator-l2` does, and who cannot delete nodes. To hold a role of your
 own to the same limit, grant it that permission. A drain evicts pods, so it

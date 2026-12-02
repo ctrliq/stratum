@@ -9,23 +9,12 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/ctrliq/stratum/internal/k8sutil"
-	"github.com/ctrliq/stratum/internal/version"
 )
 
-// nodeGateClientset is the client `stratum node` writes through: this control
-// plane's internal admin kubeconfig, super-admin.conf when it exists, else
-// admin.conf (NodeAdminClientset). The API server's audit log records that
-// shared identity, so the --by annotation is the record of who acted.
-var nodeGateClientset = func() (kubernetes.Interface, error) {
-	cs, err := NodeAdminClientset()
-	if err != nil {
-		return nil, fmt.Errorf("%w; run `stratum node` on a control plane", err)
-	}
-	return cs, nil
-}
+// nodeUpdaterRole is who a refused hold or release names as able to act.
+const nodeUpdaterRole = "a user whose role updates Nodes, such as stratum:operator-l2"
 
 // nodeGateNow is the time a release or hold is recorded at.
 var nodeGateNow = time.Now
@@ -47,11 +36,16 @@ func oneNodeName(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// kubectlHint is the `stratum kubectl` command for a follow-up step, naming
-// this control plane's admin kubeconfig so a KUBECONFIG set for another
-// cluster does not take it there.
-func kubectlHint(args string) string {
-	return "stratum kubectl --kubeconfig " + version.AdminConf + " " + args
+// kubectlHint is the `stratum kubectl` command for a follow-up step, on the
+// kubeconfig the node command acted through. It names that kubeconfig, since
+// stratum kubectl itself prefers this control plane's admin.conf to
+// ~/.kube/config; "" leaves $KUBECONFIG to choose, as it did for the node
+// command.
+func kubectlHint(kubeconfig, args string) string {
+	if kubeconfig == "" {
+		return "stratum kubectl " + args
+	}
+	return "stratum kubectl --kubeconfig " + kubeconfig + " " + args
 }
 
 // defaultActor is who a release or hold is recorded as without --by: the
@@ -67,7 +61,7 @@ func defaultActor() string {
 }
 
 func newNodeReleaseCommand() *cobra.Command {
-	var by string
+	var by, kubeconfig string
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "release <node>",
@@ -75,13 +69,15 @@ func newNodeReleaseCommand() *cobra.Command {
 		Long: "Removes the " + k8sutil.UnverifiedTaint + " taint from a node and records who released it, and when, in the\n" +
 			k8sutil.VerifiedAnnotation + " annotation, and removes the " + k8sutil.HeldAnnotation + " and " + k8sutil.HeldReasonAnnotation + "\n" +
 			"annotations, in one update. It refuses a node without the taint unless --force.\n" +
-			"Run it on a control plane.",
+			"It acts through --kubeconfig, else $KUBECONFIG, else ~/.kube/config, else this control plane's\n" +
+			"admin.conf, so the API server checks the person who runs it against their own role.",
 		Args: oneNodeName,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := k8sutil.ValidateNodeGateActor(by); err != nil {
 				return fmt.Errorf("--by: %w", err)
 			}
-			cs, err := nodeGateClientset()
+			kubeconfig = callerKubeconfig(kubeconfig)
+			cs, _, err := callerClient(kubeconfig)
 			if err != nil {
 				return err
 			}
@@ -90,7 +86,7 @@ func newNodeReleaseCommand() *cobra.Command {
 				if errors.Is(err, k8sutil.ErrNotHeld) {
 					return fmt.Errorf("%w; pass --force to record it as verified anyway", err)
 				}
-				return err
+				return callerRefused(err, kubeconfig, nodeUpdaterRole)
 			}
 			out := cmd.OutOrStdout()
 			if res.Removed {
@@ -99,18 +95,19 @@ func newNodeReleaseCommand() *cobra.Command {
 				fmt.Fprintf(out, "recorded %s as verified by %s; it did not carry the %s taint\n", args[0], by, k8sutil.UnverifiedTaint)
 			}
 			if res.Cordoned {
-				fmt.Fprintf(out, "%s is still cordoned, as a drain leaves it: run `%s` once it is ready for workloads\n", args[0], kubectlHint("uncordon "+args[0]))
+				fmt.Fprintf(out, "%s is still cordoned, as a drain leaves it: run `%s` once it is ready for workloads\n", args[0], kubectlHint(kubeconfig, "uncordon "+args[0]))
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&by, "by", defaultActor(), "who verified the node, recorded in the "+k8sutil.VerifiedAnnotation+" annotation")
 	cmd.Flags().BoolVar(&force, "force", false, "record the node as verified even when it does not carry the taint")
+	addCallerKubeconfigFlag(cmd, &kubeconfig)
 	return cmd
 }
 
 func newNodeHoldCommand() *cobra.Command {
-	var by, reason string
+	var by, reason, kubeconfig string
 	cmd := &cobra.Command{
 		Use:   "hold <node>",
 		Short: "Add the " + k8sutil.UnverifiedTaint + " taint so new pods that do not tolerate it stay off the node",
@@ -119,7 +116,8 @@ func newNodeHoldCommand() *cobra.Command {
 			k8sutil.HeldReasonAnnotation + " annotation, in one update. Pods already running stay; drain the node to move\n" +
 			"the evictable ones (DaemonSet and static pods stay). A drain also cordons it, which keeps a\n" +
 			"burn-in job off too: after the maintenance, uncordon it while it is still held, run the burn-in,\n" +
-			"then release it. Run it on a control plane.",
+			"then release it. It acts through --kubeconfig, else $KUBECONFIG, else ~/.kube/config, else this\n" +
+			"control plane's admin.conf, so the API server checks the person who runs it against their own role.",
 		Args: oneNodeName,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := k8sutil.ValidateNodeGateActor(by); err != nil {
@@ -128,28 +126,30 @@ func newNodeHoldCommand() *cobra.Command {
 			if err := k8sutil.ValidateHoldReason(reason); err != nil {
 				return fmt.Errorf("--reason: %w", err)
 			}
-			cs, err := nodeGateClientset()
+			kubeconfig = callerKubeconfig(kubeconfig)
+			cs, _, err := callerClient(kubeconfig)
 			if err != nil {
 				return err
 			}
 			if err := k8sutil.HoldNode(cmd.Context(), cs, args[0], by, reason, nodeGateNow()); err != nil {
-				return err
+				return callerRefused(err, kubeconfig, nodeUpdaterRole)
 			}
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "held %s: new pods without a toleration for %s no longer schedule onto it, until `stratum node release %s`\n", args[0], k8sutil.UnverifiedTaint, args[0])
 			fmt.Fprintf(out, "pods already running stay; run `%s` to move the evictable ones (DaemonSet and static pods stay), which also cordons it and keeps a burn-in job off: "+
 				"after the maintenance, run `%s` while it is still held, run the burn-in, then release it\n",
-				kubectlHint("drain "+args[0]+" --ignore-daemonsets"), kubectlHint("uncordon "+args[0]))
+				kubectlHint(kubeconfig, "drain "+args[0]+" --ignore-daemonsets"), kubectlHint(kubeconfig, "uncordon "+args[0]))
 			fmt.Fprintln(out, "a drain refuses pods with emptyDir volumes, CoreDNS among them, and their data is lost when they move: "+
 				"check it, and add --delete-emptydir-data only if losing it is acceptable")
 			fmt.Fprintf(out, "CoreDNS has no PodDisruptionBudget: before the drain, check with `%s` that another replica, not Terminating, "+
 				"is Running and Ready on another Ready node; on a single-node cluster, cluster DNS is down until you uncordon and release it, "+
 				"since CoreDNS does not tolerate the hold\n",
-				kubectlHint("-n kube-system get pods -l k8s-app=kube-dns -o wide"))
+				kubectlHint(kubeconfig, "-n kube-system get pods -l k8s-app=kube-dns -o wide"))
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&by, "by", defaultActor(), "who held the node, recorded in the "+k8sutil.HeldAnnotation+" annotation")
 	cmd.Flags().StringVar(&reason, "reason", "", "why the node is held (required)")
+	addCallerKubeconfigFlag(cmd, &kubeconfig)
 	return cmd
 }
