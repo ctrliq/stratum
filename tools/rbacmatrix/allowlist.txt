@@ -1,0 +1,23 @@
+# Files that define an RBAC object, a rule, a subject or a certificate subject, with how many each
+# defines and why the RBAC matrix (docs/docs/appendices/rbac-matrix.md) covers
+# them. TestNoUnlistedIdentityInSource fails on a file not listed here, on a
+# changed count, and on an entry whose file no longer defines one.
+# Format: <path> <count> <reason>
+internal/addons/cilium_settings.go 2 the BGP Role and RoleBinding, rendered with RenderCilium
+internal/addons/manifests/cilium-kpr-true.yaml 27 Cilium's RBAC, rendered with RenderCilium
+internal/addons/manifests/coredns.yaml 5 CoreDNS's RBAC, rendered with RenderCoreDNS
+internal/addons/manifests/dashboard-tokens.yaml 8 the dashboard token accounts, rendered with RenderDashboard
+internal/addons/manifests/dashboard.yaml 1 the dashboard ServiceAccount, rendered with RenderDashboard
+internal/addons/manifests/local-path.yaml 9 local-path's RBAC, rendered with RenderLocalPath
+internal/certs/kubeletrenew.go 1 a kubelet client CSR, system:node:<node> in system:nodes: a hand row
+internal/certs/kubeletserving.go 1 a kubelet serving CSR, a server certificate: a hand row
+internal/ha/certs.go 6 stratum:certs-reader, its rules and subject, rendered with ha.RBAC
+internal/k8sutil/clusteradmins.go 2 stratum:cluster-admins and its subject, rendered with k8sutil.RBAC
+internal/k8sutil/kubeletapiadmin.go 2 stratum:kube-apiserver-kubelet-admin and its subject, rendered with k8sutil.RBAC
+internal/k8sutil/kubevip.go 5 stratum:kube-vip, its rules and subject, rendered with k8sutil.RBAC
+internal/k8sutil/nodeclientbinding.go 1 the node-client auto-approve binding, rendered with k8sutil.RBAC
+internal/operator/dashboard.go 1 the dashboard's serving certificate, not a client identity
+internal/operator/webhookdeploy.go 1 the admission webhook's serving certificate, not a client identity
+internal/pki/etcdprobe.go 1 the in-memory etcd probe certificate: a hand row
+internal/pki/pki.go 13 the CA subjects, and the leaves of NodeLeafSpecs, rendered as certificates
+internal/token/token.go 7 the bootstrap and cluster-info RBAC, rules and subjects, rendered with token.RBAC
