@@ -71,8 +71,9 @@ CASES = [
     ("release-1.37", "containerd/containerd",    "2.5.0",    False),
     ("release-1.37", "cilium/cilium",            "1.21.0",   False),
     ("release-1.37", "k8s.io/kubernetes",        "v1.38.0",  False),
-    ("release-1.35", "containerd/containerd",    "2.2.7",    True),
-    ("release-1.35", "containerd/containerd",    "2.3.4",    False),
+    # containerd's matrix now lists 2.3 for Kubernetes 1.35 (ceiling <=2.3).
+    ("release-1.35", "containerd/containerd",    "2.3.4",    True),
+    ("release-1.35", "containerd/containerd",    "2.4.0",    False),
     ("release-1.36", "coredns/coredns",          "1.14.7",   True),
     ("release-1.35", "coredns/coredns",          "1.14.7",   False),
     ("release-1.36", "etcd-io/etcd",             "3.6.9",    True),
