@@ -10,8 +10,70 @@
 # a node (patch), hold and release it (`stratum node hold` and `stratum node
 # release` update the Node), and drain it (evict its pods, which respects
 # PodDisruptionBudgets). It holds no other write, and the policy
-# stratum-node-maintenance below holds its Node writes to the cordon, the
-# taints and the hold annotations.
+# stratum-node-maintenance holds its Node writes to the cordon, the taints and
+# the hold annotations.
+#
+# The policy and its binding come first. The operator applies a stack in file
+# order and stops at the first failure, so the roles, and the Node writes the
+# policy limits, are granted only once the policy is in place.
+
+# Patch and update on Nodes would also let stratum:operator-l2 change what else
+# a Node carries: a label Stratum trusts, such as stratum.ciq.com/control-plane,
+# or an ownerReference to an owner that does not exist, for which the garbage
+# collector deletes the Node. So whoever holds the marker permission `maintain`
+# on nodes.stratum.ciq.com, and cannot delete nodes anyway, may change only a
+# Node's cordon, its taints, and the annotations `stratum node hold` and
+# `stratum node release` record. Nobody else is matched.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stratum-node-maintenance
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: node-maintenance-only
+      expression: >-
+        authorizer.group('stratum.ciq.com').resource('nodes').check('maintain').allowed() &&
+        !authorizer.group('').resource('nodes').check('delete').allowed()
+  variables:
+    - name: holdAnnotations
+      expression: "['stratum.ciq.com/held', 'stratum.ciq.com/held-reason', 'stratum.ciq.com/verified']"
+    - name: annotations
+      expression: "object.metadata.?annotations.orValue({})"
+    - name: oldAnnotations
+      expression: "oldObject.metadata.?annotations.orValue({})"
+  validations:
+    - expression: >-
+        object.metadata.?labels == oldObject.metadata.?labels &&
+        variables.annotations.all(k, k in variables.holdAnnotations ||
+          (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.annotations[k])) &&
+        variables.oldAnnotations.all(k, k in variables.holdAnnotations || k in variables.annotations) &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+        object.spec.?podCIDR == oldObject.spec.?podCIDR &&
+        object.spec.?podCIDRs == oldObject.spec.?podCIDRs &&
+        object.spec.?providerID == oldObject.spec.?providerID &&
+        object.spec.?configSource == oldObject.spec.?configSource &&
+        object.spec.?externalID == oldObject.spec.?externalID
+      reason: Forbidden
+      message: >-
+        node maintenance may change only a Node's cordon (spec.unschedulable), its taints (spec.taints),
+        and the stratum.ciq.com/held, stratum.ciq.com/held-reason and stratum.ciq.com/verified annotations
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stratum-node-maintenance
+spec:
+  policyName: stratum-node-maintenance
+  validationActions: [Deny]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -134,60 +196,3 @@ rules:
   - apiGroups: [stratum.ciq.com]
     resources: [nodes]
     verbs: [maintain]
----
-# Patch and update on Nodes would also let stratum:operator-l2 change what else
-# a Node carries: a label Stratum trusts, such as stratum.ciq.com/control-plane,
-# or an ownerReference to an owner that does not exist, for which the garbage
-# collector deletes the Node. So whoever holds the marker permission `maintain`
-# on nodes.stratum.ciq.com, and cannot delete nodes anyway, may change only a
-# Node's cordon, its taints, and the annotations `stratum node hold` and
-# `stratum node release` record. Nobody else is matched.
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicy
-metadata:
-  name: stratum-node-maintenance
-spec:
-  failurePolicy: Fail
-  matchConstraints:
-    resourceRules:
-      - apiGroups: [""]
-        apiVersions: ["v1"]
-        operations: ["UPDATE"]
-        resources: ["nodes"]
-  matchConditions:
-    - name: node-maintenance-only
-      expression: >-
-        authorizer.group('stratum.ciq.com').resource('nodes').check('maintain').allowed() &&
-        !authorizer.group('').resource('nodes').check('delete').allowed()
-  variables:
-    - name: holdAnnotations
-      expression: "['stratum.ciq.com/held', 'stratum.ciq.com/held-reason', 'stratum.ciq.com/verified']"
-    - name: annotations
-      expression: "object.metadata.?annotations.orValue({})"
-    - name: oldAnnotations
-      expression: "oldObject.metadata.?annotations.orValue({})"
-  validations:
-    - expression: >-
-        object.metadata.?labels == oldObject.metadata.?labels &&
-        variables.annotations.all(k, k in variables.holdAnnotations ||
-          (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.annotations[k])) &&
-        variables.oldAnnotations.all(k, k in variables.holdAnnotations || k in variables.annotations) &&
-        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
-        object.metadata.?finalizers == oldObject.metadata.?finalizers &&
-        object.spec.?podCIDR == oldObject.spec.?podCIDR &&
-        object.spec.?podCIDRs == oldObject.spec.?podCIDRs &&
-        object.spec.?providerID == oldObject.spec.?providerID &&
-        object.spec.?configSource == oldObject.spec.?configSource &&
-        object.spec.?externalID == oldObject.spec.?externalID
-      reason: Forbidden
-      message: >-
-        node maintenance may change only a Node's cordon (spec.unschedulable), its taints (spec.taints),
-        and the stratum.ciq.com/held, stratum.ciq.com/held-reason and stratum.ciq.com/verified annotations
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicyBinding
-metadata:
-  name: stratum-node-maintenance
-spec:
-  policyName: stratum-node-maintenance
-  validationActions: [Deny]

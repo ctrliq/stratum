@@ -109,7 +109,7 @@ func TestNodeReleaseOfACordonedNodeSaysToUncordonIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("release: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "still cordoned") || !strings.Contains(out, "stratum kubectl --kubeconfig "+version.AdminConf+" uncordon gpu1") || strings.Contains(out, "can now schedule") {
+	if !strings.Contains(out, "still cordoned") || !strings.Contains(out, "stratum kubectl --kubeconfig '"+version.AdminConf+"' uncordon gpu1") || strings.Contains(out, "can now schedule") {
 		t.Errorf("release of a cordoned node printed:\n%s\nwant the uncordon hint", out)
 	}
 	if n, _ := cs.CoreV1().Nodes().Get(context.Background(), "gpu1", metav1.GetOptions{}); !n.Spec.Unschedulable {
@@ -177,11 +177,12 @@ func TestNodeGateActsThroughTheCallersKubeconfig(t *testing.T) {
 		want      string
 		hint      string
 	}{
-		"--kubeconfig":     {flag: "/home/alice/l2.conf", env: "/home/alice/other.conf", home: true, want: "/home/alice/l2.conf", hint: "stratum kubectl --kubeconfig /home/alice/l2.conf uncordon gpu1"},
-		"$KUBECONFIG":      {env: "/home/alice/l2.conf", home: true, want: "", hint: "stratum kubectl uncordon gpu1"},
-		"~/.kube/config":   {home: true, want: "HOME", hint: "stratum kubectl --kubeconfig HOME uncordon gpu1"},
-		"none of its own":  {want: version.AdminConf, hint: "stratum kubectl --kubeconfig " + version.AdminConf + " uncordon gpu1"},
-		"break-glass only": {flag: version.SuperAdminConf(), want: version.SuperAdminConf(), hint: "stratum kubectl --kubeconfig " + version.SuperAdminConf() + " uncordon gpu1"},
+		"--kubeconfig":       {flag: "/home/alice/l2.conf", env: "/home/alice/other.conf", home: true, want: "/home/alice/l2.conf", hint: "stratum kubectl --kubeconfig '/home/alice/l2.conf' uncordon gpu1"},
+		"a path with spaces": {flag: "/home/alice/kube configs/l2.conf", want: "/home/alice/kube configs/l2.conf", hint: "stratum kubectl --kubeconfig '/home/alice/kube configs/l2.conf' uncordon gpu1"},
+		"$KUBECONFIG":        {env: "/home/alice/l2.conf", home: true, want: "", hint: "stratum kubectl uncordon gpu1"},
+		"~/.kube/config":     {home: true, want: "HOME", hint: "stratum kubectl --kubeconfig 'HOME' uncordon gpu1"},
+		"none of its own":    {want: version.AdminConf, hint: "stratum kubectl --kubeconfig '" + version.AdminConf + "' uncordon gpu1"},
+		"break-glass only":   {flag: version.SuperAdminConf(), want: version.SuperAdminConf(), hint: "stratum kubectl --kubeconfig '" + version.SuperAdminConf() + "' uncordon gpu1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cs, _, got := stubNodeGateKubeconfig(t)

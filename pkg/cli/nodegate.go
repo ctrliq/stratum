@@ -37,15 +37,15 @@ func oneNodeName(cmd *cobra.Command, args []string) error {
 }
 
 // kubectlHint is the `stratum kubectl` command for a follow-up step, on the
-// kubeconfig the node command acted through. It names that kubeconfig, since
-// stratum kubectl itself prefers this control plane's admin.conf to
-// ~/.kube/config; "" leaves $KUBECONFIG to choose, as it did for the node
-// command.
+// kubeconfig the node command acted through, quoted for a shell. It names
+// that kubeconfig, since stratum kubectl itself prefers this control plane's
+// admin.conf to ~/.kube/config; "" leaves $KUBECONFIG to choose, as it did
+// for the node command.
 func kubectlHint(kubeconfig, args string) string {
 	if kubeconfig == "" {
 		return "stratum kubectl " + args
 	}
-	return "stratum kubectl --kubeconfig " + kubeconfig + " " + args
+	return "stratum kubectl --kubeconfig " + shellQuote(kubeconfig) + " " + args
 }
 
 // defaultActor is who a release or hold is recorded as without --by: the

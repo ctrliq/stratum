@@ -107,3 +107,22 @@ func TestTheL2OperatorIsTheViewerPlusNodeMaintenance(t *testing.T) {
 		t.Errorf("stratum:operator-l2 rules =\n%+v\nwant the viewer's rules plus node patch and update, pod eviction and the maintain marker:\n%+v", got, want)
 	}
 }
+
+// TestUserRolesApplyThePolicyBeforeTheRoles: the operator applies a stack in
+// file order and stops at the first failure, so the policy and its binding
+// come before both roles, and a failed apply grants no Node write the policy
+// does not yet limit.
+func TestUserRolesApplyThePolicyBeforeTheRoles(t *testing.T) {
+	var kinds []string
+	for _, doc := range bytes.Split(RenderUserRoles(), []byte("\n---\n")) {
+		var tm metav1.TypeMeta
+		if err := yaml.Unmarshal(doc, &tm); err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, tm.Kind)
+	}
+	want := []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ClusterRole", "ClusterRole"}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("user-roles applies %v, want %v", kinds, want)
+	}
+}
