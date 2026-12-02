@@ -28,6 +28,7 @@ import (
 	"github.com/ctrliq/stratum/internal/mcp/kube"
 	"github.com/ctrliq/stratum/internal/selinux"
 	"github.com/ctrliq/stratum/internal/upgrade"
+	"github.com/ctrliq/stratum/internal/usercert"
 )
 
 // The generic Kubernetes write toolset.
@@ -143,7 +144,7 @@ func (p WritePolicy) check(gvr schema.GroupVersionResource, deleting bool) error
 // cluster upgrade runs as root on nodes. The names are internal/operator's
 // inventoryConfigMapName and nodeClientClaimName, and
 // upgrade.PostCheckConfigMap; k8sutil.UserCertConfigMap is a cluster security
-// setting.
+// setting, and usercert.RecordPrefix starts the records of user certificates.
 func checkEngineConfigMap(gvr schema.GroupVersionResource, ns, name string) error {
 	if gvr.Group != "" || gvr.Resource != "configmaps" || ns != metav1.NamespaceSystem {
 		return nil
@@ -156,6 +157,11 @@ func checkEngineConfigMap(gvr schema.GroupVersionResource, ns, name string) erro
 	if name == upgrade.PostCheckConfigMap {
 		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (a cluster upgrade runs the "+
 			"commands it names as root on the nodes it selects, so writing it would get around this server's tiers). "+
+			"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
+	}
+	if strings.HasPrefix(name, usercert.RecordPrefix) {
+		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (it records a client certificate "+
+			"issued to a person, so writing it would hide or forge one in `stratum certs list-users`). "+
 			"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
 	}
 	if name != "stratum-addon-inventory" && !strings.HasPrefix(name, "stratum-node-client-claim-") {

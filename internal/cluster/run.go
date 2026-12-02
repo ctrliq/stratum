@@ -1195,9 +1195,6 @@ func bindingTask(what string, apply func(context.Context) error) func(context.Co
 	return reconcileTask(what, nodeClientBindingRetry, 0, apply)
 }
 
-// reconcileTask is bindingTask retrying every retry that, with a non-zero
-// resync, applies again every resync after a success instead of holding. It
-// warns once when failures have lasted bindingWarnAfter.
 // warnOnChange prints a reconcile's warning only when it differs from the one before.
 func warnOnChange(w io.Writer, last *string, warning string) {
 	if warning != "" && warning != *last {
@@ -1206,6 +1203,9 @@ func warnOnChange(w io.Writer, last *string, warning string) {
 	*last = warning
 }
 
+// reconcileTask is bindingTask retrying every retry that, with a non-zero
+// resync, applies again every resync after a success instead of holding. It
+// warns once when failures have lasted bindingWarnAfter.
 func reconcileTask(what string, retry, resync time.Duration, apply func(context.Context) error) func(context.Context) {
 	return func(ctx context.Context) {
 		var failingSince time.Time

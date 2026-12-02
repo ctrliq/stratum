@@ -331,6 +331,11 @@ grant itself more than you gave it:
   cluster-admin, and a `stratum-node-client-claim-*` ConfigMap holds a node
   name against reuse by a later join. Writing either would get around the
   tiers, so both are refused for apply and delete.
+- **Writing a `kube-system/stratum-user-cert-*` ConfigMap** — each records a
+  client certificate issued to a person, so writing one would hide or forge an
+  entry in `stratum certs list-users`; see
+  [User certificates](certificates.md#user-certificates). They are refused for
+  apply and delete.
 - **Writing `kube-system/stratum-upgrade-node-checks`** — a cluster upgrade
   runs the commands it names as root on the nodes it selects; see
   [Post-upgrade node checks](../appendices/upgrade-reference.md#post-upgrade-node-checks).

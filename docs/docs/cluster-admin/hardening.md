@@ -240,6 +240,11 @@ Both are root-only (0600) and stay on the node they were issued on. Use
 `admin.conf` for day-to-day work, and keep `super-admin.conf` for recovery when
 RBAC itself is broken.
 
+Give each person their own certificate with `stratum certs issue-user` instead
+of a copy of `admin.conf`, so you can remove one person's access alone; see
+[User certificates](certificates.md#user-certificates). The dashboard's stored
+tokens are shared sign-ins too.
+
 **Revoking admin.conf.** Delete the binding:
 
 ```console
