@@ -276,6 +276,10 @@ the other nodes depends on your network:
 The table covers IPv4 and the Cilium configuration Stratum ships, a VXLAN tunnel
 with kube-proxy replacement.
 
+A control-plane join checks port 2380. If the existing control planes cannot
+reach the joining node on it, the join removes the etcd member it added and
+stops. See [If the join refuses](../cluster-admin/high-availability.md#if-the-join-refuses).
+
 Pods also have to reach the node. A pod's call to the `kubernetes` Service
 (`10.96.0.1:443`) reaches the API server as `<node IP>:6443`, from the pod's
 own address. The `lxc+` binding admits a pod on the same node. A pod on another

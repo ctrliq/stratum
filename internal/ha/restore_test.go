@@ -166,6 +166,7 @@ func restoreSeams(t *testing.T, pkiFn func() error, reachFn func(string) error, 
 	}
 	rejoinRemoveMember = func(string, uint64) error { return errors.New("unexpected remove") }
 	rejoinPromote = func(uint64, ...string) error { return errors.New("unexpected promote") }
+	rejoinAwaitPeerDial = func(string) error { return nil }
 	rejoinSaveState = func(*nodestate.NodeState) error { return nil }
 	rejoinStartPod = func(string) error { return nil }
 	rejoinStopPod = func(string) error { return nil }
@@ -191,6 +192,7 @@ func saveRejoinSeams(t *testing.T) {
 	oldHost, oldIP := rejoinHostname, rejoinNodeIP
 	oldLocal, oldHealthy := rejoinLocalStatus, rejoinMemberHealthy
 	oldAdd, oldRemove, oldPromote := rejoinAddLearner, rejoinRemoveMember, rejoinPromote
+	oldPeerDial := rejoinAwaitPeerDial
 	oldSave, oldStart := rejoinSaveState, rejoinStartPod
 	oldNow, oldSleep := rejoinNow, rejoinSleep
 	oldStop, oldRunning, oldMark := rejoinStopPod, rejoinEtcdRunning, rejoinDataMark
@@ -202,6 +204,7 @@ func saveRejoinSeams(t *testing.T) {
 		rejoinHostname, rejoinNodeIP = oldHost, oldIP
 		rejoinLocalStatus, rejoinMemberHealthy = oldLocal, oldHealthy
 		rejoinAddLearner, rejoinRemoveMember, rejoinPromote = oldAdd, oldRemove, oldPromote
+		rejoinAwaitPeerDial = oldPeerDial
 		rejoinSaveState, rejoinStartPod = oldSave, oldStart
 		rejoinNow, rejoinSleep = oldNow, oldSleep
 		rejoinStopPod, rejoinEtcdRunning, rejoinDataMark = oldStop, oldRunning, oldMark
