@@ -108,7 +108,7 @@ func (v VIPConfig) validate() error {
 			"Replace it with this control plane's peering, e.g. bgp: {localASN: 64512, peers: [{address: 10.0.0.1, asn: 64500}]}")
 	}
 	if v.Address != "" {
-		if ip := net.ParseIP(v.Address); ip.To4() == nil {
+		if !nodestate.IsIPv4(v.Address) {
 			return fmt.Errorf("bgp announces IPv4 VIPs only; address %s is not IPv4", v.Address)
 		}
 	}
@@ -170,8 +170,9 @@ func (v VIPConfig) validate() error {
 }
 
 func checkIPv4(field, s string) error {
-	ip := net.ParseIP(s)
-	if ip == nil || ip.To4() == nil || ip.IsUnspecified() {
+	// Dotted IPv4 only: an IPv4-mapped spelling such as ::ffff:10.0.0.1 would
+	// break kube-vip's colon-delimited --bgppeers.
+	if !nodestate.IsIPv4(s) || net.ParseIP(s).IsUnspecified() {
 		return fmt.Errorf("%s %q is not an IPv4 address", field, s)
 	}
 	return nil

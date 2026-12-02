@@ -814,7 +814,7 @@ func renderWith(name string, st *nodestate.NodeState, p profile.Profile) (*corev
 			return nil, fmt.Errorf("kube-vip: node state has no VIP")
 		}
 		if st.VIP.Peered() && st.VIP.BGPPeering.RouterID == "" {
-			if ip := net.ParseIP(st.NodeIP); ip == nil || ip.To4() == nil {
+			if !nodestate.IsIPv4(st.NodeIP) {
 				return nil, fmt.Errorf("kube-vip: BGP needs an IPv4 router ID and node IP %q is not IPv4; set spec.vip.bgp.routerID", st.NodeIP)
 			}
 		}

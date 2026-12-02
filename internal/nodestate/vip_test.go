@@ -123,6 +123,9 @@ func TestVIPModeAndCheckResolved(t *testing.T) {
 		{"peered", peeredVIP, VIPModeBGP, ""},
 		{"peered without an address", VIP{BGP: true, BGPPeering: peeredVIP.BGPPeering}, "", "has no address"},
 		{"peered IPv6", VIP{Address: "fd00::20", BGP: true, BGPPeering: peeredVIP.BGPPeering}, VIPModeBGP, "IPv4 VIPs only"},
+		{"peered IPv4-mapped", VIP{Address: "::ffff:10.0.0.20", BGP: true, BGPPeering: peeredVIP.BGPPeering}, VIPModeBGP, "IPv4 VIPs only"},
+		// A joiner's VIP is inherited, so only now can a peer be found to be it.
+		{"inherited VIP is a peer", VIP{Address: "10.1.0.1", BGP: true, BGPPeering: peeredVIP.BGPPeering}, VIPModeBGP, "peers[1].address 10.1.0.1 is the VIP itself"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.vip.Mode(); got != tc.mode {

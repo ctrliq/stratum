@@ -2,7 +2,7 @@ package nodestate
 
 import (
 	"fmt"
-	"net"
+	"net/netip"
 	"slices"
 )
 
@@ -71,8 +71,24 @@ func (v VIP) CheckResolved() error {
 	if v.Address == "" {
 		return fmt.Errorf("spec.vip.bgp is set but the VIP has no address: set spec.vip.address")
 	}
-	if ip := net.ParseIP(v.Address); ip == nil || ip.To4() == nil {
+	if !IsIPv4(v.Address) {
 		return fmt.Errorf("spec.vip.bgp announces IPv4 VIPs only; the VIP %s is not IPv4", v.Address)
 	}
+	// Config validation can only compare the peers with an address it was
+	// given; a joiner's is inherited from the cluster.
+	vip := netip.MustParseAddr(v.Address)
+	for i, p := range v.BGPPeering.Peers {
+		if a, err := netip.ParseAddr(p.Address); err == nil && a == vip {
+			return fmt.Errorf("spec.vip.bgp.peers[%d].address %s is the VIP itself, not a router this node can peer with", i, p.Address)
+		}
+	}
 	return nil
+}
+
+// IsIPv4 reports whether s is an IPv4 address written as one: dotted quad,
+// not an IPv4-mapped IPv6 form such as ::ffff:10.0.0.1. kube-vip's
+// colon-delimited --bgppeers cannot carry the latter.
+func IsIPv4(s string) bool {
+	a, err := netip.ParseAddr(s)
+	return err == nil && a.Is4()
 }

@@ -62,10 +62,12 @@ holder=
 has_holder() { holder=$(vip_holder); [[ -n $holder ]]; }
 wait_for "a VIP holder" 120 has_holder || true
 assert_eq "the path's next hop is the lease holder" "$holder" "$path_holder"
+# one_path, not a line count: bgp_nexthops prints an empty line when there
+# is no path, which counts the same as one.
 single=1
 for _ in 1 2 3 4 5 6; do
   sleep 3
-  [[ $(bgp_nexthops | wc -l | tr -d ' ') == 1 ]] || { single=0; break; }
+  one_path || { single=0; break; }
 done
 if (( single )); then pass "no other control plane announces the VIP"; else fail "more than one path: $(bgp_nexthops | paste -sd, -)"; fi
 
@@ -94,7 +96,6 @@ on "$holder" "mv $ROOT/kube-vip.yaml.parked $manifest"
 wait_for "a VIP holder" 120 has_holder || true
 wait_for "one path, via the holder" 120 one_path || true
 [[ -n $holder && $holder == "$path_holder" ]] || { fail "no settled holder before the loss (VIP $holder, path $path_holder)"; done_testing; exit 1; }
-watcher=cp1; [[ $holder == cp1 ]] && watcher=cp2
 docker stop -t 5 "$HA_PREFIX-$holder" >/dev/null
 lost=$SECONDS
 pass "stopped $holder"
@@ -102,9 +103,21 @@ if wait_for "the path to move off $holder after its loss" 120 moved_from "$holde
   pass "losing $holder moved the path to $path_holder in $((SECONDS - lost))s"
 else
   fail "the path did not move off $holder after its loss: $(bgp_nexthops | paste -sd, -)"
+  done_testing; exit 1
 fi
+# The path must name the node now holding the VIP, and the probes below run
+# from the third node: the new holder has the VIP on its own lo and would
+# reach it without the router.
+old_holder=$holder
+wait_for "a new VIP holder" 120 has_holder || true
+assert_eq "the new path's next hop is the new lease holder" "$holder" "$path_holder"
+watcher=
+for n in $HA_NODES; do
+  if [[ $n != "$old_holder" && $n != "$path_holder" ]]; then watcher=$n; fi
+done
+[[ -n $watcher ]] || { fail "no surviving node other than the new holder to probe from"; done_testing; exit 1; }
 if wait_for "the API on the VIP" 120 api_via "$HA_VIP" "$watcher"; then
-  pass "API answering on the VIP through the router, TLS-verified, $((SECONDS - lost))s after losing $holder"
+  pass "API answering on the VIP through the router, TLS-verified, from $watcher, $((SECONDS - lost))s after losing $old_holder"
 else
   fail "the API on the VIP did not come back"
 fi
