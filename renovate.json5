@@ -462,7 +462,7 @@
                 "opencontainers/runc",
                 "github.com/containerd/containerd{/,}**"
             ],
-            "allowedVersions": "<=2.2"
+            "allowedVersions": "<=2.3"
         },
         {
             "description": "Cilium on release-1.35 — source: Cilium Documentation/network/kubernetes/compatibility.rst",
