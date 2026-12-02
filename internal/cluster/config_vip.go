@@ -155,7 +155,7 @@ func (v VIPConfig) validate() error {
 			return err
 		}
 		ip := net.ParseIP(p.Address)
-		if ip.IsLoopback() || ip.IsMulticast() || ip.Equal(net.ParseIP(v.Address)) {
+		if ip.IsLoopback() || ip.IsMulticast() || ip.Equal(net.IPv4bcast) || ip.Equal(net.ParseIP(v.Address)) {
 			return fmt.Errorf("%s.address %s is not a router this node can peer with", field, p.Address)
 		}
 		if seen[ip.String()] {

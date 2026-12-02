@@ -48,6 +48,7 @@ func TestLoadConfigValidatesVIPBGP(t *testing.T) {
 		{name: "IPv4-mapped VIP with bgp", vip: "    address: \"::ffff:10.0.0.20\"\n    bgp:\n      localASN: 64512\n" + peer, wantErr: "announces IPv4 VIPs only"},
 		{name: "peer is the VIP", vip: "    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      peers: [{address: 10.0.0.20, asn: 64500}]\n", wantErr: "not a router this node can peer with"},
 		{name: "loopback peer", vip: "    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      peers: [{address: 127.0.0.1, asn: 64500}]\n", wantErr: "not a router this node can peer with"},
+		{name: "broadcast peer", vip: "    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      peers: [{address: 255.255.255.255, asn: 64500}]\n", wantErr: "not a router this node can peer with"},
 		{name: "peer twice", vip: "    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      peers: [{address: 10.0.0.1, asn: 64500}, {address: 10.0.0.1, asn: 64501}]\n", wantErr: "listed twice"},
 		{name: "too many peers", vip: "    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      peers: [" + strings.Repeat("{address: 10.0.0.1, asn: 1},", 8) + "{address: 10.0.0.9, asn: 1}]\n", wantErr: "at most 8"},
 		{name: "router ID not IPv4", vip: "    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      routerID: \"fd00::21\"\n" + peer, wantErr: "spec.vip.bgp.routerID"},
