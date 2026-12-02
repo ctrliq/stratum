@@ -337,6 +337,10 @@ grant itself more than you gave it:
   It is refused for apply and delete. `upgrade_apply` with `scope: cluster`
   runs only the checks its `node_checks` input names, and refuses a declared
   check it does not name.
+- **Writing `kube-system/stratum-user-certificates`** — it sets how long the
+  apiserver signs a person's client certificate for; see
+  [User certificate lifetime](certificates.md#user-certificate-lifetime). It is
+  refused for apply and delete.
 - **Applying a pod spec that escapes its namespace** — `hostPath` volumes,
   `hostNetwork`, `hostPID`, `hostIPC`, `privileged`, added Linux capabilities
   and an unmasked `procMount`. Each reaches the node itself.

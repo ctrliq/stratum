@@ -70,6 +70,37 @@ so it still needs the lease.
 `certs check` also lists the root CAs, which are valid for 10 years. Stratum
 never renews a CA automatically. To replace one, run `rotate-ca`.
 
+## User certificate lifetime
+
+A person's client certificate comes from a CertificateSigningRequest for the
+`kubernetes.io/kube-apiserver-client` signer. Stratum signs it for at most the
+cluster maximum, 30 days by default. A request that asks for no lifetime, or
+for a longer one, is shortened to the maximum when it is created. A shorter
+request keeps its lifetime. Requests for other signers, such as kubelet
+certificates, are not changed. A certificate issued before the upgrade that
+added the maximum keeps its lifetime.
+
+The maximum is `maxExpirationSeconds` in the ConfigMap
+`kube-system/stratum-user-certificates`, in whole seconds, from 600 to
+2147483647. To change it to 7 days:
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system patch configmap stratum-user-certificates --type merge -p '{"data":{"maxExpirationSeconds":"604800"}}'
+```
+
+Each control plane copies the value into the admission policy
+`stratum-user-cert-lifetime` once a minute, so a change applies within a
+minute. A value it cannot use, or a ConfigMap without the key, leaves the
+previous maximum in place, and each control plane's log prints a `WARN` line
+naming the value. If the ConfigMap is deleted, a control plane recreates it with
+the 30-day default within a minute. Each control plane also restores the policy
+and its binding within a minute if they are edited or deleted; until then,
+requests are not shortened.
+
+On a cluster whose etcd still trusts the cluster root CA, any certificate this
+signer issues can also reach etcd directly. Do not approve user requests there
+until you [migrate etcd to its own CA](#migrating-an-existing-cluster-onto-the-etcd-ca).
+
 ## The shared certificate key
 
 An HA cluster keeps the control planes' shared certificate material in the

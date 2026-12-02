@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/mcp/kube"
 	"github.com/ctrliq/stratum/internal/selinux"
 	"github.com/ctrliq/stratum/internal/upgrade"
@@ -141,10 +142,16 @@ func (p WritePolicy) check(gvr schema.GroupVersionResource, deleting bool) error
 // against reuse by a later join, and the post-upgrade checks name a command a
 // cluster upgrade runs as root on nodes. The names are internal/operator's
 // inventoryConfigMapName and nodeClientClaimName, and
-// upgrade.PostCheckConfigMap.
+// upgrade.PostCheckConfigMap; k8sutil.UserCertConfigMap is a cluster security
+// setting.
 func checkEngineConfigMap(gvr schema.GroupVersionResource, ns, name string) error {
 	if gvr.Group != "" || gvr.Resource != "configmaps" || ns != metav1.NamespaceSystem {
 		return nil
+	}
+	if name == k8sutil.UserCertConfigMap {
+		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (it sets how long the apiserver "+
+			"signs a person's client certificate for, a cluster security setting for an administrator to change). "+
+			"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
 	}
 	if name == upgrade.PostCheckConfigMap {
 		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (a cluster upgrade runs the "+
