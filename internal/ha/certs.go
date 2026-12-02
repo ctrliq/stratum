@@ -96,6 +96,16 @@ func recordedVIP() string {
 	return st.VIP.Address
 }
 
+// recordedVIPMode is how this control plane's node state announces the VIP,
+// "" when it recorded none or the state cannot be read.
+func recordedVIPMode() string {
+	st, err := nodestate.LoadState()
+	if err != nil {
+		return ""
+	}
+	return st.VIP.Mode()
+}
+
 // recordedProfile is the node profile this control plane's node state names,
 // nil when the state cannot be read; a var so a test can answer for a node it
 // did not start. Its absence is metadata absence, as recordedVIP's is.
@@ -565,6 +575,10 @@ type bundleMetadata struct {
 	// node state, "" when it recorded none: the authenticated copy of a fact
 	// a joining control plane must not take from its own config unchecked.
 	VIP string `json:"vip,omitempty"`
+	// VIPMode is how the cluster announces its VIP, "arp" or "bgp", "" with
+	// no VIP. Absent from a bundle an earlier stratum published, which
+	// leaves the joiner's own config in charge.
+	VIPMode string `json:"vipMode,omitempty"`
 	// Profile is the node profile the publishing control plane's node state
 	// names, "" for none, and nil when its node state could not be read: a
 	// joining control plane refuses a profile other than the cluster's before
@@ -635,6 +649,9 @@ type bundleGrant struct {
 	// none: the authenticated fact the join takes the cluster's API address
 	// from.
 	VIP string
+	// VIPMode is how the cluster announces that VIP, "" when the publisher
+	// did not say.
+	VIPMode string
 	// Generation is the publication's generation, 0 from a legacy flat-map
 	// bundle.
 	Generation uint64
@@ -700,6 +717,7 @@ func openGrant(sec *corev1.Secret, plaintext []byte, check func(bundleProfile) e
 		g.Published = parseEtcdEndpoints(strings.Join(md.EtcdEndpoints, ","))
 		g.CarriedKey = md.CarriesAtRestKey
 		g.VIP = md.VIP
+		g.VIPMode = md.VIPMode
 		g.Generation = md.Generation
 	}
 	return g, nil
@@ -880,6 +898,7 @@ func uploadCerts(certKeyHex string, owner *metav1.OwnerReference, rotating, inva
 		env.Metadata.EtcdEndpoints = parseEtcdEndpoints(endpoints)
 		env.Metadata.CarriesAtRestKey = carriesKey
 		env.Metadata.VIP = recordedVIP()
+		env.Metadata.VIPMode = recordedVIPMode()
 		env.Metadata.Profile = recordedProfile()
 		b, err := json.Marshal(env)
 		if err != nil {

@@ -130,7 +130,7 @@ func PrepareControllerWithLease(ctx context.Context, cfg *ClusterConfig, nodeIPF
 		EtcdState:       "new",
 		Profile:         cfg.ProfileName(),
 		CIS:             cfg.Spec.CIS,
-		VIP:             cfg.Spec.VIP,
+		VIP:             cfg.Spec.VIP.State(),
 		NodeLabels:      cfg.Spec.Node.Labels,
 		NodeTaints:      cfg.Spec.Node.Taints,
 		RuntimeHandlers: cfg.Spec.Node.RuntimeHandlers,
@@ -147,6 +147,9 @@ func PrepareControllerWithLease(ctx context.Context, cfg *ClusterConfig, nodeIPF
 	// still come from the current config.
 	if st.VIP.Address == "" && prev != nil {
 		st.VIP.Address = prev.VIP.Address
+	}
+	if err := st.VIP.CheckResolved(); err != nil {
+		return nil, err
 	}
 	// The endpoint record rides across a restart: the writers that chose an
 	// endpoint — the HA join and ha-repoint among them — record it in the

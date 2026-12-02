@@ -1415,6 +1415,12 @@ func prepareJoinNodeWithRecovery(ctx context.Context, o JoinOptions, etcdDataDir
 			vip = grant.VIP
 		}
 		st.VIP.Address = vip
+		if err := checkJoinVIPMode(grant.VIPMode, st.VIP); err != nil {
+			return preparedJoin{}, err
+		}
+		if err := st.VIP.CheckResolved(); err != nil {
+			return preparedJoin{}, fmt.Errorf("HA join: %w", err)
+		}
 		st.Server = kubeconfig.NodeServerURL("", vip)
 		ips, err := joinEtcdEndpoints(grant.Published, cpIP, vip)
 		if err != nil {
@@ -1439,7 +1445,7 @@ func prepareJoinNodeWithRecovery(ctx context.Context, o JoinOptions, etcdDataDir
 		ResolveNet: func() (netcfg.Config, error) {
 			if useRecovery && preIntent != nil && preIntent.Recovery != nil {
 				r := preIntent.Recovery
-				if r.CAHash != o.CAHash || !strings.EqualFold(r.State.Hostname, hostname) || r.State.ProfileName() != o.Profile || r.State.CIS != o.CIS || r.State.VIP != st.VIP {
+				if r.CAHash != o.CAHash || !strings.EqualFold(r.State.Hostname, hostname) || r.State.ProfileName() != o.Profile || r.State.CIS != o.CIS || !r.State.VIP.Equal(st.VIP) {
 					return netcfg.Config{}, fmt.Errorf("HA join: the options differ from the preparation in %s; re-run with the recorded CA pin, hostname, profile and VIP", joinIntentPath)
 				}
 				if err := fx.verifyResumeTrust(r.CAHash); err != nil {

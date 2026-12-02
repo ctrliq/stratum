@@ -145,7 +145,7 @@ func TestPrepareControllerWritesTheSameNode(t *testing.T) {
 				EtcdName: "cp1", EtcdInitialCluster: "cp1=https://10.0.0.11:2380", EtcdState: "new",
 				PodCIDR: "10.245.0.0/16", ServiceCIDR: "10.96.0.0/12", ClusterDomain: "cluster.local"},
 			false},
-		{"a fresh controller with a VIP and spec.cis", &ClusterConfig{Spec: Spec{CIS: true, VIP: VIP{Address: "10.0.0.10"}}}, func() {},
+		{"a fresh controller with a VIP and spec.cis", &ClusterConfig{Spec: Spec{CIS: true, VIP: VIPConfig{Address: "10.0.0.10"}}}, func() {},
 			NodeState{Role: "controller", Hostname: "cp1", NodeIP: "10.0.0.11", KubeletNodeIP: "10.0.0.11",
 				Server:   fmt.Sprintf("https://10.0.0.10:%d", version.APIServerPort),
 				EtcdName: "cp1", EtcdInitialCluster: "cp1=https://10.0.0.11:2380", EtcdState: "new",
