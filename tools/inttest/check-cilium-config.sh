@@ -75,7 +75,9 @@ agent_metrics() {
   python3 -c 'import sys, urllib.request
 sys.stdout.write(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())' "http://$node_ip:9962/metrics"
 }
-serves_agent_metrics() { agent_metrics 2>/dev/null | grep -q '^cilium_'; }
+# grep reads the whole response: -q would close the pipe on the first match and,
+# under pipefail, turn the writer's broken pipe into a failure.
+serves_agent_metrics() { agent_metrics 2>/dev/null | grep '^cilium_' >/dev/null; }
 if wait_for "the agent serves metrics on the node IP" 120 serves_agent_metrics; then
   pass "the agent serves cilium_ metrics on $node_ip:9962"
 else
