@@ -293,7 +293,8 @@ operator holds the node as `stratum node hold` does. It adds
 `stratum.ciq.com/unverified=true:NoSchedule`, removes
 `stratum.ciq.com/verified`, and records `stratum-operator@<time>` in
 `stratum.ciq.com/held` and the name of the approved request in
-`stratum.ciq.com/held-reason`.
+`stratum.ciq.com/held-reason`. A node that already carries the taint with the
+value `true` is left as it is, with who held it and the reason they gave.
 
 The operator reads certificate requests every 30 seconds, so the hold can land
 up to half a minute after the approval, and the node can register in that time.
@@ -309,8 +310,8 @@ Release the node once you have verified it:
 # /usr/local/bin/stratum node release gpu-worker-1
 ```
 
-The operator holds a node once for each approved request, so a node you release
-stays released. It holds only a node whose Node existed before the request was
+The operator holds a node once for each approved request, whichever control
+plane's operator reads the request first, so a node you release stays released. It holds only a node whose Node existed before the request was
 made, and only for a request it did not approve itself: a worker joining under a
 new name is not held. With `spec.operator: false` on every control plane,
 nothing holds a rejoined node; hold it yourself.

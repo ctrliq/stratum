@@ -9,6 +9,7 @@ import (
 
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -185,5 +186,202 @@ func TestRejoinHoldIsRetriedUntilItLands(t *testing.T) {
 	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
 	if held, _ := heldNode(t, cs, "w1"); !held {
 		t.Error("the next pass did not hold the node")
+	}
+}
+
+// rejoinCluster is a registered worker w1 whose claim exists, with a rejoin
+// CSR a person approved after the pass that made the claim.
+func rejoinCluster(t *testing.T, now time.Time, objs ...runtime.Object) *fake.Clientset {
+	t.Helper()
+	cs := fake.NewSimpleClientset(append([]runtime.Object{nodeCreatedAt("w1", now.Add(-24*time.Hour)),
+		joinToken("abc123", now.Add(time.Hour))}, objs...)...)
+	reconcileNodeClientCSRs(context.Background(), cs, now)
+	if _, err := cs.CertificatesV1().CertificateSigningRequests().Create(context.Background(),
+		rejoinCSR(t, "rejoin", "w1", now.Add(-time.Minute), "KubectlApprove"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return cs
+}
+
+// asInstance runs f as another operator instance's process would.
+func asInstance(t *testing.T, instance string, f func()) {
+	t.Helper()
+	old := rejoinHoldInstance
+	rejoinHoldInstance = instance
+	defer func() { rejoinHoldInstance = old }()
+	f()
+}
+
+// The CSR loop runs on every control plane. A pass that listed the claims
+// before another instance held and recorded the node reads the claim again
+// before it holds, so it does not undo a release made in between.
+func TestRejoinHoldIsNotRepeatedByAnOverlappingPass(t *testing.T) {
+	now := time.Now()
+	cs := rejoinCluster(t, now)
+	ctx := context.Background()
+	csr, err := cs.CertificatesV1().CertificateSigningRequests().Get(ctx, "rejoin", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow, err := newNodeClientPass(ctx, cs, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slow.rejoinHeld["w1"]) != 0 {
+		t.Fatalf("the slow pass already lists a hold: %v", slow.rejoinHeld)
+	}
+
+	asInstance(t, "other", func() { reconcileNodeClientCSRs(ctx, cs, now) })
+	if held, _ := heldNode(t, cs, "w1"); !held {
+		t.Fatal("the other instance did not hold the node")
+	}
+	if _, err := k8sutil.ReleaseNode(ctx, cs, "w1", "alice", false, now); err != nil {
+		t.Fatal(err)
+	}
+
+	slow.holdRejoined(ctx, csr, "w1")
+
+	held, n := heldNode(t, cs, "w1")
+	if held {
+		t.Errorf("a pass that began before the other instance's record held the released node again: %v", n.Spec.Taints)
+	}
+	if !strings.HasPrefix(n.Annotations[k8sutil.VerifiedAnnotation], "alice@") {
+		t.Errorf("verified annotation = %q, want the release's", n.Annotations[k8sutil.VerifiedAnnotation])
+	}
+}
+
+// One instance places a hold: a hold another instance began is left to it,
+// and taken over only once that instance can no longer place it.
+func TestRejoinHoldIsLeftToTheInstanceThatBeganIt(t *testing.T) {
+	now := time.Now()
+	cs := rejoinCluster(t, now)
+	began, err := beginRejoinHold(context.Background(), cs, "w1", "uid-rejoin", "other", now)
+	if err != nil || !began {
+		t.Fatalf("beginRejoinHold = %t, %v", began, err)
+	}
+
+	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
+	if held, _ := heldNode(t, cs, "w1"); held {
+		t.Fatal("a second instance held the node while the first's hold was in progress")
+	}
+
+	reconcileNodeClientCSRs(context.Background(), cs, now.Add(rejoinHoldTakeover+time.Second))
+	if held, _ := heldNode(t, cs, "w1"); !held {
+		t.Error("a hold its instance never finished was not taken over")
+	}
+	cm, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).Get(context.Background(), nodeClientClaimName("w1"), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cm.Data[rejoinHeldKey] != "uid-rejoin" || cm.Data[rejoinHoldingKey] != "" {
+		t.Errorf("claim records held %q and in progress %q, want the hold recorded and ended", cm.Data[rejoinHeldKey], cm.Data[rejoinHoldingKey])
+	}
+}
+
+// Of two instances that both read the claim without the hold, the one whose
+// write loses does not hold; a later pass of its own reads the claim again.
+func TestRejoinHoldIsNotPlacedByTheInstanceThatLosesTheClaim(t *testing.T) {
+	now := time.Now()
+	cs := rejoinCluster(t, now)
+	lose := true
+	cs.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if lose {
+			return true, nil, apierrors.NewConflict(a.GetResource().GroupResource(), nodeClientClaimName("w1"), errors.New("changed"))
+		}
+		return false, nil, nil
+	})
+
+	reconcileNodeClientCSRs(context.Background(), cs, now)
+	if held, _ := heldNode(t, cs, "w1"); held {
+		t.Fatal("the instance whose claim write lost held the node")
+	}
+
+	lose = false
+	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
+	if held, _ := heldNode(t, cs, "w1"); !held {
+		t.Error("the next pass did not hold the node")
+	}
+}
+
+// A hold another instance recorded after this pass listed the CSRs is of a
+// CSR this pass never saw. Recording this pass's own hold must keep it, or
+// that approval reads as unhandled and its released node is held again.
+func TestRejoinHoldRecordKeepsAnotherInstancesLaterRecord(t *testing.T) {
+	now := time.Now()
+	cs := rejoinCluster(t, now)
+	recorded := false
+	cs.PrependReactor("update", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if recorded {
+			return false, nil, nil
+		}
+		recorded = true
+		// Through the tracker: the clientset is locked while a reactor runs.
+		later := rejoinCSR(t, "later", "w1", now, "KubectlApprove")
+		if err := cs.Tracker().Create(certv1.SchemeGroupVersion.WithResource("certificatesigningrequests"), later, ""); err != nil {
+			t.Error(err)
+		}
+		cms := corev1.SchemeGroupVersion.WithResource("configmaps")
+		obj, err := cs.Tracker().Get(cms, metav1.NamespaceSystem, nodeClientClaimName("w1"))
+		if err != nil {
+			t.Error(err)
+			return false, nil, nil
+		}
+		claim := obj.(*corev1.ConfigMap).DeepCopy()
+		claim.Data[rejoinHeldKey] = "uid-later"
+		if err := cs.Tracker().Update(cms, claim, metav1.NamespaceSystem); err != nil {
+			t.Error(err)
+		}
+		return false, nil, nil
+	})
+
+	reconcileNodeClientCSRs(context.Background(), cs, now)
+
+	if got := rejoinRecord(t, cs, "w1"); got != "uid-later uid-rejoin" {
+		t.Fatalf("claim records %q, want the other instance's record kept beside this pass's", got)
+	}
+	if _, err := k8sutil.ReleaseNode(context.Background(), cs, "w1", "alice", false, now); err != nil {
+		t.Fatal(err)
+	}
+	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
+	if held, _ := heldNode(t, cs, "w1"); held {
+		t.Error("the released node was held again for a CSR another instance had recorded")
+	}
+}
+
+// A record that cannot list the CSRs drops nothing.
+func TestRejoinHoldRecordDropsNothingWithoutACSRList(t *testing.T) {
+	now := time.Now()
+	cs := rejoinCluster(t, now)
+	if err := recordRejoinHold(context.Background(), cs, "w1", "uid-gone"); err != nil {
+		t.Fatal(err)
+	}
+	cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiserver unavailable")
+	})
+	if err := recordRejoinHold(context.Background(), cs, "w1", "uid-rejoin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := rejoinRecord(t, cs, "w1"); got != "uid-gone uid-rejoin" {
+		t.Errorf("claim records %q, want nothing dropped when the CSRs could not be listed", got)
+	}
+}
+
+// A node someone already holds keeps that hold's record: the approval is
+// recorded as handled, and who held the node and why are left as they were.
+func TestRejoinHoldLeavesAnExistingHoldAsItIs(t *testing.T) {
+	now := time.Now()
+	cs := rejoinCluster(t, now)
+	if err := k8sutil.HoldNode(context.Background(), cs, "w1", "alice", "replacing a failed GPU", now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	reconcileNodeClientCSRs(context.Background(), cs, now)
+
+	held, n := heldNode(t, cs, "w1")
+	if !held || !strings.HasPrefix(n.Annotations[k8sutil.HeldAnnotation], "alice@") || n.Annotations[k8sutil.HeldReasonAnnotation] != "replacing a failed GPU" {
+		t.Errorf("held %t by %q for %q, want alice's hold left as it was", held, n.Annotations[k8sutil.HeldAnnotation], n.Annotations[k8sutil.HeldReasonAnnotation])
+	}
+	if got := rejoinRecord(t, cs, "w1"); got != "uid-rejoin" {
+		t.Errorf("claim records %q, want the approval recorded as handled", got)
 	}
 }
