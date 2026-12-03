@@ -165,3 +165,65 @@ func TestLoadConfigRefusesANegativeSnapshotRetain(t *testing.T) {
 		})
 	}
 }
+
+// spec.storage.default selects whether the bundled local-path stack is
+// staged, and only the exact value local-path stages it. Unset — a missing
+// file, an empty spec, an empty storage block or an empty string, all of which
+// a config written before the value was checked can hold — keeps local-path,
+// and the two named backends pass through as they are.
+func TestLoadConfigStorageDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		yaml   string
+		absent bool
+		want   string
+	}{
+		{name: "a missing file is pure defaults", absent: true, want: "local-path"},
+		{name: "an empty spec keeps the default", yaml: "spec: {}\n", want: "local-path"},
+		{name: "an empty storage block keeps the default", yaml: "spec:\n  storage: {}\n", want: "local-path"},
+		{name: "an empty string keeps the default", yaml: "spec:\n  storage:\n    default: \"\"\n", want: "local-path"},
+		{name: "a null keeps the default", yaml: "spec:\n  storage:\n    default:\n", want: "local-path"},
+		{name: "local-path passes through", yaml: "spec:\n  storage:\n    default: local-path\n", want: "local-path"},
+		{name: "none passes through", yaml: "spec:\n  storage:\n    default: none\n", want: "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tc.absent {
+				if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c, err := LoadConfig(path)
+			if err != nil {
+				t.Fatalf("LoadConfig = %v, want nil", err)
+			}
+			if got := c.Spec.Storage.Default; got != tc.want {
+				t.Errorf("spec.storage.default = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Any other spec.storage.default is a config error. It was accepted, and
+// because only the exact value local-path stages the bundled stack, a
+// misspelling quietly left the cluster with no default StorageClass. The
+// error names the field, the value and both values that are allowed.
+func TestLoadConfigRefusesAnUnknownStorageDefault(t *testing.T) {
+	for _, val := range []string{"localpath", "local_path", "Local-Path", "NONE", "None", "local-path ", "false", "nfs"} {
+		t.Run(val, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("spec:\n  storage:\n    default: "+strconv.Quote(val)+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if err == nil {
+				t.Fatalf("LoadConfig(storage.default %q) = nil, want an error", val)
+			}
+			for _, want := range []string{"spec.storage.default", strconv.Quote(val), `"local-path"`, `"none"`} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("LoadConfig(storage.default %q) = %v, want it to contain %s", val, err, want)
+				}
+			}
+		})
+	}
+}
