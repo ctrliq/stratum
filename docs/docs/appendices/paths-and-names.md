@@ -64,6 +64,7 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `dashboard.tlsSecretName` | none: a certificate from the dashboard CA | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.enableNodeShell` | `true`; a profile can make it `false` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.tokenSecrets` | `true` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
+| `networkPolicy.defaultDeny.namespaces` | none: no default deny; 1 to 64 namespaces; read on control planes | [Network policy](../networking-storage/index.md#network-policy) |
 | `snapshots.intervalHours` | `12` | [Schedule settings](../cluster-admin/snapshot-restore.md#schedule-settings) |
 | `snapshots.disabled` | `false` | [Schedule settings](../cluster-admin/snapshot-restore.md#schedule-settings) |
 | `snapshots.dir` | `/var/backups/etcd`; a relative path or one with a `..` element is ignored | [The snapshot directory](snapshot-reference.md#the-snapshot-directory) |
@@ -87,8 +88,8 @@ For the rights each ServiceAccount, Role and binding grants, see
 | `stratum-join-maintenance-fence` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding | [The join token's maintenance fence](../cluster-admin/hardening.md#the-join-tokens-maintenance-fence) |
 | `stratum-upgrade-<node>` | Job, in `kube-system` | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum.ciq.com/upgrade=<node>` | Job label | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
-| `stratum:operator-l2`, `stratum:viewer` | ClusterRole, from the stack `user-roles` | [User roles](../cluster-admin/hardening.md#user-roles) |
-| `stratum-node-maintenance` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, from the stack `user-roles` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum:operator-l2`, `stratum:viewer` | ClusterRole, from the stack `node-mark` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum-node-maintenance` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, from the stack `node-mark` | [User roles](../cluster-admin/hardening.md#user-roles) |
 | `stratum.ciq.com/stack=<stack>` | label on objects applied from a manifest stack | [Deploying manifests](../cluster-admin/index.md#deploying-manifests) |
 | `stratum-dashboard` | Namespace, Deployment and Service | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `stratum-dashboard/stratum-dashboard-tls` | Secret | [The dashboard](../cluster-admin/index.md#the-dashboard) |

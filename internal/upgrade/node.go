@@ -305,11 +305,12 @@ func restartConfigMissing(st *nodestate.NodeState) error {
 }
 
 // rollbackConfigRefused refuses to roll a control plane back while a config it
-// restarts with has a spec.vip.bgp block. The builds a rollback restores
-// predate the block and parse spec.vip.bgp strictly as a bool, so the node
-// would come back on a unit that refuses on every restart, with no supervisor
-// left to run `stratum rollback` again. Without the key both builds load the
-// config, so removing it is the fix. The config is read with this build's
+// restarts with sets a key the builds a rollback restores refuse at load: a
+// spec.vip.bgp block, which they parse strictly as a bool, or
+// spec.networkPolicy, which they do not know. The node would come back on a
+// unit that refuses on every restart, with no supervisor left to run
+// `stratum rollback` again. Without the keys both builds load the config, so
+// removing them is the fix. The config is read with this build's
 // load; one that does not load here is restartConfigMissing's business on the
 // way up, not this guard's, so it is skipped.
 //
@@ -335,25 +336,55 @@ func rollbackConfigRefused(st *nodestate.NodeState) error {
 	}
 	for _, s := range sources {
 		path := resolveRestartConfig(s.path, s.dir)
-		if has, err := restartConfigHasBGPBlock(path); err == nil && has {
-			return fmt.Errorf("this control plane restarts with --config %s (from %s), which has a spec.vip.bgp block, and "+
-				"the build a rollback restores refuses that block at load, so the node would not start again. Remove "+
-				"spec.vip.bgp from the file (both builds load the config without it; until it is added back the VIP is "+
-				"announced over ARP, which reaches only controllers on one L2 segment), then run `stratum rollback` again",
-				path, s.what)
+		keys, err := restartConfigNewKeys(path)
+		if err != nil || len(keys) == 0 {
+			continue
 		}
+		var has, names, notes []string
+		for _, k := range keys {
+			names = append(names, k.name)
+			has = append(has, k.has)
+			notes = append(notes, k.without)
+		}
+		return fmt.Errorf("this control plane restarts with --config %s (from %s), which has %s, and the build a rollback "+
+			"restores refuses that at load, so the node would not start again. Remove %s from the file (both builds load the "+
+			"config without it; %s), then run `stratum rollback` again",
+			path, s.what, strings.Join(has, " and "), strings.Join(names, " and "), strings.Join(notes, "; "))
 	}
 	return nil
 }
 
-// restartConfigHasBGPBlock reports whether the config at path loads with a
-// spec.vip.bgp block. A var so a test can keep it off the host's default config.
-var restartConfigHasBGPBlock = func(path string) (bool, error) {
+// newConfigKey is a key of this build's config that the builds a rollback
+// restores refuse at load: has describes it as a config holds it, without
+// what removing it does until it is added back.
+type newConfigKey struct{ name, has, without string }
+
+// restartConfigNewKeys reports the keys the config at path sets that the
+// builds a rollback restores refuse. A var so a test can keep it off the
+// host's default config.
+var restartConfigNewKeys = func(path string) ([]newConfigKey, error) {
 	cfg, err := cluster.LoadConfig(path)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return cfg.Spec.VIP.HasBGPBlock(), nil
+	var keys []newConfigKey
+	if cfg.Spec.VIP.HasBGPBlock() {
+		keys = append(keys, newConfigKey{"spec.vip.bgp", "a spec.vip.bgp block",
+			"until spec.vip.bgp is added back the VIP is announced over ARP, which reaches only controllers on one L2 segment"})
+	}
+	// The document, not the loaded config: `networkPolicy: null` loads as no
+	// block here, and an earlier build refuses the key all the same.
+	hasNetworkPolicy := cfg.Spec.NetworkPolicy != nil
+	if !hasNetworkPolicy {
+		if hasNetworkPolicy, err = cluster.HasNetworkPolicyKey(path); err != nil {
+			return nil, err
+		}
+	}
+	if hasNetworkPolicy {
+		keys = append(keys, newConfigKey{"spec.networkPolicy", "spec.networkPolicy",
+			"until spec.networkPolicy is added back nothing is denied between the namespaces it listed"})
+	}
+	return keys, nil
 }
 
 // resolveRestartConfig is the file a restart's --config value names: the

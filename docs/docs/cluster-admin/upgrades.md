@@ -403,6 +403,26 @@ lease the VIP is unreachable, so roll back every control plane or none, and
 point clients at a control plane's own address meanwhile
 (`stratum ha-repoint`).
 
+An earlier release refuses a config file that sets `spec.networkPolicy`, so
+`stratum rollback` refuses a control plane, before restoring anything, while
+its config has the key: remove `spec.networkPolicy` from the config (both
+releases load it without the key), then roll back. Nothing is denied between
+the namespaces it listed until you add it back.
+
+!!! warning "The default deny fails open after a rollback to a release without it"
+    The operator's leader applies the network policies. A control plane
+    rolled back to a release without
+    [network policy](../networking-storage/index.md#network-policy) removes
+    the staged settings when it starts. Once it leads the operator, it deletes
+    the `stratum-network-policy` ConfigMap and every policy:
+    `stratum-default-deny`, the `stratum-allow-same-namespace-<namespace>`
+    policies and the policies for the cluster's own services. Traffic between
+    the listed namespaces is then allowed.
+
+    The policies for the cluster's own services return once the control plane
+    is upgraded again. The default deny returns once the block is back in
+    every control plane's config and `stratum up` has restarted on each.
+
 ### Rolling back across an etcd minor version
 
 When the upgrade moved etcd to a newer minor version, a rollback on a single

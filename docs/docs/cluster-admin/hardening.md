@@ -68,6 +68,16 @@ securityContext:
     localhostProfile: profiles/audit.json
 ```
 
+## Network policy
+
+With the operator on, a cluster carries a minimal Cilium network policy for
+each of its own services that it runs: CoreDNS, the `local-path` provisioner
+and the dashboard. On their
+own they deny nothing. To deny traffic between namespaces, list them under
+`spec.networkPolicy.defaultDeny.namespaces`. Pods on the host network are
+outside these policies. See
+[Network policy](../networking-storage/index.md#network-policy).
+
 ## etcd's trust domain
 
 etcd has **its own certificate authority**, separate from the Kubernetes root.
@@ -276,7 +286,7 @@ own to the same limit, grant it that permission. A drain evicts pods, so it
 respects PodDisruptionBudgets.
 
 The operator applies both roles and the policy in every cluster from the
-bundled stack `user-roles`, and puts them back within five minutes if they are
+bundled stack `node-mark`, and puts them back within five minutes if they are
 edited or deleted. To grant a different set of rights, create a ClusterRole with a name
 of your own and bind that. With `spec.operator: false` on every control plane,
 nothing applies them.

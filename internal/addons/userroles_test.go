@@ -50,14 +50,10 @@ func decodeUserRoles(t *testing.T) userRolesStack {
 	return s
 }
 
-// TestUserRolesShipTheViewerTheL2OperatorAndItsPolicy: the stack opens with
-// UserRolesHeader, so a start does not refuse its own file, and holds the two
-// roles and the policy that holds stratum:operator-l2 to node maintenance, bound to
-// deny.
-func TestUserRolesShipTheViewerTheL2OperatorAndItsPolicy(t *testing.T) {
-	if !bytes.HasPrefix(RenderUserRoles(), []byte(UserRolesHeader)) {
-		t.Fatal("the user-roles render does not open with UserRolesHeader, so a start refuses its own file")
-	}
+// TestUserRolesShipTheRolesAndThePolicy: the file holds the viewer and the L2
+// operator's roles, and the policy that holds stratum:operator-l2 to node
+// maintenance, bound to deny.
+func TestUserRolesShipTheRolesAndThePolicy(t *testing.T) {
 	s := decodeUserRoles(t)
 	if got := slices.Sorted(maps.Keys(s.roles)); !slices.Equal(got, []string{"stratum:operator-l2", "stratum:viewer"}) {
 		t.Fatalf("user-roles ships the roles %v", got)

@@ -88,6 +88,7 @@ layer4 github.com/ctrliq/stratum/internal/trustaudit
 layer4 github.com/ctrliq/stratum/internal/etcdsnap
 layer4 github.com/ctrliq/stratum/internal/uninstall
 layer4 github.com/ctrliq/stratum/internal/operator
+layer4 github.com/ctrliq/stratum/internal/netpol
 layer4 github.com/ctrliq/stratum/internal/cluster
 layer4 github.com/ctrliq/stratum/internal/backupevidence
 layer4 github.com/ctrliq/stratum/internal/upgrade
