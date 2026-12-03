@@ -319,7 +319,9 @@ func TestApiserverVerifiesKubeletServingCertsInEveryProfile(t *testing.T) {
 }
 
 // TestKubeVipArgs is a golden test on the kube-vip argv: every flag below was
-// verified against the pinned image's `manager --help` (build/images.txt). A
+// verified against the pinned image's `manager --help` (build/images.txt),
+// and the --bgppeers form against its peer parser (address:as:password:
+// multihop:port; kube-vip v1.3.2 pkg/kubevip/config_bgp.go). A
 // generated flag the pinned binary does not know is a crashloop, not a warning
 // — kube-vip exits on "unknown flag" and the VIP never comes up.
 // If this fails after a kube-vip bump, re-check the args against the new
@@ -334,6 +336,11 @@ func TestKubeVipArgs(t *testing.T) {
 		"--prometheusHTTPServer", "",
 		"--k8sConfigPath", version.KubeVipKubeconfig(),
 	}
+	peer := nodestate.BGPPeer{Address: "192.0.2.1", ASN: 64500}
+	peered := func(p nodestate.BGPPeering) nodestate.VIP {
+		return nodestate.VIP{Address: "192.0.2.40", BGP: true, BGPPeering: p}
+	}
+	bgpBase := slices.Clip(append(append([]string(nil), base...), "--interface", "lo", "--bgp", "--localAS", "64512"))
 	for _, tc := range []struct {
 		name string
 		vip  nodestate.VIP
@@ -344,10 +351,22 @@ func TestKubeVipArgs(t *testing.T) {
 		{"auto interface", nodestate.VIP{Address: "192.0.2.40"}, append(base, "--arp")},
 		{"explicit interface", nodestate.VIP{Address: "192.0.2.40", Interface: "eth0"},
 			append(base, "--interface", "eth0", "--arp")},
-		{"bgp", nodestate.VIP{Address: "192.0.2.40", BGP: true}, append(base, "--bgp")},
+		// The state an earlier release wrote for `bgp: true`: unchanged argv.
+		{"bgp without peering", nodestate.VIP{Address: "192.0.2.40", BGP: true}, append(base, "--bgp")},
+		{"bgp, router ID from the node IP", peered(nodestate.BGPPeering{LocalASN: 64512, Peers: []nodestate.BGPPeer{peer}}),
+			append(bgpBase, "--bgpRouterID", "192.0.2.41", "--bgppeers", "192.0.2.1:64500::false:179")},
+		{"bgp, explicit router ID", peered(nodestate.BGPPeering{LocalASN: 64512, RouterID: "10.9.9.9", Peers: []nodestate.BGPPeer{peer}}),
+			append(bgpBase, "--bgpRouterID", "10.9.9.9", "--bgppeers", "192.0.2.1:64500::false:179")},
+		{"bgp, two peers with multihop and a port", peered(nodestate.BGPPeering{LocalASN: 64512, Peers: []nodestate.BGPPeer{
+			peer, {Address: "198.51.100.1", ASN: 64501, Port: 1179, Multihop: true}}}),
+			append(bgpBase, "--bgpRouterID", "192.0.2.41", "--bgppeers", "192.0.2.1:64500::false:179,198.51.100.1:64501::true:1179")},
+		{"bgp, source address and timers", peered(nodestate.BGPPeering{LocalASN: 64512, SourceAddress: "192.0.2.41",
+			HoldTime: 9, KeepaliveTime: 3, Peers: []nodestate.BGPPeer{peer}}),
+			append(bgpBase, "--bgpRouterID", "192.0.2.41", "--bgppeers", "192.0.2.1:64500::false:179",
+				"--sourceIP", "192.0.2.41", "--bgpHoldTimer", "9", "--bgpKeepAliveInterval", "3")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := kubeVipArgs(&nodestate.NodeState{VIP: tc.vip})
+			got := kubeVipArgs(&nodestate.NodeState{NodeIP: "192.0.2.41", VIP: tc.vip})
 			if strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") {
 				t.Errorf("kube-vip argv\n got: %q\nwant: %q", got, tc.want)
 			}
@@ -895,6 +914,37 @@ func TestKubeVipMountsOnlyItsKubeconfig(t *testing.T) {
 	}
 	if got := pod.Spec.Containers[0].Args; !slices.Contains(got, version.KubeVipKubeconfig()) {
 		t.Errorf("kube-vip args %v do not name %s", got, version.KubeVipKubeconfig())
+	}
+}
+
+// A BGP VIP needs an IPv4 router ID: without spec.vip.bgp.routerID it is the
+// node IP, and a node with no IPv4 node IP gets no kube-vip manifest rather
+// than one kube-vip cannot start from.
+func TestKubeVipBGPNeedsAnIPv4RouterID(t *testing.T) {
+	peering := nodestate.BGPPeering{LocalASN: 64512, Peers: []nodestate.BGPPeer{{Address: "192.0.2.1", ASN: 64500}}}
+	for _, tc := range []struct {
+		name, nodeIP, routerID string
+		wantErr                bool
+	}{
+		{"IPv4 node IP", "192.0.2.41", "", false},
+		{"IPv6 node IP", "fd00::41", "", true},
+		{"no node IP", "", "", true},
+		{"IPv6 node IP with a router ID", "fd00::41", "10.9.9.9", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testNode(t)
+			st.NodeIP = tc.nodeIP
+			p := peering
+			p.RouterID = tc.routerID
+			st.VIP = nodestate.VIP{Address: "192.0.2.100", BGP: true, BGPPeering: p}
+			_, err := render("kube-vip", st)
+			if tc.wantErr != (err != nil) {
+				t.Errorf("render err = %v, want error %v", err, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "spec.vip.bgp.routerID") {
+				t.Errorf("err = %v, want it to name spec.vip.bgp.routerID", err)
+			}
+		})
 	}
 }
 

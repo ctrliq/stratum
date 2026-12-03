@@ -10,8 +10,8 @@
 # a node (patch), hold and release it (`stratum node hold` and `stratum node
 # release` update the Node), and drain it (evict its pods, which respects
 # PodDisruptionBudgets). It holds no other write, and the policy
-# stratum-node-maintenance holds its Node writes to the cordon, the taints and
-# the hold annotations.
+# stratum-node-maintenance holds its Node writes to the cordon, the hold
+# annotations, and the taints that delete no pod and detach no volume.
 #
 # stratum:access-proxy lets an access proxy's agent act for the person signed
 # in to the proxy, by impersonation, as stratum:operator-l2 or stratum:viewer.
@@ -27,6 +27,14 @@
 # on nodes.stratum.ciq.com, and cannot delete nodes anyway, may change only a
 # Node's cordon, its taints, and the annotations `stratum node hold` and
 # `stratum node release` record. Nobody else is matched.
+#
+# Two kinds of taint go further than a drain, which only evicts. The
+# taint-eviction controller deletes every pod that does not tolerate a
+# NoExecute taint, with no PodDisruptionBudget check.
+# node.kubernetes.io/out-of-service, whatever its effect, makes Kubernetes
+# force-detach the volumes of a node that is not Ready, even if the node still
+# writes to them. So the matched user cannot add either, and a NoExecute taint
+# the Node carries can only stay as it is or go.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -51,6 +59,10 @@ spec:
       expression: "object.metadata.?annotations.orValue({})"
     - name: oldAnnotations
       expression: "oldObject.metadata.?annotations.orValue({})"
+    - name: taints
+      expression: "object.spec.?taints.orValue([])"
+    - name: oldTaints
+      expression: "oldObject.spec.?taints.orValue([])"
   validations:
     - expression: >-
         object.metadata.?labels == oldObject.metadata.?labels &&
@@ -68,6 +80,14 @@ spec:
       message: >-
         node maintenance may change only a Node's cordon (spec.unschedulable), its taints (spec.taints),
         and the stratum.ciq.com/held, stratum.ciq.com/held-reason and stratum.ciq.com/verified annotations
+    - expression: >-
+        variables.taints.all(t, (t.effect != 'NoExecute' && t.key != 'node.kubernetes.io/out-of-service') ||
+          variables.oldTaints.exists(o, o.key == t.key && o.effect == t.effect &&
+            o.?value.orValue('') == t.?value.orValue('')))
+      reason: Forbidden
+      message: >-
+        node maintenance may not add or change a NoExecute taint, which deletes pods without checking their
+        PodDisruptionBudgets, or add the node.kubernetes.io/out-of-service taint, which force-detaches volumes
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

@@ -377,6 +377,7 @@ type envelopeShape struct {
 		EtcdEndpoints    []string `json:"etcdEndpoints"`
 		CarriesAtRestKey bool     `json:"carriesAtRestKey"`
 		VIP              string   `json:"vip,omitempty"`
+		VIPMode          string   `json:"vipMode,omitempty"`
 		Profile          *string  `json:"profile,omitempty"`
 	} `json:"metadata"`
 	Files map[string][]byte `json:"files"`
@@ -522,6 +523,9 @@ func TestUploadPublishesTheVersionedEnvelope(t *testing.T) {
 	if env.Metadata.VIP != "10.0.0.10" {
 		t.Errorf("envelope metadata VIP = %q, want the control plane's recorded 10.0.0.10", env.Metadata.VIP)
 	}
+	if env.Metadata.VIPMode != "arp" {
+		t.Errorf("envelope metadata VIP mode = %q, want arp for a VIP with no bgp", env.Metadata.VIPMode)
+	}
 	if want := []string{"10.0.0.11"}; !slices.Equal(env.Metadata.EtcdEndpoints, want) {
 		t.Errorf("envelope metadata etcd endpoints = %q, want %q — the addresses a joiner dials move into the authenticated metadata",
 			env.Metadata.EtcdEndpoints, want)
@@ -560,6 +564,35 @@ func TestUploadPublishesTheVersionedEnvelope(t *testing.T) {
 	uploadedFilesMatch(t, decryptedFlatMap(t, sec, "certs", k2), uploaded)
 }
 
+// A control plane that announces the VIP over BGP publishes that mode, so a
+// joiner configured for ARP is refused; its peering is its own and is not
+// published.
+func TestUploadPublishesTheVIPMode(t *testing.T) {
+	cs := uploadFixture(t)
+	controlPlaneStateDir(t)
+	st := &nodestate.NodeState{Role: "controller", Hostname: "cp1", VIP: nodestate.VIP{Address: "10.0.0.10", BGP: true,
+		BGPPeering: nodestate.BGPPeering{LocalASN: 64512, Peers: []nodestate.BGPPeer{{Address: "10.0.0.1", ASN: 64500}}}}}
+	if err := nodestate.SaveState(st); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+	k := mustKey(t)
+	if err := UploadCerts(k, tokenOwner("bootstrap-token-abc123", "uid-token-1"), nil); err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	sec := uploadedCertsSecret(t, cs)
+	env := decryptedEnvelope(t, sec, grantEntryName("abc123"), k)
+	if env.Metadata.VIP != "10.0.0.10" || env.Metadata.VIPMode != "bgp" {
+		t.Errorf("envelope metadata VIP %q mode %q, want 10.0.0.10 over bgp", env.Metadata.VIP, env.Metadata.VIPMode)
+	}
+	raw, err := decrypt(k, sec.Data[grantEntryName("abc123")])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "64500") || strings.Contains(string(raw), "bgpPeering") {
+		t.Error("the envelope carries this control plane's BGP peering; peering is per node")
+	}
+}
+
 // TestUploadPublishesTheVersionedEnvelope/no_VIP rows: the VIP metadata is
 // what the uploading control plane has recorded, and its absence is metadata
 // absence, never an upload failure.
@@ -572,8 +605,8 @@ func TestUploadPublishesTheVersionedEnvelopeWithoutAVIP(t *testing.T) {
 			t.Fatalf("upload: %v", err)
 		}
 		env := decryptedEnvelope(t, uploadedCertsSecret(t, cs), grantEntryName("abc123"), k)
-		if env.Metadata.VIP != "" {
-			t.Errorf("envelope metadata VIP = %q, want none recorded", env.Metadata.VIP)
+		if env.Metadata.VIP != "" || env.Metadata.VIPMode != "" {
+			t.Errorf("envelope metadata VIP = %q mode %q, want none recorded", env.Metadata.VIP, env.Metadata.VIPMode)
 		}
 	})
 	t.Run("a control plane with no saved node state still uploads", func(t *testing.T) {
@@ -744,6 +777,7 @@ func TestDownloadCertsDecryptsTheGrantsOwnEntry(t *testing.T) {
 		env.Metadata.EtcdEndpoints = []string{"10.0.0.11"}
 		env.Metadata.CarriesAtRestKey = true
 		env.Metadata.VIP = "10.0.0.10"
+		env.Metadata.VIPMode = "bgp"
 		env.Files = uploaded
 		sec := &corev1.Secret{
 			// The annotation carries a list that is NOT the cluster's: the
@@ -766,8 +800,8 @@ func TestDownloadCertsDecryptsTheGrantsOwnEntry(t *testing.T) {
 		if !slices.Equal(grant.Published, []string{"10.0.0.11"}) {
 			t.Errorf("grant etcd endpoints = %v, want the envelope's authenticated [10.0.0.11], not the annotation's 192.0.2.99", grant.Published)
 		}
-		if grant.VIP != "10.0.0.10" {
-			t.Errorf("grant VIP = %q, want the authenticated metadata's 10.0.0.10", grant.VIP)
+		if grant.VIP != "10.0.0.10" || grant.VIPMode != "bgp" {
+			t.Errorf("grant VIP = %q mode %q, want the authenticated metadata's 10.0.0.10 over bgp", grant.VIP, grant.VIPMode)
 		}
 		if grant.Generation != 1 {
 			t.Errorf("grant generation = %d, want the envelope's 1", grant.Generation)
@@ -803,7 +837,7 @@ func TestDownloadCertsDecryptsTheGrantsOwnEntry(t *testing.T) {
 		if !slices.Equal(grant.Published, []string{"10.0.0.11"}) {
 			t.Errorf("grant etcd endpoints = %v, want the legacy annotation's [10.0.0.11]", grant.Published)
 		}
-		if grant.VIP != "" || grant.Generation != 0 {
+		if grant.VIP != "" || grant.VIPMode != "" || grant.Generation != 0 {
 			t.Errorf("grant metadata = VIP %q generation %d, want none from a legacy bundle", grant.VIP, grant.Generation)
 		}
 		if grant.CarriedKey {

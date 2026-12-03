@@ -318,6 +318,11 @@ the other nodes depends on your network:
 The table covers IPv4 and the Cilium configuration Stratum ships, a VXLAN tunnel
 with kube-proxy replacement.
 
+A control plane that announces the VIP over BGP (`spec.vip.bgp`) also opens
+TCP 179, or each peer's `port`, from its node IP to its routers. kube-vip does
+not listen on 179. See
+[Announce the VIP over BGP](../cluster-admin/high-availability.md#announce-the-vip-over-bgp).
+
 A control-plane join checks port 2380. If the existing control planes cannot
 reach the joining node on it, the join removes the etcd member it added and
 stops. See [If the join refuses](../cluster-admin/high-availability.md#if-the-join-refuses).
@@ -533,6 +538,15 @@ refuses a kubeconfig for another cluster, because it publishes this control
 plane's CA and certificates into the cluster the kubeconfig names. If RBAC
 itself is broken, run it as root with
 `--kubeconfig /var/lib/stratum/kubeconfig/super-admin.conf`.
+
+Run `stratum token create` as root on a control plane. It reads this node's
+state, and checks the kubeconfig against this node's own cluster through the
+node's admin kubeconfig. The kubeconfig decides only whose role the API server
+checks. `sudo` resets the environment, so name your own kubeconfig:
+
+```console
+$ sudo /usr/local/bin/stratum token create --kubeconfig ~/.kube/config
+```
 
 A worker reads only its node IP, `spec.selinux` and `spec.node` from
 `/etc/stratum/config.yaml`. Do not copy a control plane's file to a worker; see

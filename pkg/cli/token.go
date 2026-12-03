@@ -90,7 +90,9 @@ func newTokenCreateCommand() *cobra.Command {
 		Long: "Mints a join token and prints the join command for a new node.\n" +
 			"It acts through --kubeconfig, else $KUBECONFIG, else ~/.kube/config, else this control plane's\n" +
 			"admin.conf, so the API server checks the person who runs it against their own role. It refuses a\n" +
-			"kubeconfig for another cluster, because it publishes this node's CA and certificates.",
+			"kubeconfig for another cluster, because it publishes this node's CA and certificates.\n" +
+			"Run it as root on a control plane. sudo resets the environment, so name your own kubeconfig\n" +
+			"with --kubeconfig.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if ttl < 0 {
@@ -136,8 +138,8 @@ func newTokenCreateCommand() *cobra.Command {
 			return callerRefused(err, kubeconfig, tokenAdminRole)
 		},
 	}
-	addCallerKubeconfigFlag(cmd, &kubeconfig)
 	fs := cmd.Flags()
+	fs.StringVar(&kubeconfig, "kubeconfig", "", callerKubeconfigUsage)
 	fs.StringVar(&server, "server", "", "apiserver URL joiners will use (default: the cluster's VIP when one is configured, else this node's address)")
 	fs.BoolVar(&controlPlane, "control-plane", false, "mint a control-plane join token instead: it can read the shared certs, so this uploads them and prints only the HA join command (mint a separate token for workers)")
 	fs.DurationVar(&ttl, "ttl", token.DefaultTokenTTL, "token lifetime before it is auto-removed (e.g. 24h, 168h); 0 mints a NON-EXPIRING token (opt-in)")
@@ -189,7 +191,7 @@ func newTokenListCommand() *cobra.Command {
 			return nil
 		},
 	}
-	addCallerKubeconfigFlag(cmd, &kubeconfig)
+	cmd.Flags().StringVar(&kubeconfig, "kubeconfig", "", callerKubeconfigUsage)
 	return cmd
 }
 

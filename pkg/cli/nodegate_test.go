@@ -248,6 +248,27 @@ func TestNodeGateRefusalNamesTheKubeconfigAndTheRemedy(t *testing.T) {
 	}
 }
 
+// TestCallerRefusalOfACredentialIsNotARoleProblem: an API server that does
+// not accept the credentials, as with an expired certificate, answers 401.
+// The refusal names the kubeconfig and says to renew them, not to change role
+// or break glass.
+func TestCallerRefusalOfACredentialIsNotARoleProblem(t *testing.T) {
+	err := callerRefused(apierrors.NewUnauthorized("Unauthorized"), "/home/bob/bob.conf", nodeUpdaterRole)
+	if !apierrors.IsUnauthorized(err) {
+		t.Fatalf("callerRefused = %v, want the API server's Unauthorized", err)
+	}
+	for _, want := range []string{"/home/bob/bob.conf", "renew an expired certificate"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refused with %q, want it to name %s", err, want)
+		}
+	}
+	for _, not := range []string{"stratum:operator-l2", version.SuperAdminConf()} {
+		if strings.Contains(err.Error(), not) {
+			t.Errorf("refused with %q, which names %s, though the role is not the problem", err, not)
+		}
+	}
+}
+
 // TestNodeGateSaysHowToGiveAKubeconfig: a kubeconfig that does not load, as
 // admin.conf does not for a person who is not root, names the remedy.
 func TestNodeGateSaysHowToGiveAKubeconfig(t *testing.T) {

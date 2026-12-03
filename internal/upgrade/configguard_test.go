@@ -273,6 +273,65 @@ func TestUpgradeRefusesAControlPlaneWhoseConfigTheUpgradedBuildRefuses(t *testin
 	}
 }
 
+// A control plane whose config still says `bgp: true`, which earlier builds
+// accepted and this one refuses, is refused before anything changes, with the
+// block to write in its place.
+func TestUpgradeRefusesAControlPlaneWithTheLegacyBGPSwitch(t *testing.T) {
+	resumeFixture(t)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	writeFile(t, cfg, "spec:\n  vip:\n    address: 10.0.0.20\n    bgp: true\n", 0o600)
+	writeFile(t, filepath.Join(version.K8sConfDir, "node.yaml"), "role: controller\n", 0o600)
+	writeFile(t, stratumInstallPath, "installed", 0o755)
+	swap(t, &unitArgv, func() ([]string, error) {
+		return []string{stratumInstallPath, "up", "--config", cfg}, nil
+	})
+	if err := writeUpgradeMarker(io.Discard, upgradeMarker{TS: resumeTS, Target: "v1.37.8"}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := UpgradeNode(io.Discard, NodeOptions{})
+	for _, want := range []string{"--config " + cfg, "bgp: true is no longer accepted", "localASN", "nothing was changed"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error missing %q: %v", want, err)
+		}
+	}
+	if got, err := os.ReadFile(stratumInstallPath); err != nil || string(got) != "installed" {
+		t.Errorf("installed stratum after the refusal = %q, %v; want it untouched", got, err)
+	}
+}
+
+// A control plane whose config has a spec.vip.bgp block is not rolled back
+// onto a stratum that refuses the block: it would never start again. The
+// refusal comes before anything is restored, and names the fix; without the
+// block the rollback goes ahead.
+func TestRollbackRefusesAControlPlaneWithABGPBlock(t *testing.T) {
+	resumeFixture(t)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	writeFile(t, cfg, "spec:\n  vip:\n    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n"+
+		"      peers: [{address: 10.0.0.1, asn: 64500}]\n", 0o600)
+	writeFile(t, filepath.Join(version.K8sConfDir, "node.yaml"), "role: controller\n", 0o600)
+	writeFile(t, stratumInstallPath, "installed", 0o755)
+	swap(t, &unitArgv, func() ([]string, error) {
+		return []string{stratumInstallPath, "up", "--config", cfg}, nil
+	})
+	interruptedAt(t, "v1.37.8")
+
+	err := RollbackNode(io.Discard, RollbackOptions{})
+	for _, want := range []string{"--config " + cfg, "spec.vip.bgp block", "Remove spec.vip.bgp", "nothing was changed"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error missing %q: %v", want, err)
+		}
+	}
+	if got, err := os.ReadFile(stratumInstallPath); err != nil || string(got) != "installed" {
+		t.Errorf("installed stratum after the refusal = %q, %v; want it untouched", got, err)
+	}
+
+	writeFile(t, cfg, "spec:\n  vip:\n    address: 10.0.0.20\n", 0o600)
+	if err := RollbackNode(io.Discard, RollbackOptions{DryRun: true}); err != nil && strings.Contains(err.Error(), "spec.vip.bgp") {
+		t.Errorf("without the block the rollback is not refused for it: %v", err)
+	}
+}
+
 // TestRestartConfigMissingResolvesARelativeUnitPathFromRoot: systemd starts
 // the service in /, so a relative --config an older build wrote names a file
 // under /, not under the upgrade's own working directory.
