@@ -68,6 +68,20 @@ else
   pass "the agent left out the interface the device list does not name"
 fi
 
+# The agent serves its metrics on the node IP, where an external collector
+# scrapes them.
+node_ip=$($K get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+agent_metrics() {
+  python3 -c 'import sys, urllib.request
+sys.stdout.write(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())' "http://$node_ip:9962/metrics"
+}
+serves_agent_metrics() { agent_metrics 2>/dev/null | grep -q '^cilium_'; }
+if wait_for "the agent serves metrics on the node IP" 120 serves_agent_metrics; then
+  pass "the agent serves cilium_ metrics on $node_ip:9962"
+else
+  fail "no cilium_ metric from http://$node_ip:9962/metrics: $(agent_metrics 2>&1 | tail -n 3)"
+fi
+
 # A hand edit is overwritten: the operator applies the rendered manifest
 # again, and a restarted operator re-applies everything at once.
 $K -n kube-system patch configmap cilium-config --type merge -p '{"data":{"mtu":"1300"}}' >/dev/null
