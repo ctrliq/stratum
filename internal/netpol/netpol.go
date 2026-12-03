@@ -62,6 +62,8 @@ var policyCRDs = []string{
 
 var crdResource = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
 
+var ccnpResource = schema.GroupVersionResource{Group: "cilium.io", Version: "v2", Resource: "ciliumclusterwidenetworkpolicies"}
+
 // State is what Render needs from the cluster.
 type State struct {
 	// CRDsReady reports that both of Cilium's policy CRDs exist and are
@@ -71,6 +73,9 @@ type State struct {
 	SettingsFound bool
 	// DefaultDeny are the namespaces the ConfigMap lists, sorted.
 	DefaultDeny []string
+	// AppliedDeny are the namespaces the default deny now in the cluster
+	// selects, sorted; nil when there is none.
+	AppliedDeny []string
 	// Namespaces are the base services' namespaces that exist.
 	Namespaces map[string]bool
 }
@@ -346,13 +351,29 @@ func Render(s State) (files map[string][]byte, hold bool, err error) {
 			return nil, false, err
 		}
 	}
-	if len(listed) > 0 {
+	// A namespace keeps its allow while the deny in the cluster still
+	// selects it, not only while it is listed. A pass applies before it
+	// prunes, and prunes in the order objects were recorded, allows before
+	// the deny: dropping a namespace's allow in the pass that drops it from
+	// the deny would close traffic inside it until the deny's delete lands,
+	// and for as long as that delete keeps failing. Kept, the allow goes on
+	// the pass after the deny has let the namespace go.
+	allowed := slices.Clone(listed)
+	for _, ns := range s.AppliedDeny {
+		if len(validation.IsDNS1123Label(ns)) == 0 {
+			allowed = append(allowed, ns)
+		}
+	}
+	allowed = slices.Compact(slices.Sorted(slices.Values(allowed)))
+	if len(allowed) > 0 {
 		// The allows first, the deny last: see fileDefaultDeny.
 		var policies []policy
-		for _, ns := range listed {
+		for _, ns := range allowed {
 			policies = append(policies, sameNamespacePolicy(ns))
 		}
-		policies = append(policies, defaultDenyPolicy(listed))
+		if len(listed) > 0 {
+			policies = append(policies, defaultDenyPolicy(listed))
+		}
 		if files[fileDefaultDeny], err = marshal(policies...); err != nil {
 			return nil, false, err
 		}
@@ -397,6 +418,9 @@ func readState(ctx context.Context, dyn dynamic.Interface, cs kubernetes.Interfa
 	}
 	s.SettingsFound = true
 	s.DefaultDeny = slices.Compact(slices.Sorted(slices.Values(addons.ParseNetworkPolicyDefaultDeny(cm.Data[addons.NetworkPolicyDefaultDenyKey]))))
+	if s.AppliedDeny, err = appliedDeny(ctx, dyn); err != nil {
+		return State{}, err
+	}
 
 	// Only the base services' namespaces are read, each by name: the default
 	// deny and its allows are cluster-wide and need none to exist.
@@ -414,6 +438,33 @@ func readState(ctx context.Context, dyn dynamic.Interface, cs kubernetes.Interfa
 		}
 	}
 	return s, nil
+}
+
+// appliedDeny is the namespaces the default deny in the cluster selects, from
+// its selector's namespace In expression; nil when there is no deny.
+func appliedDeny(ctx context.Context, dyn dynamic.Interface) ([]string, error) {
+	ccnp, err := dyn.Resource(ccnpResource).Get(ctx, defaultDeny, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read %s %s: %w", kindCCNP, defaultDeny, err)
+	}
+	exprs, _, _ := unstructured.NestedSlice(ccnp.Object, "spec", "endpointSelector", "matchExpressions")
+	var out []string
+	for _, e := range exprs {
+		m, _ := e.(map[string]any)
+		if m["key"] != namespaceKey || m["operator"] != "In" {
+			continue
+		}
+		values, _ := m["values"].([]any)
+		for _, v := range values {
+			if ns, ok := v.(string); ok {
+				out = append(out, ns)
+			}
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(out))), nil
 }
 
 // established reports whether the CRD exists and the API server serves it.

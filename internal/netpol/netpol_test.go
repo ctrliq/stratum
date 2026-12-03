@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -653,5 +654,86 @@ func TestReadStateReportsWhatItCouldNotRead(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "boom") || !reflect.DeepEqual(got, State{}) {
 			t.Errorf("with %s %s failing, readState = %+v, %v; want the error and no state to render from", tc.verb, tc.resource, got, err)
 		}
+	}
+}
+
+// namesIn is the kind and name of every policy in files, in file order.
+func namesIn(t *testing.T, files map[string][]byte) []string {
+	t.Helper()
+	var out []string
+	for _, p := range policiesIn(t, files) {
+		out = append(out, p.Kind+"/"+p.Metadata.Name)
+	}
+	return out
+}
+
+// A namespace keeps its allow until the deny in the cluster no longer selects
+// it. The pass prunes allows before the deny, so dropping both at once would
+// close traffic inside the namespace until the deny's delete lands.
+func TestAnAllowOutlivesTheDenyThatCoversItsNamespace(t *testing.T) {
+	base := State{CRDsReady: true, SettingsFound: true}
+	for _, tc := range []struct {
+		name            string
+		listed, applied []string
+		want            []string
+	}{
+		{"turned off: the allows stay, the deny goes", nil, []string{"tenant-a", "tenant-b"},
+			[]string{kindCCNP + "/" + sameNamespace + "tenant-a", kindCCNP + "/" + sameNamespace + "tenant-b"}},
+		{"turned off, the deny gone: nothing", nil, nil, nil},
+		{"one namespace dropped: its allow stays a pass", []string{"tenant-a"}, []string{"tenant-a", "tenant-b"},
+			[]string{kindCCNP + "/" + sameNamespace + "tenant-a", kindCCNP + "/" + sameNamespace + "tenant-b", kindCCNP + "/" + defaultDeny}},
+		{"one namespace added: its allow lands with the deny", []string{"tenant-a", "tenant-b"}, []string{"tenant-a"},
+			[]string{kindCCNP + "/" + sameNamespace + "tenant-a", kindCCNP + "/" + sameNamespace + "tenant-b", kindCCNP + "/" + defaultDeny}},
+		{"a hand-edited deny's bad name is ignored", nil, []string{"Not_A_Namespace", "tenant-a"},
+			[]string{kindCCNP + "/" + sameNamespace + "tenant-a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := base
+			s.DefaultDeny, s.AppliedDeny = tc.listed, tc.applied
+			if got := namesIn(t, mustRender(t, s)); !slices.Equal(got, tc.want) {
+				t.Errorf("rendered %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// The deny the cluster applied selects only what is still listed.
+	files := mustRender(t, State{CRDsReady: true, SettingsFound: true, DefaultDeny: []string{"tenant-a"}, AppliedDeny: []string{"tenant-a", "tenant-b"}})
+	for _, p := range policiesIn(t, files) {
+		if p.Metadata.Name == defaultDeny {
+			if got := p.Spec.EndpointSelector.MatchExpressions[0].Values; !slices.Equal(got, []string{"tenant-a"}) {
+				t.Errorf("the deny selects %v, want only the listed tenant-a", got)
+			}
+		}
+	}
+}
+
+// readState reads the namespaces the deny in the cluster selects.
+func TestReadStateReadsTheAppliedDeny(t *testing.T) {
+	deny := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cilium.io/v2",
+		"kind":       kindCCNP,
+		"metadata":   map[string]any{"name": defaultDeny},
+		"spec": map[string]any{"endpointSelector": map[string]any{"matchExpressions": []any{
+			map[string]any{"key": namespaceKey, "operator": "In", "values": []any{"tenant-b", "tenant-a"}},
+		}}},
+	}}
+	scheme := runtime.NewScheme()
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+		ccnpResource: "CiliumClusterwideNetworkPolicyList",
+		crdResource:  "CustomResourceDefinitionList",
+	}, append(readyCRDs(), deny)...)
+	got, err := readState(context.Background(), dyn, fake.NewClientset(settings("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.AppliedDeny, []string{"tenant-a", "tenant-b"}) || len(got.DefaultDeny) != 0 {
+		t.Errorf("readState = %+v, want the applied deny's tenant-a and tenant-b and nothing listed", got)
+	}
+	// And with no deny in the cluster, nothing applied.
+	got, err = readState(context.Background(), dynfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+		ccnpResource: "CiliumClusterwideNetworkPolicyList",
+		crdResource:  "CustomResourceDefinitionList",
+	}, readyCRDs()...), fake.NewClientset(settings("tenant-a")))
+	if err != nil || got.AppliedDeny != nil {
+		t.Errorf("with no deny in the cluster, readState = %+v, %v", got, err)
 	}
 }

@@ -521,9 +521,11 @@ $ kubectl -n kube-system get configmap stratum-network-policy -o yaml
 ### Turn the default deny off
 
 Remove `spec.networkPolicy` from the config file on every control plane, then
-restart `stratum up` on each. The operator deletes `stratum-default-deny` and
-every `stratum-allow-same-namespace-<namespace>` policy. The policies for the
-cluster's own services stay.
+restart `stratum up` on each. The operator deletes `stratum-default-deny`
+first, and each `stratum-allow-same-namespace-<namespace>` policy on its next
+pass, about 20 seconds later, so traffic inside a namespace is never cut off
+while the deny still covers it. The same goes for one namespace removed from
+the list. The policies for the cluster's own services stay.
 
 Policies you created yourself stay too, and they still restrict the pods they
 select to what they allow. With the namespace's
