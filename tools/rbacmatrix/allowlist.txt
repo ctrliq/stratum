@@ -21,4 +21,4 @@ internal/operator/dashboard.go 1 c500e6260ae1 the dashboard's serving certificat
 internal/operator/webhookdeploy.go 1 991a12498cdf the admission webhook's serving certificate, not a client identity
 internal/pki/etcdprobe.go 1 a3b201b9884e the in-memory etcd probe certificate: a hand row
 internal/pki/pki.go 13 63618a74ab71 the CA subjects, and the leaves of NodeLeafSpecs, rendered as certificates
-internal/token/token.go 7 725ddc4f03c6 the bootstrap and cluster-info RBAC, rules and subjects, rendered with token.RBAC
+internal/token/token.go 8 2d918bc961a1 the bootstrap and cluster-info RBAC, rules and subjects, rendered with token.RBAC

@@ -559,19 +559,18 @@ func ensureBootstrapRBAC(ctx context.Context, crbs k8sutil.NodeClientBindingAPI)
 func bootstrapBindings() []*rbacv1.ClusterRoleBinding {
 	return []*rbacv1.ClusterRoleBinding{
 		// bootstrappers may create CSRs
-		crb("stratum-node-bootstrapper", "system:node-bootstrapper",
-			rbacv1.Subject{Kind: "Group", Name: k8sutil.BootstrapGroup, APIGroup: rbacv1.GroupName}),
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "stratum-node-bootstrapper"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "system:node-bootstrapper"},
+			Subjects:   []rbacv1.Subject{{Kind: "Group", Name: k8sutil.BootstrapGroup, APIGroup: rbacv1.GroupName}},
+		},
 		// auto-renew node-client certs for already-joined nodes
-		crb("stratum-csr-renewal", "system:certificates.k8s.io:certificatesigningrequests:selfnodeclient",
-			rbacv1.Subject{Kind: "Group", Name: "system:nodes", APIGroup: rbacv1.GroupName}),
-	}
-}
-
-func crb(name, clusterRole string, subj rbacv1.Subject) *rbacv1.ClusterRoleBinding {
-	return &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: clusterRole},
-		Subjects:   []rbacv1.Subject{subj},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "stratum-csr-renewal"},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole",
+				Name: "system:certificates.k8s.io:certificatesigningrequests:selfnodeclient"},
+			Subjects: []rbacv1.Subject{{Kind: "Group", Name: "system:nodes", APIGroup: rbacv1.GroupName}},
+		},
 	}
 }
 

@@ -38,7 +38,7 @@ func skipDir(rel, name string) bool {
 		slices.Contains(skipDirs, name) || slices.Contains(topSkipDirs, rel))
 }
 
-var yamlKind = regexp.MustCompile(`"?kind"?\s*:\s*"?(ServiceAccount|ClusterRole|Role|ClusterRoleBinding|RoleBinding)\b`)
+var yamlKind = regexp.MustCompile(`["']?kind["']?\s*:\s*["']?(ServiceAccount|ClusterRole|Role|ClusterRoleBinding|RoleBinding)\b`)
 
 // identityTypes are the composite literals that define an RBAC object, a grant or a certificate
 // subject, as <import path>.<type>, so an import alias cannot hide one.
@@ -51,7 +51,18 @@ var identityTypes = map[string]bool{
 }
 
 // hit is one definition: where it is, and its source text with white space collapsed.
-type hit struct{ at, text string }
+type hit struct {
+	at, text string
+	// object marks a whole RBAC object built in Go, which its package's RBAC() must return.
+	object bool
+}
+
+// objectTypes are the identityTypes that are whole objects, not a rule, a subject or a certificate.
+var objectTypes = map[string]bool{
+	"k8s.io/api/rbac/v1.Role": true, "k8s.io/api/rbac/v1.ClusterRole": true,
+	"k8s.io/api/rbac/v1.RoleBinding": true, "k8s.io/api/rbac/v1.ClusterRoleBinding": true,
+	"k8s.io/api/core/v1.ServiceAccount": true,
+}
 
 func places(hits []hit) string {
 	at := make([]string, len(hits))
@@ -121,7 +132,7 @@ func scanGo(rel string, src []byte) ([]hit, error) {
 	}
 	var out []hit
 	at := func(n ast.Node, text string) {
-		out = append(out, hit{fmt.Sprintf("%s:%d", rel, fset.Position(n.Pos()).Line), strings.Join(strings.Fields(text), " ")})
+		out = append(out, hit{at: fmt.Sprintf("%s:%d", rel, fset.Position(n.Pos()).Line), text: strings.Join(strings.Fields(text), " ")})
 	}
 	textOf := func(n ast.Node) string {
 		return string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
@@ -162,6 +173,7 @@ func scanGo(rel string, src []byte) ([]hit, error) {
 		return false
 	}
 	identity := func(name string) bool { return identityTypes[name] }
+	object := func(name string) bool { return objectTypes[name] }
 	pkixName := func(name string) bool { return name == "crypto/x509/pkix.Name" }
 
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -172,12 +184,14 @@ func scanGo(rel string, src []byte) ([]hit, error) {
 			}
 			if is(n.Type, identity) || is(n.Type, pkixName) && hasField(n, "CommonName") {
 				at(n, textOf(n))
+				out[len(out)-1].object = is(n.Type, object)
 			}
 			// Elements of []T{{...}} carry no type of their own.
 			if a, ok := n.Type.(*ast.ArrayType); ok && is(a.Elt, identity) {
 				for _, e := range n.Elts {
 					if c, ok := e.(*ast.CompositeLit); ok && c.Type == nil {
 						at(c, textOf(c))
+						out[len(out)-1].object = is(a.Elt, object)
 					}
 				}
 			}
@@ -215,7 +229,7 @@ func scanYAML(t *testing.T, path, rel string) []hit {
 	s.Buffer(make([]byte, 1<<20), 1<<20)
 	for n := 1; s.Scan(); n++ {
 		if yamlKind.MatchString(s.Text()) {
-			out = append(out, hit{fmt.Sprintf("%s:%d", rel, n), strings.TrimSpace(s.Text())})
+			out = append(out, hit{at: fmt.Sprintf("%s:%d", rel, n), text: strings.TrimSpace(s.Text())})
 		}
 	}
 	return out
@@ -276,6 +290,51 @@ func TestNoUnlistedIdentityInSource(t *testing.T) {
 		if _, ok := hits[file]; !ok {
 			t.Errorf("%s lists %s, which no longer defines an identity: remove the entry", allowlistPath, file)
 		}
+	}
+}
+
+// A new object in a listed file must reach the page, not only the allowlist.
+func TestEveryObjectBuiltInGoIsRendered(t *testing.T) {
+	var built []hit
+	for _, found := range scan(t) {
+		for _, h := range found {
+			if h.object {
+				built = append(built, h)
+			}
+		}
+	}
+	slices.SortFunc(built, func(a, b hit) int { return strings.Compare(a.at, b.at) })
+	returned := 0
+	for _, objs := range builtInGo() {
+		returned += len(objs)
+	}
+	if len(built) != returned {
+		t.Errorf("Go code builds %d RBAC objects (%s), but the RBAC() functions of k8sutil, token and ha return %d. "+
+			"Return every object from its package's RBAC(), so the generated section of %s shows it and it needs a row",
+			len(built), places(built), returned, pagePath)
+	}
+}
+
+func TestScanFindsQuotedKinds(t *testing.T) {
+	for _, line := range []string{
+		`kind: ClusterRole`, `kind: "ClusterRole"`, `kind: 'ClusterRole'`,
+		`'kind': ClusterRole`, `"kind": "ClusterRole"`, `'kind' : 'RoleBinding'`,
+	} {
+		p := filepath.Join(t.TempDir(), "m.yaml")
+		if err := os.WriteFile(p, []byte("apiVersion: rbac.authorization.k8s.io/v1\n"+line+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := scanYAML(t, p, "m.yaml"); len(got) != 1 {
+			t.Errorf("a manifest with %s: %d definitions found, want 1", line, len(got))
+		}
+		src := "package p\n\nconst m = " + strconv.Quote("metadata:\n  name: x\n"+line+"\n") + "\n"
+		got, err := scanGo("internal/p/p.go", []byte(src))
+		if err != nil || len(got) != 1 {
+			t.Errorf("a Go string with %s: %+v, %v; want 1 definition", line, got, err)
+		}
+	}
+	if got, _ := scanGo("internal/p/p.go", []byte("package p\n\nconst m = \"kind: Deployment\"\n")); len(got) != 0 {
+		t.Errorf("kind: Deployment counted as an identity: %+v", got)
 	}
 }
 

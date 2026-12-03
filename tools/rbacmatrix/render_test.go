@@ -56,10 +56,15 @@ var thirdParty = []struct {
 	{"local-path", "docker.io/rancher/local-path-provisioner", addons.RenderLocalPath},
 }
 
+// builtInGo are the RBAC objects Stratum builds in Go, by package.
+func builtInGo() [][]runtime.Object {
+	return [][]runtime.Object{k8sutil.RBAC(), token.RBAC(), ha.RBAC()}
+}
+
 func rendered(t *testing.T) ([]object, []component) {
 	t.Helper()
 	var out []object
-	for _, objs := range [][]runtime.Object{k8sutil.RBAC(), token.RBAC(), ha.RBAC()} {
+	for _, objs := range builtInGo() {
 		for _, o := range objs {
 			u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(o)
 			if err != nil {
