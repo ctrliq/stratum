@@ -84,6 +84,8 @@ type rootConfig struct {
 	clusterStacks []ClusterStack
 	// profiles are contributed by importers through WithProfiles. See profiles.go.
 	profiles []Profile
+	// defaultJoinTaints are set through WithDefaultJoinTaints. See jointaints.go.
+	defaultJoinTaints []string
 }
 
 // Option configures the root command returned by NewRootCommand.

@@ -929,9 +929,10 @@ func workerKubeletStart(ctx context.Context, st *NodeState) func(string) {
 // (NodeTaintsCheckPending). The kubelet applies registerWithTaints only when
 // it creates the Node, so a node reinstalled and joined again while its old
 // Node is still there re-registers onto that Node untainted, and takes
-// workloads its taints were to hold off. The kubelet may not taint its own
-// Node, so the warning names the fixes a control plane has. A check that
-// cannot read the Node stays pending for the next start.
+// workloads its taints were to hold off, until the operator holds it behind
+// the startup taint, which is the only taint it adds. The kubelet may not
+// taint its own Node, so the warning names the fixes a control plane has. A
+// check that cannot read the Node stays pending for the next start.
 func checkJoinedTaints(ctx context.Context, st *NodeState) {
 	if !st.NodeTaintsCheckPending {
 		return
@@ -958,7 +959,9 @@ func checkJoinedTaints(ctx context.Context, st *NodeState) {
 			fix = "hold it with `stratum node hold %[1]s --reason <why>`, which adds " + k8sutil.UnverifiedTaint + "=true:NoSchedule, " + fix + " for any other"
 		}
 		fmt.Fprintf(os.Stderr, "stratum: WARN: node %[1]s registered without its declared taints %[2]s: the kubelet applies them only when it creates "+
-			"the Node, and this join registered onto a Node that was already there, so nothing holds workloads off it. From a control plane, "+
+			"the Node, and this join registered onto a Node that was already there. The operator holds a node whose join was approved by hand "+
+			"behind "+k8sutil.UnverifiedTaint+"=true:NoSchedule, within half a minute of the approval, and adds no other taint. "+
+			"For a taint the Node still lacks then, from a control plane, "+
 			fix+", or delete the Node with `stratum kubectl delete node %[1]s` and restart "+
 			"this worker so it registers again with them\n", st.Hostname, strings.Join(missing, ", "))
 	}

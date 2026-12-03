@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
+	"strings"
 
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 )
 
 // nodeClientClaimLabel marks the ConfigMaps that hold node-name claims.
@@ -27,17 +30,50 @@ func nodeClientClaimName(nodeName string) string {
 // deleting the Node does not hand the name to the next join token.
 func registeredNodeOwner(n *corev1.Node) string { return "node/" + string(n.UID) }
 
-// nodeClientClaims lists the persistent claims as node name to owner.
-func nodeClientClaims(ctx context.Context, cs kubernetes.Interface) (map[string]string, error) {
+// rejoinHeldKey is the claim's record of the approved bootstrap CSRs whose
+// node this operator held: their UIDs, space-separated.
+const rejoinHeldKey = "rejoinHeldCSRUIDs"
+
+// nodeClientClaims lists the persistent claims as node name to owner, and the
+// CSR UIDs each claim records a rejoin hold for.
+func nodeClientClaims(ctx context.Context, cs kubernetes.Interface) (owners map[string]string, held map[string][]string, err error) {
 	list, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).List(ctx, metav1.ListOptions{LabelSelector: nodeClientClaimLabel + "=true"})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	owners := make(map[string]string, len(list.Items))
+	owners = make(map[string]string, len(list.Items))
+	held = map[string][]string{}
 	for _, cm := range list.Items {
 		owners[cm.Data["nodeName"]] = cm.Data["csrUID"]
+		if uids := strings.Fields(cm.Data[rejoinHeldKey]); len(uids) > 0 {
+			held[cm.Data["nodeName"]] = uids
+		}
 	}
-	return owners, nil
+	return owners, held, nil
+}
+
+// recordRejoinHold writes onto nodeName's claim that the node was held for
+// the CSR uid, and drops the UIDs of CSRs that are gone, which live reports.
+// It returns the record it wrote. A node cannot write the claim, and the
+// requester of a CSR cannot either, so neither can make a hold look done.
+func recordRejoinHold(ctx context.Context, cs kubernetes.Interface, nodeName, uid string, live func(string) bool) ([]string, error) {
+	client := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem)
+	var uids []string
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		claim, err := client.Get(ctx, nodeClientClaimName(nodeName), metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		uids = slices.DeleteFunc(strings.Fields(claim.Data[rejoinHeldKey]), func(u string) bool { return u == uid || !live(u) })
+		uids = append(uids, uid)
+		if claim.Data == nil {
+			claim.Data = map[string]string{}
+		}
+		claim.Data[rejoinHeldKey] = strings.Join(uids, " ")
+		_, err = client.Update(ctx, claim, metav1.UpdateOptions{})
+		return err
+	})
+	return uids, err
 }
 
 // reserveNodeClientName atomically assigns a node name to one CSR UID. A claim
