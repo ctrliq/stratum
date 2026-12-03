@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -45,7 +44,7 @@ const (
 	// RecordPrefix starts each record's name; the rest is the certificate's SHA-256, cut to 16 hex.
 	RecordPrefix = "stratum-user-cert-"
 	// MinTTL is the shortest lifetime the CSR API accepts.
-	MinTTL = 10 * time.Minute
+	MinTTL = k8sutil.UserCertMinSeconds * time.Second
 	// ApproveReason marks the approvals issue-user makes.
 	ApproveReason = "StratumIssueUser"
 	// MaxRecords bounds how many records List reads before it refuses.
@@ -144,11 +143,9 @@ func MaxTTL(ctx context.Context, cs kubernetes.Interface) (time.Duration, error)
 	if err != nil {
 		return 0, fmt.Errorf("read %s/%s: %w", metav1.NamespaceSystem, k8sutil.UserCertConfigMap, err)
 	}
-	v := cm.Data[k8sutil.UserCertMaxKey]
-	n, err := strconv.ParseInt(v, 10, 32)
-	if err != nil || n < int64(MinTTL/time.Second) {
-		return 0, fmt.Errorf("%s/%s %s is %q, want whole seconds of at least %d",
-			metav1.NamespaceSystem, k8sutil.UserCertConfigMap, k8sutil.UserCertMaxKey, v, int64(MinTTL/time.Second))
+	n, err := k8sutil.ParseUserCertMax(cm.Data[k8sutil.UserCertMaxKey])
+	if err != nil {
+		return 0, fmt.Errorf("%s/%s %w", metav1.NamespaceSystem, k8sutil.UserCertConfigMap, err)
 	}
 	return time.Duration(n) * time.Second, nil
 }
@@ -230,8 +227,13 @@ func Issue(ctx context.Context, d Deps, r Request) (*Issued, error) {
 	}
 	cert, _ := parseCert(certPEM)
 	record := RecordName(cert)
-	if err := writeRecord(ctx, d, record, certPEM, r.IssuedBy); err != nil {
-		return nil, fmt.Errorf("record certificate %s: %w; no kubeconfig was written%s", serial(cert), err, abandon(d.Client, name, uid))
+	// Not cancelled by an interrupt, and deleted on any error: a create cut short can still land.
+	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	err = writeRecord(recordCtx, d, record, certPEM, r.IssuedBy)
+	cancelRecord()
+	if err != nil {
+		return nil, fmt.Errorf("record certificate %s: %w; no kubeconfig was written%s%s",
+			serial(cert), err, dropRecord(d.Client, record), abandon(d.Client, name, uid))
 	}
 	var created os.FileInfo
 	keyPEM, err := keyutil.MarshalPrivateKeyToPEM(key)

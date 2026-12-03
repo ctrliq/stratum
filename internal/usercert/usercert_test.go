@@ -519,7 +519,7 @@ func TestIssueWritesNoKubeconfigWhenTheRecordFails(t *testing.T) {
 	})
 	r := f.req("alice")
 	_, err := Issue(t.Context(), f.d, r)
-	if err == nil || !strings.Contains(err.Error(), "quota exceeded; no kubeconfig was written (the request was deleted)") ||
+	if err == nil || !strings.Contains(err.Error(), "quota exceeded; no kubeconfig was written (its record was deleted) (the request was deleted)") ||
 		!strings.Contains(err.Error(), "record certificate ") {
 		t.Fatalf("Issue = %v, want the record failure named and the request deleted", err)
 	}
@@ -528,6 +528,36 @@ func TestIssueWritesNoKubeconfigWhenTheRecordFails(t *testing.T) {
 	}
 	if n := len(f.csrs(t)); n != 0 {
 		t.Errorf("%d certificate requests left, want none", n)
+	}
+}
+
+func TestIssueDeletesARecordWhoseCreateAnswerWasLost(t *testing.T) {
+	f := newFixture(t)
+	lose := true
+	f.cs.PrependReactor("create", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if !lose {
+			return false, nil, nil
+		}
+		if err := f.cs.Tracker().Add(a.(k8stesting.CreateAction).GetObject()); err != nil {
+			t.Fatal(err)
+		}
+		return true, nil, errors.New("connection reset")
+	})
+	r := f.req("alice", "dev")
+	_, err := Issue(t.Context(), f.d, r)
+	if err == nil || !strings.Contains(err.Error(), "connection reset; no kubeconfig was written (its record was deleted) (the request was deleted)") {
+		t.Fatalf("Issue = %v, want the record and the request deleted", err)
+	}
+	cms, err := f.cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).List(t.Context(), metav1.ListOptions{LabelSelector: RecordLabel})
+	if err != nil || len(cms.Items) != 0 {
+		t.Errorf("records = %+v, %v; want none", cms.Items, err)
+	}
+	if n := len(f.csrs(t)); n != 0 {
+		t.Errorf("%d certificate requests left, want none", n)
+	}
+	lose = false
+	if _, err := Issue(t.Context(), f.d, f.req("bob", "dev")); err != nil {
+		t.Errorf("bob in the group of a certificate nobody holds: %v", err)
 	}
 }
 

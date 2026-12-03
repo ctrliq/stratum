@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"math"
 	"reflect"
 	"strconv"
 
@@ -21,11 +20,7 @@ import (
 	"github.com/ctrliq/stratum/internal/k8sutil"
 )
 
-const (
-	maxVariable = "max"
-	// minSeconds is the shortest lifetime the CSR API accepts.
-	minSeconds = 600
-)
+const maxVariable = "max"
 
 func policy() (*admissionregistrationv1.MutatingAdmissionPolicy, *admissionregistrationv1.MutatingAdmissionPolicyBinding, error) {
 	docs := bytes.Split(addons.RenderUserCertPolicy(), []byte("\n---\n"))
@@ -55,11 +50,6 @@ func maxIndex(p *admissionregistrationv1.MutatingAdmissionPolicy) int {
 	return -1
 }
 
-func parseSeconds(s string) (int, bool) {
-	n, err := strconv.Atoi(s)
-	return n, err == nil && n >= minSeconds && n <= math.MaxInt32
-}
-
 // maximum reads the admin's maximum, creating the ConfigMap with the default if it is absent.
 // A value it cannot use comes back as a warning instead.
 func maximum(ctx context.Context, cs kubernetes.Interface) (int, string, error) {
@@ -81,12 +71,11 @@ func maximum(ctx context.Context, cs kubernetes.Interface) (int, string, error) 
 	if !ok {
 		return 0, fmt.Sprintf("%s/%s has no %s", metav1.NamespaceSystem, k8sutil.UserCertConfigMap, k8sutil.UserCertMaxKey), nil
 	}
-	n, ok := parseSeconds(v)
-	if !ok {
-		return 0, fmt.Sprintf("%s/%s %s is %q, want whole seconds from %d to %d",
-			metav1.NamespaceSystem, k8sutil.UserCertConfigMap, k8sutil.UserCertMaxKey, v, minSeconds, math.MaxInt32), nil
+	n, err := k8sutil.ParseUserCertMax(v)
+	if err != nil {
+		return 0, fmt.Sprintf("%s/%s %s", metav1.NamespaceSystem, k8sutil.UserCertConfigMap, err), nil
 	}
-	return n, "", nil
+	return int(n), "", nil
 }
 
 // Ensure writes the admin's maximum into the shipped policy and restores the policy and binding.
@@ -121,8 +110,8 @@ func Ensure(ctx context.Context, cs kubernetes.Interface) (string, error) {
 				// Read on every attempt: a maximum another control plane wrote meanwhile is the one to keep.
 				maxSecs = k8sutil.DefaultUserCertMaxSeconds
 				if i := maxIndex(cur); i >= 0 {
-					if n, ok := parseSeconds(cur.Spec.Variables[i].Expression); ok {
-						maxSecs = n
+					if n, err := k8sutil.ParseUserCertMax(cur.Spec.Variables[i].Expression); err == nil {
+						maxSecs = int(n)
 					}
 				}
 				*wantMax = strconv.Itoa(maxSecs)
