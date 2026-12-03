@@ -318,6 +318,11 @@ the other nodes depends on your network:
 The table covers IPv4 and the Cilium configuration Stratum ships, a VXLAN tunnel
 with kube-proxy replacement.
 
+A control plane that announces the VIP over BGP (`spec.vip.bgp`) also opens
+TCP 179, or each peer's `port`, from its node IP to its routers. kube-vip does
+not listen on 179. See
+[Announce the VIP over BGP](../cluster-admin/high-availability.md#announce-the-vip-over-bgp).
+
 A control-plane join checks port 2380. If the existing control planes cannot
 reach the joining node on it, the join removes the etcd member it added and
 stops. See [If the join refuses](../cluster-admin/high-availability.md#if-the-join-refuses).

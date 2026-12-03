@@ -85,7 +85,7 @@ func TestPrepareKeepsFieldsAnotherWriterRecordedMidStart(t *testing.T) {
 		return choice, nil
 	}
 
-	returned, err := PrepareController(&ClusterConfig{Spec: Spec{VIP: VIP{Address: "10.0.0.254"}}}, "", release)
+	returned, err := PrepareController(&ClusterConfig{Spec: Spec{VIP: VIPConfig{Address: "10.0.0.254"}}}, "", release)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestPrepareDoesNotResurrectOwnedFieldsItClears(t *testing.T) {
 
 	stubSimpleAssembly(t)
 
-	if _, err := PrepareController(&ClusterConfig{Spec: Spec{VIP: VIP{Address: "10.0.0.10"}}}, "", release); err != nil {
+	if _, err := PrepareController(&ClusterConfig{Spec: Spec{VIP: VIPConfig{Address: "10.0.0.10"}}}, "", release); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
 
@@ -151,7 +151,7 @@ func TestPrepareDoesNotResurrectOwnedFieldsItClears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.VIP != (VIP{Address: "10.0.0.10"}) {
+	if !got.VIP.Equal(VIP{Address: "10.0.0.10"}) {
 		t.Errorf("saved VIP = %+v, want the config's address with the removed interface and BGP mode gone", got.VIP)
 	}
 	if got.Profile != "" || got.CIS {

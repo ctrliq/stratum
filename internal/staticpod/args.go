@@ -3,6 +3,7 @@ package staticpod
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/ctrliq/stratum/internal/enginesettings"
 	"github.com/ctrliq/stratum/internal/netcfg"
@@ -132,15 +133,57 @@ func kubeVipArgs(st *nodestate.NodeState) []string {
 		"--prometheusHTTPServer", "", // no metrics listener; nothing scrapes it yet
 		"--k8sConfigPath", version.KubeVipKubeconfig(),
 	}
+	if st.VIP.Peered() {
+		return append(args, kubeVipBGPArgs(st)...)
+	}
 	// No --interface: kube-vip auto-detects the default-gateway interface and
 	// monitors it. There is no flag for that — omitting it IS the flag.
 	if st.VIP.Interface != "" {
 		args = append(args, "--interface", st.VIP.Interface)
 	}
+	// BGP without peering is the state an earlier release wrote for
+	// `bgp: true`; its argv is kept so an upgrade does not restart kube-vip.
 	if st.VIP.BGP {
 		args = append(args, "--bgp")
 	} else {
 		args = append(args, "--arp")
+	}
+	return args
+}
+
+// kubeVipBGPArgs announces the VIP over BGP from this node. Only the lease
+// holder binds the VIP, on lo, and announces it as a /32. Peers are passed
+// in kube-vip's address:asn:password:multihop:port form, with no password;
+// --peerAddress is never used because it replaces the --bgppeers list.
+func kubeVipBGPArgs(st *nodestate.NodeState) []string {
+	b := st.VIP.BGPPeering
+	routerID := b.RouterID
+	if routerID == "" {
+		routerID = st.NodeIP
+	}
+	peers := make([]string, 0, len(b.Peers))
+	for _, p := range b.Peers {
+		port := p.Port
+		if port == 0 {
+			port = 179
+		}
+		peers = append(peers, fmt.Sprintf("%s:%d::%t:%d", p.Address, p.ASN, p.Multihop, port))
+	}
+	args := []string{
+		"--interface", "lo",
+		"--bgp",
+		"--localAS", fmt.Sprint(b.LocalASN),
+		"--bgpRouterID", routerID,
+		"--bgppeers", strings.Join(peers, ","),
+	}
+	if b.SourceAddress != "" {
+		args = append(args, "--sourceIP", b.SourceAddress)
+	}
+	if b.HoldTime != 0 {
+		args = append(args, "--bgpHoldTimer", fmt.Sprint(b.HoldTime))
+	}
+	if b.KeepaliveTime != 0 {
+		args = append(args, "--bgpKeepAliveInterval", fmt.Sprint(b.KeepaliveTime))
 	}
 	return args
 }
