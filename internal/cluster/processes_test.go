@@ -440,8 +440,8 @@ func sortedStacks(files map[string][]byte) []string {
 
 // TestWriteBundlesStagesEveryStackTheConfigAsksFor: the deployer prunes
 // what a stack stops declaring, so the staged set IS the cluster's add-on
-// set — the CRDs, the node-mark policy, Cilium and CoreDNS always,
-// local-path only while the config asks for it. Nothing pinned the set, so
+// set — the CRDs, the node-mark policy, Cilium, CoreDNS and the user roles
+// always, local-path only while the config asks for it. Nothing pinned the set, so
 // a render that drops a stack deletes its objects on the next pass with
 // every test green. CoreDNS must be the render for the node's own service
 // range and domain (10.43.0.10 is the tenth address of 10.43.0.0/16), and
@@ -462,6 +462,7 @@ func TestWriteBundlesStagesEveryStackTheConfigAsksFor(t *testing.T) {
 		"dashboard/dashboard.yaml",
 		"local-path/local-path.yaml",
 		"node-mark/node-mark-policy.yaml",
+		"user-roles/user-roles.yaml",
 	}
 
 	version.ManifestsDir = t.TempDir()
@@ -573,6 +574,7 @@ func TestWriteBundlesStagesTheSameStacksOnEveryControlPlane(t *testing.T) {
 		"dashboard/dashboard.yaml",
 		"local-path/local-path.yaml",
 		"node-mark/node-mark-policy.yaml",
+		"user-roles/user-roles.yaml",
 	}
 	for name, files := range map[string]map[string][]byte{"cp1": first, "cp2": second} {
 		if got := sortedStacks(files); !slices.Equal(got, want) {

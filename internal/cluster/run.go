@@ -239,7 +239,10 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 	if err := refuseRuntimeClassesWithoutTheOperator(cfg); err != nil {
 		return err
 	}
-	if err := refuseForeignRuntimeClassFiles(); err != nil {
+	if err := refuseForeignStackFiles(runtimeClassFile, addons.RuntimeClassHeader, "spec.runtimeClasses"); err != nil {
+		return err
+	}
+	if err := refuseForeignStackFiles(userRolesFile, addons.UserRolesHeader, "the user roles"); err != nil {
 		return err
 	}
 	// Cilium's apiserver address is left as a sentinel: the operator fills it
@@ -256,6 +259,7 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 		"node-mark/node-mark-policy.yaml": addons.RenderNodeMarkPolicy(),
 		"cilium/cilium.yaml":              addons.RenderCiliumStaged(cfg.Spec.Network.Cilium.Settings()),
 		"coredns/coredns.yaml":            addons.RenderCoreDNS(),
+		userRolesFile:                     addons.RenderUserRoles(),
 	}
 	if cfg.Spec.Storage.Default == addons.StorageLocalPath {
 		stacks[localPathFile] = addons.RenderLocalPath()
@@ -309,6 +313,7 @@ const (
 	localPathFile    = "local-path/local-path.yaml"
 	dashboardFile    = addons.DashboardStack + "/dashboard.yaml"
 	runtimeClassFile = addons.RuntimeClassStack + "/runtime-classes.yaml"
+	userRolesFile    = addons.UserRolesStack + "/user-roles.yaml"
 )
 
 // refuseOrphaningTheDashboard refuses spec.operator: false while the dashboard
@@ -345,14 +350,15 @@ func refuseRuntimeClassesWithoutTheOperator(cfg *ClusterConfig) error {
 		"`stratum kubectl get runtimeclass` no longer lists them, then turn the operator off")
 }
 
-// refuseForeignRuntimeClassFiles refuses a start while the runtime-classes
-// stack directory holds a manifest Stratum did not stage there: one other than
-// its runtime-classes.yaml, or one without RuntimeClassHeader. Earlier releases
-// staged nothing there, so an administrator may have dropped their own
-// RuntimeClasses in it, and this start would overwrite that file or remove it,
-// and the operator would then delete what it declares.
-func refuseForeignRuntimeClassFiles() error {
-	dir := filepath.Join(version.ManifestsDir, addons.RuntimeClassStack)
+// refuseForeignStackFiles refuses a start while the directory of own, the one
+// file of a bundled stack that earlier releases staged nothing in, holds a
+// manifest Stratum did not stage there: one other than own, or one without
+// header. An administrator may have dropped their own manifests in that
+// directory, and this start would overwrite that file or remove it, and the
+// operator would then delete what it declares. what names the stack's content
+// in the refusal.
+func refuseForeignStackFiles(own, header, what string) error {
+	dir := filepath.Join(version.ManifestsDir, filepath.Dir(own))
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -366,12 +372,12 @@ func refuseForeignRuntimeClassFiles() error {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		if path == filepath.Join(version.ManifestsDir, runtimeClassFile) {
+		if path == filepath.Join(version.ManifestsDir, own) {
 			b, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}
-			if strings.HasPrefix(string(b), addons.RuntimeClassHeader) {
+			if strings.HasPrefix(string(b), header) {
 				continue
 			}
 		}
@@ -380,10 +386,10 @@ func refuseForeignRuntimeClassFiles() error {
 	if len(foreign) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%s holds %s, which Stratum did not stage: Stratum now stages spec.runtimeClasses in that directory, "+
+	return fmt.Errorf("%s holds %s, which Stratum did not stage: Stratum now stages %s in that directory, "+
 		"and would overwrite or remove what is there, and the operator would then delete the objects it declares. "+
 		"Move them to a directory of their own under %s, which the operator applies as a stack of that name, and start again",
-		dir, strings.Join(foreign, ", "), version.ManifestsDir)
+		dir, strings.Join(foreign, ", "), what, version.ManifestsDir)
 }
 
 // removeStaleBundledFiles deletes files an earlier start staged under the
