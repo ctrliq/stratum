@@ -13,6 +13,11 @@ import (
 // PortsBetweenNodesDocs names the docs section that lists the ports between nodes.
 const PortsBetweenNodesDocs = `"Ports between nodes" in the Stratum installation docs`
 
+// APIExposureDocs names the docs section that limits the API server port to chosen networks.
+const APIExposureDocs = `"Limit who can reach the API server" in the Stratum installation docs`
+
+var apiServerPort = nodePort{"tcp", 6443, 6443}
+
 // NodePortRole selects the ports a node must admit from the other nodes.
 type NodePortRole int
 
@@ -81,14 +86,40 @@ var nodeIPInterface = func(ip netip.Addr) (string, netip.Prefix, error) {
 	return "", netip.Prefix{}, fmt.Errorf("no interface holds %s", ip)
 }
 
-// WarnClosedNodePorts prints one WARN line when firewalld may block the ports between nodes.
+// addressedInterfaces returns each interface that is up and holds an address other hosts can reach.
+var addressedInterfaces = func() ([]string, error) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, i := range ifs {
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := i.Addrs()
+		if err != nil {
+			continue
+		}
+		if slices.ContainsFunc(addrs, func(a net.Addr) bool {
+			ipn, ok := a.(*net.IPNet)
+			return ok && ipn.IP.IsGlobalUnicast()
+		}) {
+			names = append(names, i.Name)
+		}
+	}
+	return names, nil
+}
+
+// WarnClosedNodePorts prints a WARN line when firewalld may block the ports between nodes, and on
+// a control plane another when it admits the API server port on an interface without the node IP.
 func WarnClosedNodePorts(nodeIP, podCIDR string, role NodePortRole) {
-	run, where := runFirewall, nodeIPInterface
-	done := make(chan string, 1)
-	go func() { done <- checkNodePorts(run, where, nodeIP, podCIDR, role) }()
+	run, where, ifaces := runFirewall, nodeIPInterface, addressedInterfaces
+	done := make(chan []string, 1)
+	go func() { done <- nodePortLines(run, where, ifaces, nodeIP, podCIDR, role) }()
 	select {
-	case line := <-done:
-		if line != "" {
+	case lines := <-done:
+		for _, line := range lines {
 			fmt.Println(line)
 		}
 	case <-time.After(nodePortCheckWait):
@@ -102,54 +133,114 @@ func notChecked(why string) string {
 
 type firewallRunner func(bin string, args ...string) (string, int)
 
-func checkNodePorts(run firewallRunner, where func(netip.Addr) (string, netip.Prefix, error), nodeIP, podCIDR string, role NodePortRole) string {
-	cmd := func(args ...string) (string, int) { return run("firewall-cmd", args...) }
-	if out, code := cmd("--state"); code != 0 || out != "running" {
-		return ""
+// firewalldView is the running firewalld configuration, read once for both checks.
+type firewalldView struct {
+	cmd      func(args ...string) (string, int)
+	ip       netip.Addr
+	iface    string
+	zones    []zoneBlock
+	def      string
+	cands    []zoneBlock
+	unsure   bool
+	services map[string]*firewalldService
+	policies []firewalldPolicy
+	polRead  bool
+}
+
+// readFirewalld returns a nil view and no line when firewalld is not running, and a nil view and
+// a not-checked line when its configuration cannot be read.
+func readFirewalld(run firewallRunner, where func(netip.Addr) (string, netip.Prefix, error), nodeIP string) (*firewalldView, string) {
+	v := &firewalldView{services: map[string]*firewalldService{}}
+	v.cmd = func(args ...string) (string, int) { return run("firewall-cmd", args...) }
+	if out, code := v.cmd("--state"); code != 0 || out != "running" {
+		return nil, ""
 	}
 	ip, err := netip.ParseAddr(Primary(nodeIP))
 	if err != nil {
-		return notChecked(fmt.Sprintf("node IP %q: %v", nodeIP, err))
+		return nil, notChecked(fmt.Sprintf("node IP %q: %v", nodeIP, err))
 	}
-	ip = ip.Unmap()
-	iface, prefix, err := where(ip)
+	v.ip = ip.Unmap()
+	iface, prefix, err := where(v.ip)
 	if err != nil {
-		return notChecked(err.Error())
+		return nil, notChecked(err.Error())
 	}
-	out, code := cmd("--list-all-zones")
+	v.iface = iface
+	out, code := v.cmd("--list-all-zones")
 	if code != 0 {
-		return notChecked(fmt.Sprintf("firewall-cmd --list-all-zones: %s (exit %d)", out, code))
+		return nil, notChecked(fmt.Sprintf("firewall-cmd --list-all-zones: %s (exit %d)", out, code))
 	}
-	zones, err := parseFirewalldZones(out)
-	if err != nil {
-		return notChecked(err.Error())
+	if v.zones, err = parseFirewalldZones(out); err != nil {
+		return nil, notChecked(err.Error())
 	}
-	def, code := cmd("--get-default-zone")
+	def, code := v.cmd("--get-default-zone")
 	if code != 0 {
-		return notChecked(fmt.Sprintf("firewall-cmd --get-default-zone: %s (exit %d)", def, code))
+		return nil, notChecked(fmt.Sprintf("firewall-cmd --get-default-zone: %s (exit %d)", def, code))
 	}
-	cands, unsure := candidateZones(zones, iface, def, prefix)
-	if len(cands) == 0 {
-		return notChecked(fmt.Sprintf("no zone %q found for interface %s", def, iface))
+	v.def = def
+	v.cands, v.unsure = candidateZones(v.zones, iface, def, prefix)
+	if len(v.cands) == 0 {
+		return nil, notChecked(fmt.Sprintf("no zone %q found for interface %s", def, iface))
 	}
+	return v, ""
+}
 
-	services := map[string]*firewalldService{}
-	service := func(name string) (*firewalldService, error) {
-		if s, ok := services[name]; ok {
-			return s, nil
-		}
-		out, code := cmd("--info-service=" + name)
-		if code != 0 {
-			return nil, fmt.Errorf("firewall-cmd --info-service=%s: %s (exit %d)", name, out, code)
-		}
-		s, err := parseFirewalldService(out)
-		if err != nil {
-			return nil, err
-		}
-		services[name] = s
+func (v *firewalldView) service(name string) (*firewalldService, error) {
+	if s, ok := v.services[name]; ok {
 		return s, nil
 	}
+	out, code := v.cmd("--info-service=" + name)
+	if code != 0 {
+		return nil, fmt.Errorf("firewall-cmd --info-service=%s: %s (exit %d)", name, out, code)
+	}
+	s, err := parseFirewalldService(out)
+	if err != nil {
+		return nil, err
+	}
+	v.services[name] = s
+	return s, nil
+}
 
+func (v *firewalldView) policiesMayChange(zones []zoneBlock) (bool, error) {
+	if !v.polRead {
+		out, code := v.cmd("--list-all-policies")
+		if code != 0 {
+			return false, fmt.Errorf("firewall-cmd --list-all-policies: %s (exit %d)", out, code)
+		}
+		v.policies, v.polRead = parseFirewalldPolicies(out), true
+	}
+	return policiesMayChange(v.policies, zones), nil
+}
+
+func nodePortLines(run firewallRunner, where func(netip.Addr) (string, netip.Prefix, error), ifaces func() ([]string, error), nodeIP, podCIDR string, role NodePortRole) []string {
+	v, line := readFirewalld(run, where, nodeIP)
+	if v == nil {
+		if line == "" {
+			return nil
+		}
+		return []string{line}
+	}
+	var lines []string
+	if line := v.closedPorts(podCIDR, role); line != "" {
+		lines = append(lines, line)
+	}
+	if role == ControlPlanePorts {
+		if line := v.apiExposure(ifaces); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func checkNodePorts(run firewallRunner, where func(netip.Addr) (string, netip.Prefix, error), nodeIP, podCIDR string, role NodePortRole) string {
+	v, line := readFirewalld(run, where, nodeIP)
+	if v == nil {
+		return line
+	}
+	return v.closedPorts(podCIDR, role)
+}
+
+func (v *firewalldView) closedPorts(podCIDR string, role NodePortRole) string {
+	cands, unsure := v.cands, v.unsure
 	needed := controlPlaneNodePorts
 	if role == WorkerPorts {
 		needed = workerNodePorts
@@ -158,7 +249,7 @@ func checkNodePorts(run firewallRunner, where func(netip.Addr) (string, netip.Pr
 	for _, p := range needed {
 		admitted := false
 		for _, z := range cands {
-			ok, err := zoneAdmits(z, p, ip, service)
+			ok, err := zoneAdmits(z, p, v.ip, v.service)
 			if err != nil {
 				return notChecked(err.Error())
 			}
@@ -172,23 +263,22 @@ func checkNodePorts(run firewallRunner, where func(netip.Addr) (string, netip.Pr
 		}
 	}
 
-	podMissing, podUnsure := podRangeTrusted(zones, def, podCIDR)
+	podMissing, podUnsure := podRangeTrusted(v.zones, v.def, podCIDR)
 	unsure = unsure || podUnsure
 	if len(missing) == 0 && len(podMissing) == 0 {
 		return ""
 	}
 
 	if !unsure {
-		out, code := cmd("--list-all-policies")
-		if code != 0 {
-			return notChecked(fmt.Sprintf("firewall-cmd --list-all-policies: %s (exit %d)", out, code))
-		}
 		polZones := cands
-		if len(podMissing) > 0 && !slices.ContainsFunc(cands, func(z zoneBlock) bool { return z.name == def }) {
+		if len(podMissing) > 0 && !slices.ContainsFunc(cands, func(z zoneBlock) bool { return z.name == v.def }) {
 			// Pod traffic with no source binding lands in the default zone.
-			polZones = append(slices.Clone(cands), zoneBlock{name: def})
+			polZones = append(slices.Clone(cands), zoneBlock{name: v.def})
 		}
-		unsure = policiesMayChange(parseFirewalldPolicies(out), polZones)
+		var err error
+		if unsure, err = v.policiesMayChange(polZones); err != nil {
+			return notChecked(err.Error())
+		}
 	}
 
 	names := make([]string, 0, len(cands))
@@ -215,6 +305,83 @@ func checkNodePorts(run firewallRunner, where func(netip.Addr) (string, netip.Pr
 		line += " Rich rules, ipset or MAC sources, zone priorities or policies may change this, and are not checked."
 	}
 	return line + " Open them as " + PortsBetweenNodesDocs + " describes"
+}
+
+// stratumInterface reports whether Cilium made the interface; only this node's pods send on those.
+func stratumInterface(name string) bool {
+	return strings.HasPrefix(name, "cilium_") || (strings.HasPrefix(name, "lxc") && !strings.HasPrefix(name, "lxcbr"))
+}
+
+// apiExposure names each interface without the node IP whose zone admits the API server port.
+// Which network an operator manages the cluster from is not something a host can tell, so the
+// line reports the interfaces and leaves the judgement to the reader. An interface's zone admits
+// a packet from any address no source zone claims, which is what makes it worth reporting; a
+// zone bound to a source admits only that source and is never reported.
+func (v *firewalldView) apiExposure(ifaces func() ([]string, error)) string {
+	names, err := ifaces()
+	if err != nil {
+		return apiNotChecked(fmt.Sprintf("cannot list interfaces: %v", err))
+	}
+	slices.Sort(names)
+	var open []string
+	var openZones []zoneBlock
+	unsure := false
+	for _, name := range names {
+		if name == v.iface || stratumInterface(name) {
+			continue
+		}
+		var bound []zoneBlock
+		for _, z := range v.zones {
+			if slices.ContainsFunc(z.interfaces, func(b string) bool { return bindsInterface(b, name) }) {
+				bound = append(bound, z)
+			}
+		}
+		if len(bound) == 0 {
+			i := slices.IndexFunc(v.zones, func(z zoneBlock) bool { return z.name == v.def })
+			if i < 0 {
+				return apiNotChecked(fmt.Sprintf("no zone %q found for interface %s", v.def, name))
+			}
+			bound = []zoneBlock{v.zones[i]}
+		}
+		for _, z := range bound {
+			ok, err := zoneAdmits(z, apiServerPort, v.ip, v.service)
+			if err != nil {
+				return apiNotChecked(err.Error())
+			}
+			if !ok {
+				continue
+			}
+			open = append(open, fmt.Sprintf("%s (zone %q)", name, z.name))
+			openZones = append(openZones, z)
+			// An exact name and a wildcard both match; which one firewalld applies is not checked.
+			unsure = unsure || len(bound) > 1 || (z.priority != "" && z.priority != "0") || len(z.richRules) > 0
+		}
+	}
+	if len(open) == 0 {
+		return ""
+	}
+	if !unsure {
+		if unsure, err = v.policiesMayChange(openZones); err != nil {
+			return apiNotChecked(err.Error())
+		}
+	}
+	verb, holds := "is admitted", "which does not hold"
+	if unsure {
+		verb = "may be admitted"
+	}
+	if len(open) > 1 {
+		holds = "none of which holds"
+	}
+	line := fmt.Sprintf("  WARN: firewalld: the API server port %s %s from any address on %s, %s the node IP.",
+		apiServerPort, verb, strings.Join(open, ", "), holds)
+	if unsure {
+		line += " Rich rules, zone priorities or policies may change this, and are not checked."
+	}
+	return line + " If the cluster is not managed from there, close the port as " + APIExposureDocs + " describes"
+}
+
+func apiNotChecked(why string) string {
+	return "  WARN: firewalld: did not check which interfaces admit the API server port: " + why
 }
 
 // zoneBlock is one zone block of firewall-cmd --list-all-zones.

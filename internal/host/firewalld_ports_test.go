@@ -41,7 +41,10 @@ type portsHost struct {
 	badService string
 	iface      string
 	prefix     netip.Prefix
-	block      chan struct{}
+	// others are the addressed interfaces that do not hold the node IP.
+	others    []string
+	othersErr error
+	block     chan struct{}
 }
 
 func newPortsHost(t *testing.T, zones string) *portsHost {
@@ -104,11 +107,20 @@ func (h *portsHost) check(role NodePortRole, podCIDR string) string {
 	return checkNodePorts(h.run, h.where, "10.0.2.15", podCIDR, role)
 }
 
+func (h *portsHost) interfaces() ([]string, error) {
+	return append([]string{h.iface}, h.others...), h.othersErr
+}
+
+// lines is what a start prints: the closed-ports line, then the API exposure line.
+func (h *portsHost) lines(role NodePortRole, podCIDR string) []string {
+	return nodePortLines(h.run, h.where, h.interfaces, "10.0.2.15", podCIDR, role)
+}
+
 // install makes h the host WarnClosedNodePorts sees.
 func (h *portsHost) install() {
-	oldRun, oldWhere := runFirewall, nodeIPInterface
-	runFirewall, nodeIPInterface = h.run, h.where
-	h.t.Cleanup(func() { runFirewall, nodeIPInterface = oldRun, oldWhere })
+	oldRun, oldWhere, oldIfaces := runFirewall, nodeIPInterface, addressedInterfaces
+	runFirewall, nodeIPInterface, addressedInterfaces = h.run, h.where, h.interfaces
+	h.t.Cleanup(func() { runFirewall, nodeIPInterface, addressedInterfaces = oldRun, oldWhere, oldIfaces })
 }
 
 func TestWarnClosedNodePortsStockZoneNamesEveryPort(t *testing.T) {
@@ -489,5 +501,142 @@ func TestCandidateZonesUnboundInterfaceUsesDefaultZone(t *testing.T) {
 	cands, _ := candidateZones(zones, "eth0", "home", netip.MustParsePrefix("10.0.2.0/24"))
 	if len(cands) != 1 || cands[0].name != "home" {
 		t.Fatalf("candidates %v", cands)
+	}
+}
+
+// exposureHost is the tested configuration, which admits 6443 only from the
+// node subnet, plus the given zones and a second interface, eth1.
+func exposureHost(t *testing.T, extra ...string) *portsHost {
+	t.Helper()
+	h := newPortsHost(t, fixture(t, "rocky9-zones-tested.txt")+"\n"+strings.Join(extra, "\n"))
+	h.others = []string{"eth1"}
+	return h
+}
+
+const exposureTail = ` If the cluster is not managed from there, close the port as "Limit who can reach the API server" in the Stratum installation docs describes`
+
+func TestAPIExposureNamesAnInterfaceWithoutTheNodeIP(t *testing.T) {
+	for _, tc := range []struct {
+		name, zone string
+		where      string
+	}{
+		{"a port", zoneText("dmz2", "default", "eth1", "", "", "6443/tcp", ""), `eth1 (zone "dmz2")`},
+		{"a service", zoneText("dmz2", "default", "eth1", "", "kube-apiserver", "", ""), `eth1 (zone "dmz2")`},
+		{"an included service", zoneText("dmz2", "default", "eth1", "", "kube-control-plane", "", ""), `eth1 (zone "dmz2")`},
+		{"a zone that accepts everything", zoneText("open", "ACCEPT", "eth1", "", "", "", ""), `eth1 (zone "open")`},
+		{"a wildcard binding", zoneText("dmz2", "default", "eth+", "", "", "6443/tcp", ""), `eth1 (zone "dmz2")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := exposureHost(t, tc.zone)
+			if tc.name == "a wildcard binding" {
+				// eth0 keeps its own zone, so only eth1 matches the wildcard alone.
+				h.iface, h.others = "ens3", []string{"eth1"}
+				h.zones = strings.Replace(h.zones, "  interfaces: eth0\n", "  interfaces: ens3\n", 1)
+			}
+			want := []string{`  WARN: firewalld: the API server port 6443/tcp is admitted from any address on ` + tc.where +
+				`, which does not hold the node IP.` + exposureTail}
+			if got := h.lines(ControlPlanePorts, "10.245.0.0/16"); fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("lines:\n%q\nwant:\n%q", got, want)
+			}
+		})
+	}
+}
+
+func TestAPIExposureUnboundInterfaceUsesTheDefaultZone(t *testing.T) {
+	h := exposureHost(t)
+	h.others = []string{"eth2", "eth1"}
+	h.zones = strings.Replace(h.zones, "  services: cockpit dhcpv6-client ssh\n  ports: \n", "  services: cockpit dhcpv6-client ssh\n  ports: 6443/tcp\n", 1)
+	got := h.lines(ControlPlanePorts, "10.245.0.0/16")
+	want := `  WARN: firewalld: the API server port 6443/tcp is admitted from any address on eth1 (zone "public"), eth2 (zone "public"), none of which holds the node IP.` + exposureTail
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("lines:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestAPIExposureSilent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(h *portsHost)
+	}{
+		{"second interface in a zone without the port", func(h *portsHost) {}},
+		{"management network admitted by its source", func(h *portsHost) {
+			h.zones += "\n" + zoneText("stratum-mgmt", "default", "", "192.0.2.0/24", "ssh", "6443/tcp", "")
+		}},
+		{"only the node IP's interface admits the port", func(h *portsHost) {
+			h.zones = strings.Replace(h.zones, "  services: cockpit dhcpv6-client ssh\n  ports: \n", "  services: cockpit dhcpv6-client ssh\n  ports: 6443/tcp\n", 1)
+			h.others = nil
+		}},
+		{"Cilium's own interfaces", func(h *portsHost) {
+			h.zones = strings.Replace(h.zones, "  interfaces: \n  sources: 10.245.0.0/16\n", "  interfaces: lxc+ cilium_host\n  sources: 10.245.0.0/16\n", 1)
+			h.others = []string{"cilium_host", "cilium_net", "lxc_health", "lxc1a2b3c"}
+		}},
+		{"firewalld stopped", func(h *portsHost) {
+			h.zones += "\n" + zoneText("open", "ACCEPT", "eth1", "", "", "", "")
+			h.state, h.stateRC = "not running", exitNotRunning
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := exposureHost(t)
+			tc.setup(h)
+			if got := h.lines(ControlPlanePorts, "10.245.0.0/16"); len(got) != 0 {
+				t.Fatalf("want silence, got %q", got)
+			}
+		})
+	}
+}
+
+func TestAPIExposureNotOnAWorker(t *testing.T) {
+	h := exposureHost(t, zoneText("open", "ACCEPT", "eth1", "", "", "", ""))
+	if got := h.lines(WorkerPorts, ""); len(got) != 0 {
+		t.Fatalf("a worker has no API server; got %q", got)
+	}
+}
+
+func TestAPIExposureMay(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(h *portsHost)
+	}{
+		{"rich rule on the zone", func(h *portsHost) {
+			h.zones = strings.TrimSuffix(h.zones, "\n") + "\n\trule family=\"ipv4\" source address=\"198.51.100.0/24\" reject\n"
+		}},
+		{"active policy rejects into the host", func(h *portsHost) {
+			h.policies += "\nlockdown (active)\n  priority: -1\n  target: REJECT\n  ingress-zones: dmz2\n  egress-zones: HOST\n  rich rules: \n"
+		}},
+		{"an exact and a wildcard binding", func(h *portsHost) {
+			h.zones += "\n" + zoneText("other", "default", "eth1+", "", "", "", "")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := exposureHost(t, zoneText("dmz2", "default", "eth1", "", "", "6443/tcp", ""))
+			tc.setup(h)
+			got := h.lines(ControlPlanePorts, "10.245.0.0/16")
+			if len(got) != 1 || !strings.Contains(got[0], `6443/tcp may be admitted from any address on eth1 (zone "dmz2")`) ||
+				!strings.Contains(got[0], "Rich rules, zone priorities or policies may change this, and are not checked.") {
+				t.Fatalf("want a may-be-admitted line, got %q", got)
+			}
+		})
+	}
+}
+
+func TestAPIExposureNotChecked(t *testing.T) {
+	h := exposureHost(t)
+	h.othersErr = fmt.Errorf("netlink: permission denied")
+	got := h.lines(ControlPlanePorts, "10.245.0.0/16")
+	want := "  WARN: firewalld: did not check which interfaces admit the API server port: cannot list interfaces: netlink: permission denied"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("lines:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestWarnClosedNodePortsPrintsBothLines(t *testing.T) {
+	h := newPortsHost(t, fixture(t, "rocky9-zones-default.txt")+"\n"+zoneText("open", "ACCEPT", "eth1", "", "", "", ""))
+	h.others = []string{"eth1"}
+	h.install()
+	out := quiet(t, func() { WarnClosedNodePorts("10.0.2.15", "10.245.0.0/16", ControlPlanePorts) })
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `zone "public" does not admit 6443/tcp`) ||
+		!strings.Contains(lines[1], `6443/tcp is admitted from any address on eth1 (zone "open")`) {
+		t.Fatalf("output:\n%s", out)
 	}
 }
