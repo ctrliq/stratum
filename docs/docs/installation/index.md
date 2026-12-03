@@ -500,8 +500,8 @@ subnet. Nothing in Stratum connects to the Cilium metrics ports. They serve
 Prometheus metrics over plain HTTP with no authentication, to any address
 that can reach them: `9963/tcp` on the node that runs the cilium-operator pod
 and `9964/tcp` on every node. `9962/tcp`, the agent's, is served on every node
-by releases that turn agent metrics on; opening it on a release that does not
-serve it admits nothing. A collector that runs as a pod reaches all three from
+once agent metrics are enabled in the bundled Cilium; until then nothing
+listens on it, and opening it admits nothing. A collector that runs as a pod reaches all three from
 the pod range and needs no rule here.
 
 These are listeners in the host's network namespace: the Cilium pods run with
@@ -624,19 +624,17 @@ How the zones behave:
   network unless you open them in `stratum-mgmt`, and the metrics ports are
   closed to the node subnet.
 
-!!! note "What was tested"
-    The zones were tested on a single control plane with a VIP and firewalld
-    2.4.1 (nftables backend), with three interfaces: one with the node IP,
-    one on a management network and one on a third network. A machine on the
-    node subnet reached the API server on the node IP and on the VIP, the
-    kubelet and the admission webhook, and was refused on `9964/tcp`. The
-    management network reached the API server on all three addresses and
-    `9964/tcp`, and was refused on `10250/tcp` and `9448/tcp`. The third
-    network was refused on every one of them. All of this held after Stratum
-    restarted. `stratum up` named the two extra interfaces while `6443/tcp`
-    was open in their zone, and printed no such line with the zones applied.
-    `9962/tcp` and `9963/tcp` had no listener in that test, and a multi-node
-    cluster was not part of it.
+!!! note "What is checked"
+    Stratum's integration suite applies these zones to a single control
+    plane with a VIP, with one interface on the node subnet, one on a
+    management network and one on a third network. It checks that a machine
+    on the node subnet reaches the API server on the node IP and on the VIP,
+    the kubelet and the admission webhook; that the management network
+    reaches the API server and the metrics ports but not `10250/tcp` or
+    `9448/tcp`; that the third network reaches none of them; and that
+    `stratum up` stops naming the extra interfaces once the zones are
+    applied. It does not cover a multi-node cluster, a VIP announced over
+    BGP, or the iptables backend.
 
 #### NodePorts are not closed by firewalld
 
