@@ -25,6 +25,16 @@ const (
 	HeldReasonAnnotation = "stratum.ciq.com/held-reason"
 )
 
+// ReleaseForcedAnnotation records who released a node past a release guard
+// that did not allow it, and when, as <who>@<RFC3339 with nanoseconds> like
+// VerifiedAnnotation; ReleaseForcedReasonAnnotation records what the guard
+// said. They stay until the node is held or released again, so a node that
+// carries them is in service on an operator's word alone.
+const (
+	ReleaseForcedAnnotation       = "stratum.ciq.com/release-forced"
+	ReleaseForcedReasonAnnotation = "stratum.ciq.com/release-forced-reason"
+)
+
 // ErrNotHeld is ReleaseNode's refusal of a node that does not carry the
 // startup taint.
 var ErrNotHeld = errors.New("the node does not carry the " + UnverifiedTaint + " taint")
@@ -91,8 +101,25 @@ type ReleaseResult struct {
 // which re-verifies it. A retry refuses with ErrHeldMeanwhile when the hold
 // record or its reason changed since the first read, since that is a newer
 // hold; a record that was cleared is another release, which the taint check
-// decides. Every other taint and annotation, and a cordon, is left as it was.
+// decides. It removes the record of a forced release, which this release
+// supersedes. Every other taint and annotation, and a cordon, is left as it was.
 func ReleaseNode(ctx context.Context, cs kubernetes.Interface, name, who string, force bool, now time.Time) (ReleaseResult, error) {
+	return releaseNode(ctx, cs, name, who, force, "", now)
+}
+
+// ForceReleaseNode is ReleaseNode with force for a node a release guard did
+// not allow: in the same update it records who overrode the guard and when in
+// stratum.ciq.com/release-forced, and guardReason, what the guard said, in
+// stratum.ciq.com/release-forced-reason.
+func ForceReleaseNode(ctx context.Context, cs kubernetes.Interface, name, who, guardReason string, now time.Time) (ReleaseResult, error) {
+	guardReason = strings.TrimSpace(guardReason)
+	if guardReason == "" {
+		return ReleaseResult{}, errors.New("a forced release must record what the release guard said")
+	}
+	return releaseNode(ctx, cs, name, who, true, guardReason, now)
+}
+
+func releaseNode(ctx context.Context, cs kubernetes.Interface, name, who string, force bool, guardReason string, now time.Time) (ReleaseResult, error) {
 	if err := ValidateNodeGateActor(who); err != nil {
 		return ReleaseResult{}, err
 	}
@@ -116,6 +143,12 @@ func ReleaseNode(ctx context.Context, cs kubernetes.Interface, name, who string,
 		n.Annotations[VerifiedAnnotation] = gateStamp(who, now)
 		delete(n.Annotations, HeldAnnotation)
 		delete(n.Annotations, HeldReasonAnnotation)
+		delete(n.Annotations, ReleaseForcedAnnotation)
+		delete(n.Annotations, ReleaseForcedReasonAnnotation)
+		if guardReason != "" {
+			n.Annotations[ReleaseForcedAnnotation] = gateStamp(who, now)
+			n.Annotations[ReleaseForcedReasonAnnotation] = guardReason
+		}
 		return nil
 	})
 	if err != nil {
@@ -128,7 +161,7 @@ func ReleaseNode(ctx context.Context, cs kubernetes.Interface, name, who string,
 // adds stratum.ciq.com/unverified=true:NoSchedule, or sets the value of a
 // NoSchedule taint the node already carries under that key to true, since a
 // burn-in job tolerates the value the startup gate gives, removes the verified
-// record, and
+// record and the record of a forced release, and
 // records who held it and when in stratum.ciq.com/held and why in
 // stratum.ciq.com/held-reason, in one update against the resourceVersion it
 // read, retried on a conflict. NoSchedule leaves running pods where they are.
@@ -151,6 +184,8 @@ func HoldNode(ctx context.Context, cs kubernetes.Interface, name, who, reason st
 			n.Annotations = map[string]string{}
 		}
 		delete(n.Annotations, VerifiedAnnotation)
+		delete(n.Annotations, ReleaseForcedAnnotation)
+		delete(n.Annotations, ReleaseForcedReasonAnnotation)
 		n.Annotations[HeldAnnotation] = gateStamp(who, now)
 		n.Annotations[HeldReasonAnnotation] = strings.TrimSpace(reason)
 		return nil

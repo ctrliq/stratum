@@ -36,7 +36,7 @@ func stubNodeGate(t *testing.T) (cs *fake.Clientset, dials *int) {
 func runNode(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	cmd := newNodeCommand()
+	cmd := newNodeCommand(rootConfig{})
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 	cmd.SetArgs(args)

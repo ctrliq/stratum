@@ -330,3 +330,47 @@ func TestReleaseNodeReportsACordon(t *testing.T) {
 		t.Errorf("release of a cordoned node = %+v, want the taint removed, the cordon reported and kept", res)
 	}
 }
+
+// A forced release records the override beside the verified record; the next
+// ordinary release, which the guard allowed, removes it.
+func TestForceReleaseNodeRecordsTheOverride(t *testing.T) {
+	ctx := context.Background()
+	cs := fake.NewClientset(gateNode(nil, map[string]string{"keep": "me"}))
+	res, err := ForceReleaseNode(ctx, cs, "gpu1", "alice", " no passed certification ", gateTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Removed {
+		t.Errorf("a forced release of an untainted node = %+v, want nothing removed", res)
+	}
+	n := getNode(t, cs)
+	if n.Annotations[ReleaseForcedAnnotation] != "alice@2026-10-31T16:00:00Z" || n.Annotations[ReleaseForcedReasonAnnotation] != "no passed certification" ||
+		n.Annotations[VerifiedAnnotation] != "alice@2026-10-31T16:00:00Z" || n.Annotations["keep"] != "me" {
+		t.Errorf("annotations after a forced release = %+v", n.Annotations)
+	}
+
+	if _, err := ForceReleaseNode(ctx, cs, "gpu1", "alice", " ", gateTime); err == nil {
+		t.Error("a forced release with no guard reason succeeded")
+	}
+
+	if _, err := ReleaseNode(ctx, cs, "gpu1", "bob", true, gateTime); err != nil {
+		t.Fatal(err)
+	}
+	n = getNode(t, cs)
+	_, forced := n.Annotations[ReleaseForcedAnnotation]
+	_, reason := n.Annotations[ReleaseForcedReasonAnnotation]
+	if forced || reason || n.Annotations["keep"] != "me" {
+		t.Errorf("annotations after a later release = %+v, want the forced record gone", n.Annotations)
+	}
+}
+
+func TestHoldNodeRemovesTheForcedReleaseRecord(t *testing.T) {
+	cs := fake.NewClientset(gateNode(nil, map[string]string{ReleaseForcedAnnotation: "alice@then", ReleaseForcedReasonAnnotation: "no passed certification"}))
+	if err := HoldNode(context.Background(), cs, "gpu1", "bob", "burn-in", gateTime); err != nil {
+		t.Fatal(err)
+	}
+	n := getNode(t, cs)
+	if _, forced := n.Annotations[ReleaseForcedAnnotation]; forced || n.Annotations[ReleaseForcedReasonAnnotation] != "" {
+		t.Errorf("annotations after a hold = %+v, want the forced record gone", n.Annotations)
+	}
+}
