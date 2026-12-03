@@ -201,13 +201,21 @@ These listeners answer on every interface that no firewall filters:
 | 6443/tcp | kube-apiserver | control planes |
 | 10250/tcp | kubelet | all |
 | 9448/tcp | Stratum operator admission webhook | control planes |
-| 9963/tcp | cilium-operator | wherever the operator pod runs (any node) |
-| 9964/tcp | cilium-envoy | all |
+| 9962/tcp | Cilium agent metrics | all |
+| 9963/tcp | cilium-operator metrics | wherever the operator pod runs (any node) |
+| 9964/tcp | cilium-envoy metrics | all |
 | 8472/udp | Cilium VXLAN | all |
 | 30443/tcp | the dashboard's NodePort (`spec.dashboard.nodePort`). Cilium answers it before netfilter, so firewalld does not filter it | all, while the dashboard is on |
 
 etcd listens on `127.0.0.1` and the node IP only, so it is reachable wherever
 the node IP is.
+
+The three Cilium metrics ports serve Prometheus metrics over plain HTTP, with no
+authentication. Nothing in Stratum connects to them, so they are not in
+[Ports between nodes](#ports-between-nodes) and the firewalld check does not
+look for them. Only a metrics collector has to reach them, on the IP of each
+node it scrapes. If you run one, open `9962/tcp`, `9963/tcp` and `9964/tcp` to
+the collector and to nothing else.
 
 ### firewalld
 
