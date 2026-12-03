@@ -56,6 +56,7 @@ func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceMaxTime(maxTime time.Du
 func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceNode(node string) github.com/ctrliq/stratum/pkg/cli.BackupEvidenceOption
 func github.com/ctrliq/stratum/pkg/cli.WithClusterStacks(stacks ...github.com/ctrliq/stratum/pkg/cli.ClusterStack) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithComponentVersions(v github.com/ctrliq/stratum/pkg/cli.ComponentVersions) github.com/ctrliq/stratum/pkg/cli.Option
+func github.com/ctrliq/stratum/pkg/cli.WithDefaultJoinTaints(taints ...string) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithProfiles(ps ...github.com/ctrliq/stratum/pkg/cli.Profile) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithStacks(f github.com/ctrliq/stratum/pkg/cli.StackFunc) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithToolSets(sets ...github.com/ctrliq/stratum/pkg/cli.ToolSet) github.com/ctrliq/stratum/pkg/cli.Option
