@@ -21,7 +21,7 @@ import (
 )
 
 func newVersionCommand(cfg rootConfig) *cobra.Command {
-	var components, build bool
+	var components, build, engine bool
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print the release version",
@@ -31,6 +31,14 @@ func newVersionCommand(cfg rootConfig) *cobra.Command {
 			// staged binary to pin every node to that build.
 			if build {
 				fmt.Println(version.BuildID)
+				return nil
+			}
+			// The engine release, alone: an upgrade reads it from the stratum
+			// it backs up, so a rollback knows which build it restores. Not
+			// the top line below, which an importer replaces with its own
+			// product version.
+			if engine {
+				fmt.Println(version.StratumVersion)
 				return nil
 			}
 			fmt.Printf("%s %s/%s\n", cfg.displayVersion, runtime.GOOS, runtime.GOARCH)
@@ -65,6 +73,8 @@ func newVersionCommand(cfg rootConfig) *cobra.Command {
 	cmd.Flags().BoolVar(&components, "components", false, "also print the version of every embedded component")
 	cmd.Flags().BoolVar(&build, "build", false, "print only this binary's build ID (the source it was built from)")
 	_ = cmd.Flags().MarkHidden("build")
+	cmd.Flags().BoolVar(&engine, "engine", false, "print only the engine release this binary is built from")
+	_ = cmd.Flags().MarkHidden("engine")
 	return cmd
 }
 

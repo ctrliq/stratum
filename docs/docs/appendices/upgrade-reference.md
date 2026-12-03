@@ -521,6 +521,7 @@ supervisor.
 | `/usr/local/bin/stratum.bak-<stamp>` | the previous `stratum` binary |
 | `/var/lib/stratum/bin/*.bak-<stamp>` | the previous host binaries |
 | `/var/lib/stratum/upgrade/manifests-bak-<stamp>` | the previous control-plane manifests |
+| `/var/lib/stratum/upgrade/build-bak-<stamp>` | the release of the previous `stratum` binary, which `stratum rollback` checks the config against; absent when that binary predates the record |
 | `/var/lib/stratum/upgrade/in-progress.json` | the running upgrade's backup stamp and target, from its first change until the health gate passes |
 | `/var/backups/etcd/pre-upgrade-<stamp>.db` | the etcd snapshot a control plane takes before it changes anything, unless `--skip-snapshot` is set |
 

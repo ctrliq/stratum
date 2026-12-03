@@ -65,9 +65,16 @@ is now refused at load, and `stratum upgrade` refuses to upgrade a control plane
 whose config still has it: remove `bgp: true` (both releases load the config
 without it), upgrade, then add the block. Without `spec.vip.bgp` nothing
 changes. An earlier release refuses a cluster config that carries the new
-block, so `stratum rollback` refuses to roll a control plane back while its
-config has one: remove `spec.vip.bgp` first. See
+block, so `stratum rollback` refuses to roll a control plane back onto one
+while its config has the block: remove `spec.vip.bgp` first. See
 [Announce the VIP over BGP](../cluster-admin/high-availability.md#announce-the-vip-over-bgp).
+
+An upgrade records the release it replaces in its backup set, and
+`stratum rollback` refuses a control plane whose config sets a key that release
+does not read, naming the key and both releases, instead of restoring a
+`stratum` that refuses the config on every start. A rollback onto a release
+that reads the key is not refused. A backup set that restores a release from
+before this one has no record, and is refused for any such key.
 
 A control plane can take an encrypted *node-state bundle* beside each etcd
 snapshot: its PKI, `node.yaml`, `/etc/stratum` and its manifests, which a

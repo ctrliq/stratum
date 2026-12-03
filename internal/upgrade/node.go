@@ -240,8 +240,8 @@ func runningSupervisorArgv() ([]string, string, error) {
 // RollbackNode hands over the same way and is not guarded for a missing
 // --config: in a supported rollout the build a rollback restores predates this
 // one, and every build before it starts on a missing --config rather than
-// refusing it. It is guarded for the one value the builds before this one
-// refuse at load, spec.vip.bgp's block: see rollbackConfigRefused.
+// refusing it. It is guarded for the keys the restored build does not read and
+// so refuses at load: see rollbackConfigKeys.
 func restartConfigMissing(st *nodestate.NodeState) error {
 	if st.Role != "controller" {
 		return nil
@@ -303,58 +303,6 @@ func restartConfigMissing(st *nodestate.NodeState) error {
 		}
 	}
 	return nil
-}
-
-// rollbackConfigRefused refuses to roll a control plane back while a config it
-// restarts with has a spec.vip.bgp block. The builds a rollback restores
-// predate the block and parse spec.vip.bgp strictly as a bool, so the node
-// would come back on a unit that refuses on every restart, with no supervisor
-// left to run `stratum rollback` again. Without the key both builds load the
-// config, so removing it is the fix. The config is read with this build's
-// load; one that does not load here is restartConfigMissing's business on the
-// way up, not this guard's, so it is skipped.
-//
-// Refused whatever the restored build is: a backup does not record its
-// version. Once a release that reads the block is the oldest one a rollback
-// can restore, this guard goes.
-func rollbackConfigRefused(st *nodestate.NodeState) error {
-	if st == nil || st.Role != "controller" {
-		return nil
-	}
-	type source struct{ path, dir, what string }
-	var sources []source
-	if argv, err := unitArgv(); err == nil {
-		path, _ := configFlag(argv)
-		sources = append(sources, source{path, "/", "the unit's ExecStart"})
-	}
-	if argv, cwd, err := supervisorArgv(); err == nil {
-		path, _ := configFlag(argv)
-		sources = append(sources, source{path, cwd, "the running supervisor"})
-	}
-	if len(sources) == 0 {
-		sources = append(sources, source{st.ConfigPath, "/", "the node state"})
-	}
-	for _, s := range sources {
-		path := resolveRestartConfig(s.path, s.dir)
-		if has, err := restartConfigHasBGPBlock(path); err == nil && has {
-			return fmt.Errorf("this control plane restarts with --config %s (from %s), which has a spec.vip.bgp block, and "+
-				"the build a rollback restores refuses that block at load, so the node would not start again. Remove "+
-				"spec.vip.bgp from the file (both builds load the config without it; until it is added back the VIP is "+
-				"announced over ARP, which reaches only controllers on one L2 segment), then run `stratum rollback` again",
-				path, s.what)
-		}
-	}
-	return nil
-}
-
-// restartConfigHasBGPBlock reports whether the config at path loads with a
-// spec.vip.bgp block. A var so a test can keep it off the host's default config.
-var restartConfigHasBGPBlock = func(path string) (bool, error) {
-	cfg, err := cluster.LoadConfig(path)
-	if err != nil {
-		return false, err
-	}
-	return cfg.Spec.VIP.HasBGPBlock(), nil
 }
 
 // resolveRestartConfig is the file a restart's --config value names: the
@@ -744,7 +692,9 @@ func notABackup(dir string, e os.DirEntry, want string) error {
 const keepBackupSets = 2
 
 // upgradeDirBackups are the backup sets kept under DataDir/upgrade.
-var upgradeDirBackups = []backupPattern{{prefix: "manifests-bak-", directory: true}, {prefix: "cisconfig-bak-", directory: true}}
+var upgradeDirBackups = []backupPattern{
+	{prefix: "manifests-bak-", directory: true}, {prefix: "cisconfig-bak-", directory: true}, {prefix: restoredBuildPrefix},
+}
 
 // backupPattern limits pruning to artifacts this upgrade owns. Binary backups
 // must be regular files; only manifest backups may be recursively removed.
@@ -2244,6 +2194,7 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	}
 	if bak != "" {
 		backups = addBackup(backups, backupItem{name: "stratum", bak: bak, dst: stratumInstallPath})
+		recordRestoredBuild(w, bak, ts)
 	}
 
 	if src.Images != "" {
@@ -2636,7 +2587,7 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 	// Before the first restore, as the backups are: putting back a stratum
 	// that refuses this node's config leaves it unable to start.
 	if isCP && restoresStratum(items) {
-		if err := rollbackConfigRefused(st); err != nil {
+		if err := rollbackConfigKeys(st, ts); err != nil {
 			return fmt.Errorf("stratum rollback: %w; nothing was changed", err)
 		}
 	}

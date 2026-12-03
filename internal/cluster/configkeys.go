@@ -1,0 +1,91 @@
+package cluster
+
+import (
+	"strings"
+
+	"github.com/ctrliq/stratum/internal/version"
+)
+
+// ConfigKey is a config key that some release a rollback can restore does not
+// read. The config is strict, so such a release refuses a config that sets the
+// key, at load, on every restart: `stratum rollback` reads this table to
+// refuse restoring one.
+type ConfigKey struct {
+	// Key is the key's path in the config, as an operator writes it.
+	Key string
+	// Since is the first release that reads the key on each release line that
+	// has one, as a release tag: one entry per Kubernetes minor the change was
+	// released on, the line it landed on and each line it was backported to.
+	// A release on a listed line reads the key from that line's entry on; one
+	// on a line newer than every entry reads it; any other does not.
+	//
+	// Empty while no release carries the key: no build is then taken to read
+	// it, so a rollback is refused whatever it restores. Set it in the change
+	// that cuts the first release with the key, the first candidate included,
+	// to that release's tag.
+	Since []string
+	// Present reports whether a loaded config sets the key in a form the
+	// releases before Since refuse.
+	Present func(*ClusterConfig) bool
+	// Without is what the node does once the key is removed, for the operator
+	// told to remove it.
+	Without string
+}
+
+// configKeys is the table. A new key in ClusterConfig is added here in the
+// same change: TestConfigKeysCoverEveryNewKey fails on one that is not.
+//
+// It does not reach back before itself: a key ClusterConfig had before the
+// table existed is not in it, and a rollback onto a release that predates such
+// a key is not refused.
+var configKeys = []ConfigKey{
+	{
+		Key:     "spec.vip.bgp",
+		Since:   nil,
+		Present: func(c *ClusterConfig) bool { return c.Spec.VIP.HasBGPBlock() },
+		Without: "the VIP is announced over ARP, which reaches only controllers on one L2 segment",
+	},
+}
+
+// ConfigKeys returns the table.
+func ConfigKeys() []ConfigKey { return append([]ConfigKey(nil), configKeys...) }
+
+// ConfigKeysIn returns the keys of the table that c sets.
+func ConfigKeysIn(c *ClusterConfig) []ConfigKey {
+	var set []ConfigKey
+	for _, k := range configKeys {
+		if k.Present(c) {
+			set = append(set, k)
+		}
+	}
+	return set
+}
+
+// ReadBy reports whether release r reads the key. An entry of Since that is
+// not a release version counts for nothing, so a mistyped one refuses a
+// rollback rather than letting it through.
+func (k ConfigKey) ReadBy(r version.Release) bool {
+	var newest version.Release
+	listed := false
+	for _, s := range k.Since {
+		first, ok := version.ParseRelease(s)
+		if !ok {
+			continue
+		}
+		if r.SameLine(first) {
+			return r.Compare(first) >= 0
+		}
+		if !listed || first.LineAfter(newest) {
+			newest, listed = first, true
+		}
+	}
+	return listed && r.LineAfter(newest)
+}
+
+// FirstRead says which releases first read the key, for an error message.
+func (k ConfigKey) FirstRead() string {
+	if len(k.Since) == 0 {
+		return "read by no release yet"
+	}
+	return "first read by " + strings.Join(k.Since, ", ")
+}
