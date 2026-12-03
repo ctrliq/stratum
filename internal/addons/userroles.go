@@ -3,7 +3,7 @@ package addons
 import _ "embed"
 
 // UserRolesFile is the staged file of the user roles: the ClusterRoles for
-// people, and the admission policy that holds stratum:operator-l2 to node
+// people and for an access proxy's agent, and the admission policy that holds stratum:operator-l2 to node
 // maintenance.
 //
 // It is staged in the node-mark stack's directory, which every release cleans
