@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/ctrliq/stratum/internal/k8sutil"
@@ -13,8 +16,11 @@ import (
 
 // NodeReleaseContext is the node `stratum node release` is about to release.
 type NodeReleaseContext struct {
-	// Node is the name the operator gave. The Node may not exist.
+	// Node is the name the operator gave, and UID the Node that carried it
+	// when the command read it. Only that Node is released: one deleted and
+	// registered again under the name while the guard decides is refused.
 	Node string
+	UID  types.UID
 	// Config reaches the API server as this control plane's internal admin,
 	// the identity the release itself writes with.
 	Config *rest.Config
@@ -55,21 +61,28 @@ var nodeGateConfig = func() (*rest.Config, error) {
 // errNodeReleaseGuarded is the refusal of a release a guard did not allow.
 var errNodeReleaseGuarded = errors.New("a release guard did not allow the release")
 
-// guardNodeRelease asks every guard about node. It returns "" when all of
-// them allow the release. When any does not, it returns what they said: as
-// the error without force, and with force as the reason the caller records
-// with the release.
-func guardNodeRelease(ctx context.Context, guards []NodeReleaseGuard, node string, force bool) (overridden string, err error) {
+// guardNodeRelease reads node and asks every guard about it. It returns the
+// UID of the Node the guards were asked about, which the caller's release is
+// held to, and "" when all of them allow the release. When any does not, it
+// returns what they said: as the error without force, and with force as the
+// reason the caller records with the release. With no guards it reads
+// nothing and returns no UID.
+func guardNodeRelease(ctx context.Context, cs kubernetes.Interface, guards []NodeReleaseGuard, node string, force bool) (uid types.UID, overridden string, err error) {
 	if len(guards) == 0 {
-		return "", nil
+		return "", "", nil
 	}
 	cfg, err := nodeGateConfig()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	n, err := cs.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	if err != nil {
+		return "", "", err
+	}
+	uid = n.UID
 	var said []string
 	for _, g := range guards {
-		refusal, err := g(ctx, NodeReleaseContext{Node: node, Config: rest.CopyConfig(cfg)})
+		refusal, err := g(ctx, NodeReleaseContext{Node: node, UID: uid, Config: rest.CopyConfig(cfg)})
 		switch refusal = strings.TrimSpace(refusal); {
 		case err != nil:
 			said = append(said, fmt.Sprintf("the release guard could not check the node: %v", err))
@@ -78,12 +91,12 @@ func guardNodeRelease(ctx context.Context, guards []NodeReleaseGuard, node strin
 		}
 	}
 	if len(said) == 0 {
-		return "", nil
+		return uid, "", nil
 	}
 	reason := strings.Join(said, "; ")
 	if force {
-		return reason, nil
+		return uid, reason, nil
 	}
-	return "", fmt.Errorf("release %s: %w: %s; nothing was changed; pass --force to release it anyway, which is recorded in the %s annotation",
+	return "", "", fmt.Errorf("release %s: %w: %s; nothing was changed; pass --force to release it anyway, which is recorded in the %s annotation",
 		node, errNodeReleaseGuarded, reason, k8sutil.ReleaseForcedAnnotation)
 }

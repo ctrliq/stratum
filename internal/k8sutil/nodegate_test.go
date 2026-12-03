@@ -336,7 +336,7 @@ func TestReleaseNodeReportsACordon(t *testing.T) {
 func TestForceReleaseNodeRecordsTheOverride(t *testing.T) {
 	ctx := context.Background()
 	cs := fake.NewClientset(gateNode(nil, map[string]string{"keep": "me"}))
-	res, err := ForceReleaseNode(ctx, cs, "gpu1", "alice", " no passed certification ", gateTime)
+	res, err := ForceReleaseNode(ctx, cs, "gpu1", "", "alice", " no passed certification ", gateTime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestForceReleaseNodeRecordsTheOverride(t *testing.T) {
 		t.Errorf("annotations after a forced release = %+v", n.Annotations)
 	}
 
-	if _, err := ForceReleaseNode(ctx, cs, "gpu1", "alice", " ", gateTime); err == nil {
+	if _, err := ForceReleaseNode(ctx, cs, "gpu1", "", "alice", " ", gateTime); err == nil {
 		t.Error("a forced release with no guard reason succeeded")
 	}
 
@@ -372,5 +372,26 @@ func TestHoldNodeRemovesTheForcedReleaseRecord(t *testing.T) {
 	n := getNode(t, cs)
 	if _, forced := n.Annotations[ReleaseForcedAnnotation]; forced || n.Annotations[ReleaseForcedReasonAnnotation] != "" {
 		t.Errorf("annotations after a hold = %+v, want the forced record gone", n.Annotations)
+	}
+}
+
+// A release decided about one Node refuses another registered under its name
+// before the release first reads it, forced or not, and leaves it held.
+func TestReleaseNodeWithUIDRefusesAnotherNodeUnderTheName(t *testing.T) {
+	ctx := context.Background()
+	n := gateNode([]corev1.Taint{{Key: UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}}, nil)
+	n.UID = "second"
+	cs := fake.NewClientset(n)
+	if _, err := ReleaseNodeWithUID(ctx, cs, "gpu1", "first", "alice", true, gateTime); !errors.Is(err, ErrNodeReplaced) {
+		t.Errorf("release = %v, want ErrNodeReplaced", err)
+	}
+	if _, err := ForceReleaseNode(ctx, cs, "gpu1", "first", "alice", "not certified", gateTime); !errors.Is(err, ErrNodeReplaced) {
+		t.Errorf("forced release = %v, want ErrNodeReplaced", err)
+	}
+	if got := getNode(t, cs); len(got.Spec.Taints) != 1 || len(got.Annotations) != 0 {
+		t.Errorf("the replacement node was changed: %+v", got)
+	}
+	if res, err := ReleaseNodeWithUID(ctx, cs, "gpu1", "second", "alice", false, gateTime); err != nil || !res.Removed {
+		t.Errorf("release of the node decided about = %+v, %v", res, err)
 	}
 }

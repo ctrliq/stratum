@@ -45,9 +45,10 @@ var ErrNotHeld = errors.New("the node does not carry the " + UnverifiedTaint + "
 var ErrHeldMeanwhile = errors.New("the node was held while it was being released, and the release would undo that hold; nothing was changed, check the hold and run again")
 
 // ErrNodeReplaced is the refusal of a release or hold whose node was deleted
-// and registered again while the update was being retried; nothing was
+// and registered again after the command first read it: while a release guard
+// was deciding about it, or while the update was being retried. Nothing was
 // changed on the new Node.
-var ErrNodeReplaced = errors.New("the node was deleted and registered again during the update, and nothing was changed on the new one; check it and run again")
+var ErrNodeReplaced = errors.New("the node was deleted and registered again while the command ran, and nothing was changed on the new one; check it and run again")
 
 // ValidateNodeGateActor reports whether who can name the actor in a verified
 // or held annotation, which readers split at its last '@': it must be
@@ -104,28 +105,37 @@ type ReleaseResult struct {
 // decides. It removes the record of a forced release, which this release
 // supersedes. Every other taint and annotation, and a cordon, is left as it was.
 func ReleaseNode(ctx context.Context, cs kubernetes.Interface, name, who string, force bool, now time.Time) (ReleaseResult, error) {
-	return releaseNode(ctx, cs, name, who, force, "", now)
+	return releaseNode(ctx, cs, name, "", who, force, "", now)
+}
+
+// ReleaseNodeWithUID is ReleaseNode for a caller that has already decided
+// about the Node with this UID, as a release guard has: a Node read under the
+// name with another UID, on the first read as on a retry, is refused with
+// ErrNodeReplaced, since nothing was decided about it.
+func ReleaseNodeWithUID(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, who string, force bool, now time.Time) (ReleaseResult, error) {
+	return releaseNode(ctx, cs, name, uid, who, force, "", now)
 }
 
 // ForceReleaseNode is ReleaseNode with force for a node a release guard did
 // not allow: in the same update it records who overrode the guard and when in
 // stratum.ciq.com/release-forced, and guardReason, what the guard said, in
-// stratum.ciq.com/release-forced-reason.
-func ForceReleaseNode(ctx context.Context, cs kubernetes.Interface, name, who, guardReason string, now time.Time) (ReleaseResult, error) {
+// stratum.ciq.com/release-forced-reason. uid is the Node the guard was asked
+// about, pinned as ReleaseNodeWithUID pins it.
+func ForceReleaseNode(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, who, guardReason string, now time.Time) (ReleaseResult, error) {
 	guardReason = strings.TrimSpace(guardReason)
 	if guardReason == "" {
 		return ReleaseResult{}, errors.New("a forced release must record what the release guard said")
 	}
-	return releaseNode(ctx, cs, name, who, true, guardReason, now)
+	return releaseNode(ctx, cs, name, uid, who, true, guardReason, now)
 }
 
-func releaseNode(ctx context.Context, cs kubernetes.Interface, name, who string, force bool, guardReason string, now time.Time) (ReleaseResult, error) {
+func releaseNode(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, who string, force bool, guardReason string, now time.Time) (ReleaseResult, error) {
 	if err := ValidateNodeGateActor(who); err != nil {
 		return ReleaseResult{}, err
 	}
 	var removed, read bool
 	var held [2]string
-	n, err := updateNodeOnConflict(ctx, cs, name, func(n *corev1.Node) error {
+	n, err := updateNodeOnConflict(ctx, cs, name, uid, func(n *corev1.Node) error {
 		rec := [2]string{n.Annotations[HeldAnnotation], n.Annotations[HeldReasonAnnotation]}
 		if !read {
 			held, read = rec, true
@@ -173,7 +183,7 @@ func HoldNode(ctx context.Context, cs kubernetes.Interface, name, who, reason st
 	if err := ValidateHoldReason(reason); err != nil {
 		return err
 	}
-	_, err := updateNodeOnConflict(ctx, cs, name, func(n *corev1.Node) error {
+	_, err := updateNodeOnConflict(ctx, cs, name, "", func(n *corev1.Node) error {
 		hold := corev1.Taint{Key: UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}
 		if i := slices.IndexFunc(n.Spec.Taints, func(t corev1.Taint) bool { return hold.MatchTaint(&t) }); i >= 0 {
 			n.Spec.Taints[i].Value = hold.Value
@@ -198,11 +208,11 @@ func HoldNode(ctx context.Context, cs kubernetes.Interface, name, who, reason st
 // changed it in between. It returns the Node the update wrote. A retry that
 // reads a Node with a different UID refuses with ErrNodeReplaced: the node
 // was deleted and another registered under its name, and the operator acted
-// on the first one.
-func updateNodeOnConflict(ctx context.Context, cs kubernetes.Interface, name string, mutate func(*corev1.Node) error) (*corev1.Node, error) {
+// on the first one. A non-empty uid is the Node the caller already read, so
+// the first read is held to it too.
+func updateNodeOnConflict(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, mutate func(*corev1.Node) error) (*corev1.Node, error) {
 	var updated *corev1.Node
-	var uid types.UID
-	read := false
+	read := uid != ""
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		n, err := cs.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
 		if err != nil {

@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
@@ -91,7 +93,7 @@ func TestNodeReleaseGuardAllows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("release %v: %v\n%s", extra, err, out)
 		}
-		if calls != 1 || got.Node != "gpu1" || got.Config == nil || got.Config.Host != guardedHost {
+		if calls != 1 || got.Node != "gpu1" || got.UID != "" || got.Config == nil || got.Config.Host != guardedHost {
 			t.Errorf("release %v called the guard %d times with %+v", extra, calls, got)
 		}
 		n := guardedNode(t, cs)
@@ -224,5 +226,66 @@ func TestNodeHoldClearsAForcedReleaseRecord(t *testing.T) {
 	n := guardedNode(t, cs)
 	if n.Annotations[k8sutil.ReleaseForcedAnnotation] != "" || n.Annotations[k8sutil.ReleaseForcedReasonAnnotation] != "" {
 		t.Errorf("a hold left the forced-release record: %+v", n.Annotations)
+	}
+}
+
+// A node deleted and registered again while the guard decides is not the one
+// the guard decided about: the release refuses it, forced or not, and leaves
+// the new Node held with no record.
+func TestNodeReleaseRefusesANodeReplacedWhileTheGuardDecides(t *testing.T) {
+	for name, c := range map[string]struct {
+		refusal string
+		args    []string
+	}{
+		"allowed": {"", nil},
+		"forced":  {"not certified", []string{"--force"}},
+	} {
+		cs, _ := stubNodeGate(t)
+		old := nodeGateConfig
+		t.Cleanup(func() { nodeGateConfig = old })
+		nodeGateConfig = func() (*rest.Config, error) { return &rest.Config{Host: guardedHost}, nil }
+		ctx := context.Background()
+		register := func(uid types.UID) {
+			t.Helper()
+			n := guardedNode(t, cs)
+			if err := cs.CoreV1().Nodes().Delete(ctx, "gpu1", metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			n.UID, n.ResourceVersion = uid, ""
+			if _, err := cs.CoreV1().Nodes().Create(ctx, n, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		register("first")
+		var asked types.UID
+		guard := func(_ context.Context, rc NodeReleaseContext) (string, error) {
+			asked = rc.UID
+			register("second")
+			return c.refusal, nil
+		}
+
+		root := NewRootCommand(WithNodeReleaseGuard(guard))
+		root.SetOut(new(bytes.Buffer))
+		root.SetErr(new(bytes.Buffer))
+		root.SetArgs(append([]string{"node", "release", "gpu1", "--by", "alice"}, c.args...))
+		if err := root.ExecuteContext(ctx); !errors.Is(err, k8sutil.ErrNodeReplaced) {
+			t.Errorf("%s: release = %v, want ErrNodeReplaced", name, err)
+		}
+		if asked != "first" {
+			t.Errorf("%s: the guard was asked about UID %q, want first", name, asked)
+		}
+		if n := guardedNode(t, cs); n.UID != "second" || !held(n) || len(n.Annotations) != 0 {
+			t.Errorf("%s: the replacement node was changed: %+v", name, n)
+		}
+	}
+}
+
+// A guarded release of a node that does not exist fails before a guard runs.
+func TestNodeReleaseOfAMissingNodeAsksNoGuard(t *testing.T) {
+	called := false
+	guard := func(context.Context, NodeReleaseContext) (string, error) { called = true; return "", nil }
+	_, _, _, err := runGuardedRelease(t, []Option{WithNodeReleaseGuard(guard)}, "release", "absent", "--by", "alice", "--force")
+	if !apierrors.IsNotFound(err) || called {
+		t.Errorf("release of a missing node = %v, guard called = %v; want NotFound and no guard call", err, called)
 	}
 }

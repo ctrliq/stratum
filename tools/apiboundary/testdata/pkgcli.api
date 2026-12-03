@@ -87,7 +87,7 @@ type github.com/ctrliq/stratum/pkg/cli.ErrUsage struct{<private>}
 type github.com/ctrliq/stratum/pkg/cli.NodeEnv struct{Out io.Writer; Clientset k8s.io/client-go/kubernetes.Interface}
 type github.com/ctrliq/stratum/pkg/cli.NodeLayout struct{ConfDir string; DataDir string; PKIDir string; KubeconfigDir string; K8sConfigDir string; StaticPodDir string; KubeletConfig string; AdminConf string; SuperAdminConf string; BinDir string; ContainerdConfig string; ContainerdConfinedSinceStamp string; SELinuxLabelStamp string; EtcdDataDir string}
 type github.com/ctrliq/stratum/pkg/cli.NodeOperation[In any] func(ctx context.Context, env github.com/ctrliq/stratum/pkg/cli.NodeEnv, in In) (github.com/ctrliq/stratum/pkg/cli.NodeResult, error)
-type github.com/ctrliq/stratum/pkg/cli.NodeReleaseContext struct{Node string; Config *k8s.io/client-go/rest.Config}
+type github.com/ctrliq/stratum/pkg/cli.NodeReleaseContext struct{Node string; UID k8s.io/apimachinery/pkg/types.UID; Config *k8s.io/client-go/rest.Config}
 type github.com/ctrliq/stratum/pkg/cli.NodeReleaseGuard func(context.Context, github.com/ctrliq/stratum/pkg/cli.NodeReleaseContext) (refusal string, err error)
 type github.com/ctrliq/stratum/pkg/cli.NodeResult struct{Next string; Warnings []string}
 type github.com/ctrliq/stratum/pkg/cli.Option func(*github.com/ctrliq/stratum/pkg/cli.rootConfig)

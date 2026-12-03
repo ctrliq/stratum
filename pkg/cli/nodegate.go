@@ -90,15 +90,15 @@ func newNodeReleaseCommand(guards []NodeReleaseGuard) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			overridden, err := guardNodeRelease(cmd.Context(), guards, args[0], force)
+			uid, overridden, err := guardNodeRelease(cmd.Context(), cs, guards, args[0], force)
 			if err != nil {
 				return err
 			}
 			var res k8sutil.ReleaseResult
 			if overridden != "" {
-				res, err = k8sutil.ForceReleaseNode(cmd.Context(), cs, args[0], by, overridden, nodeGateNow())
+				res, err = k8sutil.ForceReleaseNode(cmd.Context(), cs, args[0], uid, by, overridden, nodeGateNow())
 			} else {
-				res, err = k8sutil.ReleaseNode(cmd.Context(), cs, args[0], by, force, nodeGateNow())
+				res, err = k8sutil.ReleaseNodeWithUID(cmd.Context(), cs, args[0], uid, by, force, nodeGateNow())
 			}
 			if err != nil {
 				if errors.Is(err, k8sutil.ErrNotHeld) {
