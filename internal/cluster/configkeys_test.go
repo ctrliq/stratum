@@ -68,6 +68,26 @@ var baselineConfigKeys = []string{
 	"spec.vip.interface",
 }
 
+// coveredConfigKeys are, for each key of configKeys, the keys beneath it that
+// its first release already reads, so its entry speaks for them. A key added
+// beneath one later is read by a later release than its parent, and a release
+// between the two refuses it: it gets its own entry in configKeys, with its own
+// first release, and is never added here.
+var coveredConfigKeys = map[string][]string{
+	"spec.vip.bgp": {
+		"spec.vip.bgp.holdTime",
+		"spec.vip.bgp.keepaliveTime",
+		"spec.vip.bgp.localASN",
+		"spec.vip.bgp.peers",
+		"spec.vip.bgp.peers.address",
+		"spec.vip.bgp.peers.asn",
+		"spec.vip.bgp.peers.multihop",
+		"spec.vip.bgp.peers.port",
+		"spec.vip.bgp.routerID",
+		"spec.vip.bgp.sourceAddress",
+	},
+}
+
 // configKeyPaths is every key ClusterConfig decodes, by its path in the file.
 func configKeyPaths(t reflect.Type, prefix string, into *[]string) {
 	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Map {
@@ -96,17 +116,39 @@ func under(path, key string) bool {
 // TestConfigKeysCoverEveryNewKey: the config is strict, so a release that does
 // not read a key refuses a config that sets it, and a rollback onto one leaves
 // a control plane that never starts. Every key is therefore either one that
-// predates the table the rollback consults, or in it.
+// predates the table the rollback consults, or in it: as an entry of its own,
+// or as a key its parent's entry was first released with. A key merely beneath
+// an entry is not covered by it, since it can be newer than the entry.
 func TestConfigKeysCoverEveryNewKey(t *testing.T) {
 	var paths []string
 	configKeyPaths(reflect.TypeFor[ClusterConfig](), "", &paths)
 	sort.Strings(paths)
 
+	tabled := func(p string) bool {
+		return slices.ContainsFunc(configKeys, func(k ConfigKey) bool {
+			return p == k.Key || slices.Contains(coveredConfigKeys[k.Key], p)
+		})
+	}
 	for _, p := range paths {
-		tabled := slices.ContainsFunc(configKeys, func(k ConfigKey) bool { return under(p, k.Key) })
-		if !tabled && !slices.Contains(baselineConfigKeys, p) {
+		if !tabled(p) && !slices.Contains(baselineConfigKeys, p) {
 			t.Errorf("config key %s is new: add it to configKeys with the first release that reads it "+
-				"(not to baselineConfigKeys), so `stratum rollback` refuses a build that would refuse it", p)
+				"(not to baselineConfigKeys or coveredConfigKeys), so `stratum rollback` refuses a build that would refuse it", p)
+		}
+	}
+	for key, covered := range coveredConfigKeys {
+		if !slices.ContainsFunc(configKeys, func(k ConfigKey) bool { return k.Key == key }) {
+			t.Errorf("coveredConfigKeys lists keys beneath %s, which configKeys does not have", key)
+		}
+		for _, p := range covered {
+			if !slices.Contains(paths, p) {
+				t.Errorf("coveredConfigKeys lists %s, which ClusterConfig no longer has: remove it", p)
+			}
+			if p == key || !under(p, key) {
+				t.Errorf("coveredConfigKeys lists %s for %s, which it is not beneath", p, key)
+			}
+			if slices.ContainsFunc(configKeys, func(k ConfigKey) bool { return k.Key == p }) {
+				t.Errorf("coveredConfigKeys lists %s, which has its own entry in configKeys: it is in one or the other", p)
+			}
 		}
 	}
 	for _, p := range baselineConfigKeys {
@@ -120,7 +162,7 @@ func TestConfigKeysCoverEveryNewKey(t *testing.T) {
 		}
 	}
 	for _, k := range configKeys {
-		if !slices.ContainsFunc(paths, func(p string) bool { return under(p, k.Key) }) {
+		if !slices.Contains(paths, k.Key) {
 			t.Errorf("configKeys lists %s, which ClusterConfig does not have", k.Key)
 		}
 	}

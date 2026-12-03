@@ -33,7 +33,9 @@ type ConfigKey struct {
 }
 
 // configKeys is the table. A new key in ClusterConfig is added here in the
-// same change: TestConfigKeysCoverEveryNewKey fails on one that is not.
+// same change: TestConfigKeysCoverEveryNewKey fails on one that is not. That
+// includes a key added beneath an entry after the entry's first release, which
+// the releases in between refuse: it gets an entry of its own.
 //
 // It does not reach back before itself: a key ClusterConfig had before the
 // table existed is not in it, and a rollback onto a release that predates such
