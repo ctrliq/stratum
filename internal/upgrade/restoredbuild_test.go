@@ -193,19 +193,18 @@ func TestRollbackNamesEveryUnreadKey(t *testing.T) {
 	}
 }
 
-// An upgrade records the engine release of the stratum it backs up, asking
-// the backup itself, and a rollback reads it back.
+// An upgrade records the engine release of the stratum it is about to back
+// up, asking the installed binary, and a rollback reads it back.
 func TestRecordRestoredBuild(t *testing.T) {
 	backupFixture(t)
-	bak := stratumInstallPath + ".bak-" + resumeTS
 	var asked string
 	swap(t, &engineVersionOf, func(path string) string {
 		asked = path
 		return "v1.37.2-stratum.0"
 	})
-	recordRestoredBuild(io.Discard, bak, resumeTS)
-	if asked != bak {
-		t.Errorf("asked %q for its version, want the backup %q", asked, bak)
+	recordRestoredBuild(io.Discard, resumeTS)
+	if asked != stratumInstallPath {
+		t.Errorf("asked %q for its version, want the installed %q", asked, stratumInstallPath)
 	}
 	if got := readRestoredBuild(resumeTS); got != "v1.37.2-stratum.0" {
 		t.Errorf("recorded build = %q, want v1.37.2-stratum.0", got)
@@ -219,35 +218,38 @@ func TestRecordRestoredBuild(t *testing.T) {
 	}
 }
 
-// Only the set's own stratum backup is run for its version: another path, or a
-// stamp that is not a backup stamp, is not asked and leaves no record.
-func TestRecordRestoredBuildRunsOnlyTheSetsOwnBackup(t *testing.T) {
+// Once the set holds a stratum backup the installed binary may be the new
+// build, so a resume asks nothing and keeps what the first run recorded. A
+// stamp that is not a backup stamp names no set, and is not recorded either.
+func TestRecordRestoredBuildAsksOnlyBeforeTheBackupIsTaken(t *testing.T) {
 	backupFixture(t)
 	asked := false
 	swap(t, &engineVersionOf, func(string) string {
 		asked = true
-		return "v1.37.2-stratum.0"
+		return "v1.37.9-stratum.0"
 	})
-	recordRestoredBuild(io.Discard, "/tmp/other", resumeTS)
-	recordRestoredBuild(io.Discard, stratumInstallPath+".bak-../x", "../x")
-	recordRestoredBuild(io.Discard, stratumInstallPath+".bak-"+resumeTS+"; true", resumeTS+"; true")
+	recordRestoredBuild(io.Discard, "../x")
+	recordRestoredBuild(io.Discard, resumeTS+"; true")
+	writeFile(t, stratumInstallPath+".bak-"+resumeTS, "original", 0o755)
+	writeFile(t, restoredBuildPath(resumeTS), `{"engineVersion":"v1.37.2-stratum.0"}`, 0o600)
+	recordRestoredBuild(io.Discard, resumeTS)
 	if asked {
-		t.Error("a path that is not the set's stratum backup was run for its version")
+		t.Error("a stratum was asked for its version for a bad stamp, or after the set's backup was taken")
 	}
-	if got := readRestoredBuild(resumeTS); got != "" {
-		t.Errorf("recorded build = %q, want none", got)
+	if got := readRestoredBuild(resumeTS); got != "v1.37.2-stratum.0" {
+		t.Errorf("recorded build = %q, want the first run's v1.37.2-stratum.0", got)
 	}
 }
 
-// A backup that does not report an engine release, as one from before
+// A build that does not report an engine release, as one from before
 // `version --engine` does not, leaves no record: the set then reads as one
 // that restores a build predating every key.
 func TestRecordRestoredBuildLeavesNoRecordForABuildThatDoesNotSay(t *testing.T) {
 	backupFixture(t)
 	swap(t, &engineVersionOf, func(string) string { return "" })
-	recordRestoredBuild(io.Discard, stratumInstallPath+".bak-"+resumeTS, resumeTS)
+	recordRestoredBuild(io.Discard, resumeTS)
 	if _, err := os.Lstat(restoredBuildPath(resumeTS)); !os.IsNotExist(err) {
-		t.Errorf("record after a backup that does not say = %v, want none", err)
+		t.Errorf("record after a build that does not say = %v, want none", err)
 	}
 	if got := readRestoredBuild(resumeTS); got != "" {
 		t.Errorf("recorded build = %q, want none", got)
@@ -275,8 +277,9 @@ func TestPruneRemovesAnOldSetsBuildRecord(t *testing.T) {
 }
 
 // An upgrade that backs up the installed stratum records, under the same
-// stamp, the engine release that backup reports: the installed binary is this
-// build by then, and is not the one a rollback restores.
+// stamp, the engine release that binary reported while it was still installed:
+// once the upgrade replaces it, the installed binary is this build, and is
+// not the one a rollback restores.
 func TestUpgradeNodeRecordsTheBuildItBacksUp(t *testing.T) {
 	controllerUpgradeFixture(t, "v1.37.9", 0)
 	writeFile(t, stratumInstallPath, "installed", 0o755)
@@ -294,8 +297,11 @@ func TestUpgradeNodeRecordsTheBuildItBacksUp(t *testing.T) {
 	if err != nil || len(baks) != 1 {
 		t.Fatalf("stratum backups = %v, %v; want one", baks, err)
 	}
-	if len(asked) != 1 || asked[0] != baks[0] {
-		t.Errorf("asked %v for a version, want the backup %s alone", asked, baks[0])
+	if len(asked) != 1 || asked[0] != stratumInstallPath {
+		t.Errorf("asked %v for a version, want the installed %s alone, once", asked, stratumInstallPath)
+	}
+	if got, err := os.ReadFile(baks[0]); err != nil || string(got) != "installed" {
+		t.Errorf("backup = %q, %v; want the binary that was asked", got, err)
 	}
 	ts := strings.TrimPrefix(baks[0], stratumInstallPath+".bak-")
 	if got := readRestoredBuild(ts); got != "v1.37.2-stratum.0" {
@@ -303,7 +309,7 @@ func TestUpgradeNodeRecordsTheBuildItBacksUp(t *testing.T) {
 	}
 }
 
-// The backup is asked with `version --engine`, and only one word on a clean
+// A stratum is asked with `version --engine`, and only one word on a clean
 // exit is an answer: a build from before the flag refuses it, and nothing it
 // prints on the way out is a version.
 func TestAskEngineVersion(t *testing.T) {

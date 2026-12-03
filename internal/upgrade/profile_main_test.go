@@ -21,7 +21,7 @@ import (
 // names that no longer exists would refuse every controller upgrade a test
 // drives. A test of the guard swaps in the command lines it wants. Its load of
 // each restart --config still reads the files tests name, but not this host's
-// default config, which a test cannot put a value in. A backed-up stratum is
+// default config, which a test cannot put a value in. An installed stratum is
 // a stand-in file here, never a binary to run and ask for its version; a test
 // of the record says what it would answer. Likewise a
 // dry run's supervisor handoff preview asks systemd about this host's own

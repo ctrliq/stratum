@@ -3,8 +3,10 @@ package upgrade
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,7 +33,7 @@ func restoredBuildPath(ts string) string {
 	return filepath.Join(version.DataDir, "upgrade", restoredBuildPrefix+ts)
 }
 
-// engineVersionWindow bounds asking a backed-up stratum for its version.
+// engineVersionWindow bounds asking a stratum binary for its version.
 const engineVersionWindow = 30 * time.Second
 
 // engineVersionOf is askEngineVersion; a var for tests.
@@ -55,29 +57,26 @@ func askEngineVersion(path string) string {
 }
 
 // recordRestoredBuild records, in backup set ts, the engine release of the
-// stratum backup bak. The backup is asked rather than the installed binary: on
-// a resume the installed one is already this build, and the backup is still
-// the original. Best-effort, and silent for a backup that does not say: a set
-// without the record is one a rollback treats as restoring a build that
-// predates every key in cluster.ConfigKeys, so nothing is lost but precision.
-//
-// Only this set's own stratum backup is ever run: the stamp must be a backup
-// stamp and bak the install path's backup under it, so a name read back from
-// the disk on a resume cannot point the exec anywhere else.
-func recordRestoredBuild(w io.Writer, bak, ts string) {
-	t, err := time.Parse(stampLayout, ts)
-	if err != nil {
+// installed stratum, which the upgrade is about to back up and replace. It
+// asks the installed binary, at its fixed path, before that happens. When the
+// set already holds a stratum backup, a resume, the installed binary may be
+// this build already, and the run that took the backup left the record or
+// found a build that does not say: nothing is asked. Best-effort, and silent
+// for a build that does not say: a set without the record is one a rollback
+// treats as restoring a build that predates every key in cluster.ConfigKeys,
+// so nothing is lost but precision.
+func recordRestoredBuild(w io.Writer, ts string) {
+	if !validStamp(ts) {
 		return
 	}
-	own := stratumInstallPath + ".bak-" + t.Format(stampLayout)
-	if bak != own {
+	if _, err := os.Lstat(stratumInstallPath + ".bak-" + ts); !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	v := engineVersionOf(own)
+	v := engineVersionOf(stratumInstallPath)
 	if v == "" {
 		return
 	}
-	err = func() error {
+	err := func() error {
 		data, err := json.Marshal(restoredBuild{EngineVersion: v})
 		if err != nil {
 			return err

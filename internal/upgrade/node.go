@@ -2188,13 +2188,14 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	if err != nil {
 		return installFailed(err)
 	}
+	// While the installed stratum is still the build a rollback restores.
+	recordRestoredBuild(w, ts)
 	bak, err := backupAndInstall(w, stratumInstallPath, exe, ts)
 	if err != nil {
 		return installFailed(err)
 	}
 	if bak != "" {
 		backups = addBackup(backups, backupItem{name: "stratum", bak: bak, dst: stratumInstallPath})
-		recordRestoredBuild(w, bak, ts)
 	}
 
 	if src.Images != "" {
