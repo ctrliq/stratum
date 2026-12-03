@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -147,6 +148,79 @@ func TestEnsureKeepsTheCurrentMaximumForABadValue(t *testing.T) {
 	}
 }
 
+func TestEnsureKeepsAMaximumAnotherControlPlaneWroteMeanwhile(t *testing.T) {
+	gvr := admissionregistrationv1.SchemeGroupVersion.WithResource("mutatingadmissionpolicies")
+	stored := func(t *testing.T, cs *fake.Clientset) *admissionregistrationv1.MutatingAdmissionPolicy {
+		t.Helper()
+		o, err := cs.Tracker().Get(gvr, "", k8sutil.UserCertPolicy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o.(*admissionregistrationv1.MutatingAdmissionPolicy).DeepCopy()
+	}
+	otherWrites := func(t *testing.T, cs *fake.Clientset, max string) {
+		t.Helper()
+		p := stored(t, cs)
+		p.Spec.Variables[maxIndex(p)].Expression = max
+		if err := cs.Tracker().Update(gvr, p, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(t *testing.T) *fake.Clientset {
+		t.Helper()
+		cs := fake.NewClientset()
+		ensure(t, cs)
+		setMax(t, cs, "604800")
+		ensure(t, cs)
+		setMax(t, cs, "thirty days")
+		return cs
+	}
+
+	t.Run("after this one read the policy", func(t *testing.T) {
+		cs := start(t)
+		var reads int
+		cs.PrependReactor("get", "mutatingadmissionpolicies", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if reads++; reads > 1 {
+				return false, nil, nil
+			}
+			p := stored(t, cs)
+			otherWrites(t, cs, "86400")
+			return true, p, nil
+		})
+		ensure(t, cs)
+		if got := stored(t, cs).Spec.Variables[maxIndex(stored(t, cs))].Expression; got != "86400" {
+			t.Errorf("policy max = %q, want the other control plane's 86400 kept", got)
+		}
+	})
+
+	t.Run("as this one restores an edited policy", func(t *testing.T) {
+		cs := start(t)
+		p := stored(t, cs)
+		p.Spec.FailurePolicy = ptr.To(admissionregistrationv1.Ignore)
+		if err := cs.Tracker().Update(gvr, p, ""); err != nil {
+			t.Fatal(err)
+		}
+		var writes int
+		cs.PrependReactor("update", "mutatingadmissionpolicies", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if writes++; writes > 1 {
+				return false, nil, nil
+			}
+			otherWrites(t, cs, "86400")
+			return true, nil, apierrors.NewConflict(gvr.GroupResource(), k8sutil.UserCertPolicy, errors.New("changed"))
+		})
+		if w := ensure(t, cs); !strings.HasSuffix(w, "stay capped at 86400 seconds") {
+			t.Errorf("warning = %q, want the maximum actually kept, 86400", w)
+		}
+		got := stored(t, cs)
+		if max := got.Spec.Variables[maxIndex(got)].Expression; max != "86400" {
+			t.Errorf("policy max = %q, want the other control plane's 86400 kept", max)
+		}
+		if ptr.Deref(got.Spec.FailurePolicy, "") != admissionregistrationv1.Fail {
+			t.Errorf("policy failurePolicy = %v, want Fail restored", ptr.Deref(got.Spec.FailurePolicy, ""))
+		}
+	})
+}
+
 func TestEnsureUsesTheDefaultForABadValueWithNoPolicyYet(t *testing.T) {
 	cs := fake.NewClientset()
 	ensure(t, cs)
@@ -197,7 +271,7 @@ func TestEnsureReportsEachFailedCall(t *testing.T) {
 		{"create", "mutatingadmissionpolicybindings", "create the stratum-user-cert-lifetime binding", false, false},
 		{"get", "mutatingadmissionpolicies", "restore the stratum-user-cert-lifetime policy", true, false},
 		{"get", "mutatingadmissionpolicybindings", "restore the stratum-user-cert-lifetime binding", true, false},
-		{"get", "mutatingadmissionpolicies", "read the stratum-user-cert-lifetime policy", true, true},
+		{"get", "mutatingadmissionpolicies", "restore the stratum-user-cert-lifetime policy", true, true},
 	} {
 		cs := fake.NewClientset()
 		if tc.existing {

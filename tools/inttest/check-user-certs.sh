@@ -10,6 +10,13 @@ issue() { "$STRATUM" certs issue-user "$@" 2>&1; }
 as() { "$ROOT/bin/kubectl" --kubeconfig "$OUT/$1.kubeconfig" "${@:2}"; }
 can_list() { as "$1" get pods -A >/dev/null 2>&1; }
 cannot_list() { ! can_list "$1"; }
+labelled() { $K get nodes -l stratum.ciq.com/control-plane=true -o name | grep -q .; }
+
+# issue-user refuses on a node not yet labelled control plane, and the label lands after start_cluster returns.
+if ! wait_for "the control-plane label" 120 labelled; then
+  fail "this node was never labelled control plane"
+  done_testing; exit 1
+fi
 
 if out=$(issue --name alice --group team-a --ttl 1h --out "$OUT/alice.kubeconfig"); then
   pass "issue-user issued alice"

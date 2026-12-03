@@ -61,15 +61,6 @@ func newFixture(t *testing.T) *fixture {
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, KeyUsage: x509.KeyUsageDigitalSignature,
 		}
 	}
-	var generated int
-	f.cs.PrependReactor("create", "certificatesigningrequests", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		c := a.(k8stesting.CreateAction).GetObject().(*certificatesv1.CertificateSigningRequest)
-		if c.Name == "" {
-			generated++
-			c.Name = c.GenerateName + strconv.Itoa(generated)
-		}
-		return false, nil, nil
-	})
 	// The fake ignores field selectors; csr.WaitForCertificate selects by metadata.name.
 	f.cs.PrependReactor("list", "certificatesigningrequests", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		sel := a.(k8stesting.ListActionImpl).ListOptions.FieldSelector
@@ -369,6 +360,14 @@ func TestIssueDeletesARequestItCannotUse(t *testing.T) {
 			}
 		}, `names "alice" in [system:masters], not "alice" in []`},
 		{"another key", func(f *fixture) { f.signPub = other.Key.Public() }, "not for the key this command generated"},
+		{"not valid yet", func(f *fixture) {
+			sign := f.sign
+			f.sign = func(r *x509.CertificateRequest, s int32) *x509.Certificate {
+				c := sign(r, s)
+				c.NotBefore = f.d.Now().Add(10 * time.Minute)
+				return c
+			}
+		}, "is not valid until " + now.Add(10*time.Minute).Format(time.RFC3339) + " and this node's clock reads " + now.Format(time.RFC3339)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -406,6 +405,73 @@ func TestIssueDeletesTheRequestWhenInterrupted(t *testing.T) {
 	}
 	if n := len(f.csrs(t)); n != 0 {
 		t.Errorf("%d certificate requests left, want none", n)
+	}
+}
+
+func TestIssueDeletesARequestWhoseCreateAnswerWasLost(t *testing.T) {
+	csrs := certificatesv1.SchemeGroupVersion.WithResource("certificatesigningrequests")
+	for _, tc := range []struct {
+		name             string
+		stored, getFails bool
+		want             string
+		left             int
+	}{
+		{"stored", true, false, "connection reset (the request was deleted)", 0},
+		{"not stored", false, false, "connection reset (no request was stored)", 0},
+		{"stored and unreadable", true, true, " may have been stored, and a pending request blocks CA rotation finalize; " +
+			"check for it and delete it: `sudo /usr/local/bin/stratum kubectl delete csr " + requestPrefix, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.cs.PrependReactor("create", "certificatesigningrequests", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if tc.stored {
+					if err := f.cs.Tracker().Create(csrs, a.(k8stesting.CreateAction).GetObject(), ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return true, nil, errors.New("connection reset")
+			})
+			if tc.getFails {
+				f.cs.PrependReactor("get", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, errors.New("apiserver down")
+				})
+			}
+			r := f.req("alice")
+			_, err := Issue(t.Context(), f.d, r)
+			if err == nil || !strings.Contains(err.Error(), "create the certificate request: ") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Issue = %v, want the create failure and %q", err, tc.want)
+			}
+			l := f.csrs(t)
+			if len(l) != tc.left {
+				t.Errorf("%d certificate requests left, want %d", len(l), tc.left)
+			}
+			if tc.left == 1 && !strings.Contains(err.Error(), "delete csr "+l[0].Name+"`") {
+				t.Errorf("Issue = %v, want it to name the stored request %s", err, l[0].Name)
+			}
+			if _, err := os.Lstat(r.Out); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("kubeconfig written: %v", err)
+			}
+		})
+	}
+}
+
+func TestIssueLeavesAnotherRequestFoundUnderItsNameAfterAFailedCreate(t *testing.T) {
+	f := newFixture(t)
+	csrs := certificatesv1.SchemeGroupVersion.WithResource("certificatesigningrequests")
+	f.cs.PrependReactor("create", "certificatesigningrequests", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		c := a.(k8stesting.CreateAction).GetObject().(*certificatesv1.CertificateSigningRequest).DeepCopy()
+		c.Spec.Request = []byte("someone else's")
+		if err := f.cs.Tracker().Create(csrs, c, ""); err != nil {
+			t.Fatal(err)
+		}
+		return true, nil, errors.New("connection reset")
+	})
+	_, err := Issue(t.Context(), f.d, f.req("alice"))
+	if err == nil || !strings.Contains(err.Error(), "connection reset (the request now under that name is another's; it was left alone)") {
+		t.Fatalf("Issue = %v, want the other request left alone", err)
+	}
+	if n := len(f.csrs(t)); n != 1 {
+		t.Errorf("%d certificate requests left, want the other one kept", n)
 	}
 }
 
@@ -556,29 +622,64 @@ func TestIssueCleansUpAFailedKubeconfigWrite(t *testing.T) {
 	}
 }
 
-func TestIssueLeavesAFileThatReplacedItsKubeconfig(t *testing.T) {
-	f := newFixture(t)
-	r := f.req("alice")
-	swap(t, &createKubeconfig, func(path string, b []byte, perm os.FileMode) (os.FileInfo, error) {
-		fi, err := atomicfile.CreateExclusive(path, b, perm)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// A rename keeps the written inode alive, so the replacement cannot reuse its number.
-		if err := os.Rename(path, path+".moved"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("someone else's"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return fi, errors.New("dir sync failed")
-	})
-	_, err := Issue(t.Context(), f.d, r)
-	if err == nil || !strings.Contains(err.Error(), "is not the one this command wrote; it was left in place) (its record was deleted)") {
-		t.Fatalf("Issue = %v, want the other file left and the record deleted", err)
+func TestIssueKeepsTheRecordWhenItsKubeconfigWasMovedAway(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		replaced bool
+		want     string
+	}{
+		{"and replaced", true, "is not the one this command wrote, so it was left in place; if the kubeconfig was moved, a copy of the key remains); the record kube-system/"},
+		{"and nothing is there", false, "; if it was moved, a copy of the key remains); the record kube-system/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			r := f.req("alice")
+			swap(t, &createKubeconfig, func(path string, b []byte, perm os.FileMode) (os.FileInfo, error) {
+				fi, err := atomicfile.CreateExclusive(path, b, perm)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A rename keeps the written inode alive, so the replacement cannot reuse its number.
+				if err := os.Rename(path, path+".moved"); err != nil {
+					t.Fatal(err)
+				}
+				if tc.replaced {
+					if err := os.WriteFile(path, []byte("someone else's"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return fi, errors.New("dir sync failed")
+			})
+			_, err := Issue(t.Context(), f.d, r)
+			recs := f.records(t)
+			if len(recs) != 1 {
+				t.Fatalf("Issue = %v with %d records left, want the record kept: the key is still at %s.moved", err, len(recs), r.Out)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "delete configmap "+recs[0].Name+"` (the request was deleted)") {
+				t.Fatalf("Issue = %v, want %q and the record's delete command", err, tc.want)
+			}
+			if b, _ := os.ReadFile(r.Out); tc.replaced && string(b) != "someone else's" {
+				t.Errorf("%s = %q, want it untouched", r.Out, b)
+			}
+			if _, err := os.Lstat(r.Out + ".moved"); err != nil {
+				t.Errorf("the moved kubeconfig: %v, want it untouched", err)
+			}
+		})
 	}
-	if b, _ := os.ReadFile(r.Out); string(b) != "someone else's" {
-		t.Errorf("%s = %q, want it untouched", r.Out, b)
+}
+
+func TestListShowsACertificateThatIsNotValidYet(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Issue(t.Context(), f.d, f.req("alice")); err != nil {
+		t.Fatal(err)
+	}
+	f.d.Now = func() time.Time { return now.Add(-10 * time.Minute) }
+	rows, err := List(t.Context(), f.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].State != StateNotYetValid {
+		t.Errorf("rows = %+v, want alice's certificate %s", rows, StateNotYetValid)
 	}
 }
 

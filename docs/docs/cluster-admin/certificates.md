@@ -235,7 +235,8 @@ approves the request, checks the signed certificate, records it, and only then
 writes the kubeconfig. If it fails, or one interrupt stops it, after the request
 is made, it deletes the request and any record it wrote. A pending request
 would block `rotate-ca`'s `finalize`. A second interrupt stops the command at
-once with no cleanup: find the request with
+once with no cleanup: find the request, whose name starts with
+`stratum-issue-user-`, with
 `sudo /usr/local/bin/stratum kubectl get csr` and delete it with
 `sudo /usr/local/bin/stratum kubectl delete csr <name>`.
 
@@ -282,6 +283,7 @@ states are:
 |---|---|
 | `valid` | Unexpired and signed by a CA the cluster trusts |
 | `expired` | Past its expiry |
+| `not-yet-valid` | Its start time is ahead of this node's clock; check the clocks on the control planes |
 | `untrusted` | Signed by a CA the cluster no longer trusts, as after `rotate-ca` |
 | `unrecorded` | A signed `kubernetes.io/kube-apiserver-client` request with no record, such as one approved by hand. Kubernetes deletes signed requests after about an hour, so older ones are not listed |
 | `unreadable` | The record holds no certificate, or one whose hash does not match the record's name; the group check ignores it |

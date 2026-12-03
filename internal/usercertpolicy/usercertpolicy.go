@@ -101,22 +101,12 @@ func Ensure(ctx context.Context, cs kubernetes.Interface) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if warning != "" {
+	keep := warning != ""
+	if keep {
 		maxSecs = k8sutil.DefaultUserCertMaxSeconds
-		cur, err := policies.Get(ctx, want.Name, metav1.GetOptions{})
-		switch {
-		case err == nil:
-			if i := maxIndex(cur); i >= 0 {
-				if n, ok := parseSeconds(cur.Spec.Variables[i].Expression); ok {
-					maxSecs = n
-				}
-			}
-		case !apierrors.IsNotFound(err):
-			return "", fmt.Errorf("read the %s policy: %w", want.Name, err)
-		}
-		warning = fmt.Sprintf("%s; user certificates stay capped at %d seconds", warning, maxSecs)
 	}
-	want.Spec.Variables[maxIndex(want)].Expression = strconv.Itoa(maxSecs)
+	wantMax := &want.Spec.Variables[maxIndex(want)].Expression
+	*wantMax = strconv.Itoa(maxSecs)
 
 	if _, err := policies.Create(ctx, want, metav1.CreateOptions{}); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
@@ -124,8 +114,21 @@ func Ensure(ctx context.Context, cs kubernetes.Interface) (string, error) {
 		}
 		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			cur, err := policies.Get(ctx, want.Name, metav1.GetOptions{})
-			if err != nil || reflect.DeepEqual(cur.Spec, want.Spec) {
+			if err != nil {
 				return err
+			}
+			if keep {
+				// Read on every attempt: a maximum another control plane wrote meanwhile is the one to keep.
+				maxSecs = k8sutil.DefaultUserCertMaxSeconds
+				if i := maxIndex(cur); i >= 0 {
+					if n, ok := parseSeconds(cur.Spec.Variables[i].Expression); ok {
+						maxSecs = n
+					}
+				}
+				*wantMax = strconv.Itoa(maxSecs)
+			}
+			if reflect.DeepEqual(cur.Spec, want.Spec) {
+				return nil
 			}
 			cur.Spec = want.Spec
 			_, err = policies.Update(ctx, cur, metav1.UpdateOptions{})
@@ -133,6 +136,9 @@ func Ensure(ctx context.Context, cs kubernetes.Interface) (string, error) {
 		}); err != nil {
 			return "", fmt.Errorf("restore the %s policy: %w", want.Name, err)
 		}
+	}
+	if keep {
+		warning = fmt.Sprintf("%s; user certificates stay capped at %d seconds", warning, maxSecs)
 	}
 	bindings := cs.AdmissionregistrationV1().MutatingAdmissionPolicyBindings()
 	if _, err := bindings.Create(ctx, wantBinding, metav1.CreateOptions{}); err != nil {

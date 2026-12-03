@@ -2,6 +2,7 @@
 package usercert
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -54,7 +55,9 @@ const (
 
 	migrateEtcd = "sudo /usr/local/bin/stratum certs migrate-etcd-ca --cluster --yes"
 	reservedFor = "reserved for Stratum or Kubernetes"
-	clusterName = "stratum"
+	// requestPrefix starts the name issue-user gives each certificate request.
+	requestPrefix = "stratum-issue-user-"
+	clusterName   = "stratum"
 	// signSlack covers the controller-manager backdating NotBefore.
 	signSlack = 5 * time.Minute
 )
@@ -201,20 +204,26 @@ func Issue(ctx context.Context, d Deps, r Request) (*Issued, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A name chosen here lets a create whose answer was lost be found and deleted.
+	suffix := make([]byte, 8)
+	if _, err := rand.Read(suffix); err != nil {
+		return nil, err
+	}
+	want := requestPrefix + hex.EncodeToString(suffix)
+	reqPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 	ttl := r.TTL
 	usages := []certificatesv1.KeyUsage{certificatesv1.UsageDigitalSignature, certificatesv1.UsageClientAuth}
-	// Not cancelled by an interrupt: a create cut short can still land, with no name to delete.
+	// Not cancelled by an interrupt: a create cut short can still land.
 	createCtx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	name, uid, err := csr.RequestCertificateWithContext(createCtx, d.Client,
-		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), "",
+	name, uid, err := csr.RequestCertificateWithContext(createCtx, d.Client, reqPEM, want,
 		certificatesv1.KubeAPIServerClientSignerName, &ttl, usages, key)
 	cancelCreate()
 	if err != nil {
-		return nil, fmt.Errorf("create the certificate request: %w", err)
+		return nil, fmt.Errorf("create the certificate request: %w%s", err, abandonUnconfirmed(d.Client, want, reqPEM))
 	}
 	certPEM, err := approveAndWait(ctx, d, name, uid)
 	if err == nil {
-		err = checkCert(certPEM, r, trust, &key.PublicKey)
+		err = checkCert(certPEM, r, trust, &key.PublicKey, d.Now())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("certificate request %s: %w%s", name, err, abandon(d.Client, name, uid))
@@ -334,7 +343,7 @@ func approveAndWait(ctx context.Context, d Deps, name string, uid types.UID) ([]
 	return csr.WaitForCertificate(ctx, d.Client, name, uid)
 }
 
-func checkCert(certPEM []byte, r Request, trust []byte, pub *ecdsa.PublicKey) error {
+func checkCert(certPEM []byte, r Request, trust []byte, pub *ecdsa.PublicKey, now time.Time) error {
 	cert, err := parseCert(certPEM)
 	if err != nil {
 		return err
@@ -350,19 +359,40 @@ func checkCert(certPEM []byte, r Request, trust []byte, pub *ecdsa.PublicKey) er
 	if life := cert.NotAfter.Sub(cert.NotBefore); life > r.TTL+signSlack {
 		return fmt.Errorf("the signed certificate lives %s, longer than the requested %s", life, r.TTL)
 	}
-	if err := verify(cert, trust); err != nil {
+	if now.Before(cert.NotBefore) {
+		return fmt.Errorf("the signed certificate is not valid until %s and this node's clock reads %s; check the clocks on the control planes",
+			cert.NotBefore.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
+	}
+	if err := verify(cert, trust, now); err != nil {
 		return fmt.Errorf("the signed certificate does not chain to the cluster CA: %w", err)
 	}
 	return nil
 }
 
-func verify(cert *x509.Certificate, trust []byte) error {
+func verify(cert *x509.Certificate, trust []byte, now time.Time) error {
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(trust) {
 		return errors.New("the cluster CA bundle holds no certificate")
 	}
-	_, err := cert.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, CurrentTime: cert.NotBefore.Add(time.Second)})
+	_, err := cert.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, CurrentTime: now})
 	return err
+}
+
+// abandonUnconfirmed deletes the request a failed create may still have stored under name.
+func abandonUnconfirmed(cs kubernetes.Interface, name string, reqPEM []byte) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	got, err := cs.CertificatesV1().CertificateSigningRequests().Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return " (no request was stored)"
+	case err != nil:
+		return fmt.Sprintf(" (the request %s may have been stored, and a pending request blocks CA rotation finalize; "+
+			"check for it and delete it: `sudo /usr/local/bin/stratum kubectl delete csr %s`)", name, name)
+	case !bytes.Equal(got.Spec.Request, reqPEM):
+		return " (the request now under that name is another's; it was left alone)"
+	}
+	return abandon(cs, name, got.UID)
 }
 
 // abandon deletes a request Issue gave up on; a fresh context lets it run after an interrupt.
@@ -432,16 +462,18 @@ func writeKubeconfig(r Request, ca, certPEM, keyPEM []byte) (os.FileInfo, error)
 }
 
 // takeBack removes the kubeconfig a failed write created at path, leaving any other file there alone.
-// gone is true only when no copy of the new key is known to be left on disk.
+// gone is true only when no copy of the new key can be left on disk.
 func takeBack(path string, created os.FileInfo, cause error) (gone bool, note string) {
 	if created != nil {
 		cur, err := os.Lstat(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			return false, fmt.Sprintf(" (the kubeconfig is no longer at %s; if it was moved, a copy of the key remains)", path)
 		case err != nil:
 			return false, fmt.Sprintf(" (could not inspect %s to remove the kubeconfig (%v): delete it)", path, err)
 		case !os.SameFile(cur, created):
-			note = fmt.Sprintf(" (the file now at %s is not the one this command wrote; it was left in place)", path)
+			return false, fmt.Sprintf(" (the file now at %s is not the one this command wrote, so it was left in place; "+
+				"if the kubeconfig was moved, a copy of the key remains)", path)
 		default:
 			if err := removeKubeconfig(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return false, fmt.Sprintf(" (the kubeconfig could NOT be removed (%v): delete %s)", err, path)
@@ -510,11 +542,12 @@ type Row struct {
 
 // States a Row can have.
 const (
-	StateValid      = "valid"
-	StateExpired    = "expired"
-	StateUntrusted  = "untrusted"
-	StateUnrecorded = "unrecorded"
-	StateUnreadable = "unreadable"
+	StateValid       = "valid"
+	StateExpired     = "expired"
+	StateNotYetValid = "not-yet-valid"
+	StateUntrusted   = "untrusted"
+	StateUnrecorded  = "unrecorded"
+	StateUnreadable  = "unreadable"
 )
 
 // List returns every recorded user certificate, plus signed ones still in the CSR API with no record.
@@ -564,7 +597,9 @@ func row(cert *x509.Certificate, rec, issuedBy string, trust []byte, now time.Ti
 	switch {
 	case now.After(cert.NotAfter):
 		r.State = StateExpired
-	case verify(cert, trust) != nil:
+	case now.Before(cert.NotBefore):
+		r.State = StateNotYetValid
+	case verify(cert, trust, now) != nil:
 		r.State = StateUntrusted
 	}
 	return r
