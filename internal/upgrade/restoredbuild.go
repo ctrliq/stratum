@@ -65,14 +65,19 @@ func askEngineVersion(path string) string {
 // stamp and bak the install path's backup under it, so a name read back from
 // the disk on a resume cannot point the exec anywhere else.
 func recordRestoredBuild(w io.Writer, bak, ts string) {
-	if !validStamp(ts) || bak != stratumInstallPath+".bak-"+ts {
+	t, err := time.Parse(stampLayout, ts)
+	if err != nil {
 		return
 	}
-	v := engineVersionOf(bak)
+	own := stratumInstallPath + ".bak-" + t.Format(stampLayout)
+	if bak != own {
+		return
+	}
+	v := engineVersionOf(own)
 	if v == "" {
 		return
 	}
-	err := func() error {
+	err = func() error {
 		data, err := json.Marshal(restoredBuild{EngineVersion: v})
 		if err != nil {
 			return err
