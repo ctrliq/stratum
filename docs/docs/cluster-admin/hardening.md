@@ -546,9 +546,10 @@ Error from server (Forbidden): groups.authentication.k8s.io "stratum:cluster-adm
 
 **The audit record.** Under the [CIS profile](#the-cis-profile-and-hardening-check),
 the API server's audit log records every request the agent makes for a person.
-`user` names the agent, `impersonatedUser` names the person and their groups,
-and `authenticationMetadata.impersonationConstraint` names the check that
-allowed it. An event, trimmed to those fields:
+For a request that passes the impersonation check, `user` names the agent,
+`impersonatedUser` names the person and their groups, and
+`authenticationMetadata.impersonationConstraint` names the check that allowed
+it. An event, trimmed to those fields:
 
 ```json
 {
@@ -568,6 +569,11 @@ To list one person's requests through the proxy:
   | [.requestReceivedTimestamp, .verb, .objectRef.resource, .objectRef.name, .responseStatus.code]' \
   /var/log/stratum/audit.log
 ```
+
+The query does not find a request that the impersonation check refuses, such
+as one for a person who is not on the list, or for Secrets. The API server
+records that request with the agent as `user` and code 403, and with no
+`impersonatedUser`. To see whom it was for, read the proxy's own log.
 
 ## kube-vip's identity
 
