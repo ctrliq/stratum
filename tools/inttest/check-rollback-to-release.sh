@@ -14,11 +14,11 @@
 # from then on: no add-on applied, none pruned, and a log line that asks for
 # a `stratum up` which changes nothing.
 #
-# This build stages one file the release does not: the network policy
-# settings. After the rollback the release's start must have removed it, a
-# stack directory dropped afterwards must be applied, and the objects only
-# this build declares, the settings ConfigMap and the network policies, must
-# be pruned.
+# This build stages two files the release does not: the network policy
+# settings and the user roles. After the rollback the release's start must
+# have removed them, a stack directory dropped afterwards must be applied, and
+# the objects only this build declares, the settings ConfigMap, the network
+# policies and the user roles, must be pruned.
 #
 # previous= is the release check-upgrade-from-release.sh upgrades from: one on
 # another Kubernetes patch than this build, so the upgrade is one, and leaves
@@ -58,6 +58,7 @@ pass "node Ready on $PREV_VERSION"
 
 STACKS=$ROOT/manifests
 SETTINGS_FILE=$STACKS/cilium/network-policy-settings.yaml
+ROLES_FILE=$STACKS/node-mark/user-roles.yaml
 CNP=ciliumnetworkpolicies.cilium.io
 # Absence is the API server's own NotFound for that one object: a `get` that
 # fails another way has not shown the object gone.
@@ -117,6 +118,8 @@ wait_for "node Ready after the upgrade" 300 sh -c "$K get node $node --no-header
 # the policies made from them: the state a rollback starts from.
 wait_for "this build to stage the network policy settings" 120 test -s "$SETTINGS_FILE"
 pass "this build stages $SETTINGS_FILE"
+wait_for "this build to stage the user roles" 120 test -s "$ROLES_FILE"
+wait_for "the viewer role" 300 sh -c "$K get clusterrole stratum:viewer"
 wait_for "the settings ConfigMap" 300 sh -c "$K -n kube-system get configmap stratum-network-policy"
 wait_for "the CoreDNS policy" 600 sh -c "$K -n kube-system get $CNP stratum-coredns"
 pass "this build's operator applied the settings and the base services' policies"
@@ -142,6 +145,14 @@ if wait_for "the release's start to remove the settings file" 120 sh -c "! test 
 else
   fail "$SETTINGS_FILE is still staged after the rollback: $PREV_VERSION's operator digests it and applies nothing"
 fi
+if wait_for "the release's start to remove the user roles file" 120 sh -c "! test -e $ROLES_FILE"; then
+  pass "$PREV_VERSION's start removed $ROLES_FILE, which it did not render"
+else
+  fail "$ROLES_FILE is still staged after the rollback: $PREV_VERSION's operator digests it and applies nothing"
+fi
+if [[ -e $STACKS/user-roles ]]; then
+  fail "$STACKS/user-roles exists: a stack directory $PREV_VERSION does not clean"
+fi
 
 # The operator applies again: a stack dropped only now reaches the cluster.
 apply_stack canary-after
@@ -161,6 +172,11 @@ if wait_for "the CoreDNS policy is pruned" 300 gone -n kube-system "$CNP" stratu
   pass "after the rollback, $PREV_VERSION's operator prunes the network policies"
 else
   fail "kube-system/stratum-coredns is still there: $PREV_VERSION's operator is not pruning"
+fi
+if wait_for "the viewer role is pruned" 300 gone clusterrole stratum:viewer; then
+  pass "after the rollback, $PREV_VERSION's operator prunes the user roles"
+else
+  fail "ClusterRole stratum:viewer is still there: $PREV_VERSION's operator is not pruning"
 fi
 
 done_testing

@@ -19,7 +19,7 @@ import (
 // applying anything (addons.NetworkPolicySettingsFile has the why), so stage a
 // new file under one of these names, or teach the rollback to remove the new
 // directory first.
-var Bundled = []string{"crds", "node-mark", "cilium", "coredns", "local-path", "dashboard", addons.RuntimeClassStack, addons.UserRolesStack}
+var Bundled = []string{"crds", "node-mark", "cilium", "coredns", "local-path", "dashboard", addons.RuntimeClassStack}
 
 // Engine are the cluster stacks the engine registers itself: rendered by the
 // operator leader, never staged. Their names are reserved from importers like

@@ -242,9 +242,6 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 	if err := refuseForeignStackFiles(runtimeClassFile, addons.RuntimeClassHeader, "spec.runtimeClasses"); err != nil {
 		return err
 	}
-	if err := refuseForeignStackFiles(userRolesFile, addons.UserRolesHeader, "the user roles"); err != nil {
-		return err
-	}
 	if err := refuseOrphaningTheDefaultDeny(cfg); err != nil {
 		return err
 	}
@@ -265,7 +262,7 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 		"node-mark/node-mark-policy.yaml": addons.RenderNodeMarkPolicy(),
 		"cilium/cilium.yaml":              addons.RenderCiliumStaged(cfg.Spec.Network.Cilium.Settings()),
 		"coredns/coredns.yaml":            addons.RenderCoreDNS(),
-		userRolesFile:                     addons.RenderUserRoles(),
+		addons.UserRolesFile:              addons.RenderUserRoles(),
 		// Always staged, empty when spec.networkPolicy sets nothing: the
 		// operator's network-policy stack holds until it reads this, so its
 		// policies are never pruned for want of it.
@@ -323,7 +320,6 @@ const (
 	localPathFile    = "local-path/local-path.yaml"
 	dashboardFile    = addons.DashboardStack + "/dashboard.yaml"
 	runtimeClassFile = addons.RuntimeClassStack + "/runtime-classes.yaml"
-	userRolesFile    = addons.UserRolesStack + "/user-roles.yaml"
 )
 
 // refuseOrphaningTheDashboard refuses spec.operator: false while the dashboard

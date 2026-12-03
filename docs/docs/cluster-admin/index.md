@@ -119,9 +119,9 @@ stack labeled, run the second:
 
 !!! warning "Some stack names are taken"
     Stratum writes its bundled add-ons to this directory as the stacks `crds`,
-    `node-mark`, `cilium`, `coredns`, `local-path`, `dashboard`,
-    `runtime-classes` and `user-roles`, and rewrites them on every start. An
-    edit to a bundled stack's file is overwritten.
+    `node-mark`, `cilium`, `coredns`, `local-path`, `dashboard` and
+    `runtime-classes`, and rewrites them on every start. An edit to a bundled
+    stack's file is overwritten.
 
     `network-policy` is taken too: the operator renders the cluster's
     [network policies](../networking-storage/index.md#network-policy) as the

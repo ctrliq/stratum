@@ -63,9 +63,7 @@ than `NoExecute` and `node.kubernetes.io/out-of-service`.
 Bind the roles to a certificate's user name or group, and bind administrators
 to `cluster-admin`. See
 [User roles](../cluster-admin/hardening.md#user-roles). The operator applies
-them from a new bundled stack, `user-roles`: a control plane whose
-`/var/lib/stratum/manifests/user-roles/` holds files Stratum did not stage
-refuses to start, naming them, until they move to a directory of their own.
+them from the bundled stack `node-mark`.
 
 `stratum node hold`, `stratum node release`, `stratum token create` and
 `stratum token list` act as the person who runs them, through `--kubeconfig`,

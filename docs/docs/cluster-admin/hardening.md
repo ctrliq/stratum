@@ -311,7 +311,7 @@ own to the same limit, grant it that permission. A drain evicts pods, so it
 respects PodDisruptionBudgets.
 
 The operator applies both roles and the policy in every cluster from the
-bundled stack `user-roles`, and puts them back within five minutes if they are
+bundled stack `node-mark`, and puts them back within five minutes if they are
 edited or deleted. To grant a different set of rights, create a ClusterRole with a name
 of your own and bind that. With `spec.operator: false` on every control plane,
 nothing applies them.
