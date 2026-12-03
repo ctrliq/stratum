@@ -364,6 +364,7 @@ metadata:
   name: trainer
   namespace: team-a
 spec:
+  automountServiceAccountToken: false
   containers:
     - name: trainer
       image: registry.example.com/team-a/trainer:1.0
@@ -376,6 +377,10 @@ spec:
       persistentVolumeClaim:
         claimName: shared
 ```
+
+`automountServiceAccountToken: false` leaves the ServiceAccount token out of
+the pod. A pod that does not call the Kubernetes API does not need it, and the
+[MCP server](../cluster-admin/mcp.md) refuses to apply a pod that mounts one.
 
 `mountPropagation: HostToContainer` makes a filesystem that the node mounts
 beneath the volume's directory after the container starts appear in the
