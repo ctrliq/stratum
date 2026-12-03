@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,12 +18,12 @@ import (
 	"github.com/ctrliq/stratum/internal/k8sutil"
 )
 
-// guardedHost is the API server the stubbed admin kubeconfig names, which a
+// guardedHost is the API server the stubbed kubeconfig names, which a
 // guard must be handed.
 const guardedHost = "https://cp1.example:6443"
 
 // runGuardedRelease runs `stratum node <args>` from a root built with opts,
-// against stubNodeGate's node and a stubbed admin kubeconfig, and counts the
+// against stubNodeGate's node and a stubbed kubeconfig, and counts the
 // kubeconfig loads.
 func runGuardedRelease(t *testing.T, opts []Option, args ...string) (out string, cs *fake.Clientset, loads *int, err error) {
 	t.Helper()
@@ -30,7 +31,7 @@ func runGuardedRelease(t *testing.T, opts []Option, args ...string) (out string,
 	loads = new(int)
 	old := nodeGateConfig
 	t.Cleanup(func() { nodeGateConfig = old })
-	nodeGateConfig = func() (*rest.Config, error) { *loads++; return &rest.Config{Host: guardedHost}, nil }
+	nodeGateConfig = func(string) (*rest.Config, error) { *loads++; return &rest.Config{Host: guardedHost}, nil }
 
 	var buf bytes.Buffer
 	root := NewRootCommand(opts...)
@@ -77,7 +78,8 @@ func TestNodeReleaseWithoutAGuardIsUnchanged(t *testing.T) {
 	}
 }
 
-// The guard is handed the node the operator named and the admin connection.
+// The guard is handed the node the operator named and a connection through
+// the kubeconfig the release acts through.
 // A guard that allows the node leaves the release an ordinary one, with or
 // without --force.
 func TestNodeReleaseGuardAllows(t *testing.T) {
@@ -191,13 +193,13 @@ func TestNodeReleaseAsksEveryGuard(t *testing.T) {
 	}
 }
 
-// A guarded release that cannot load the admin kubeconfig refuses even with
+// A guarded release that cannot load its kubeconfig refuses even with
 // --force: without the guard's answer there is nothing to record.
-func TestNodeReleaseGuardNeedsTheAdminKubeconfig(t *testing.T) {
+func TestNodeReleaseGuardNeedsTheKubeconfig(t *testing.T) {
 	cs, _ := stubNodeGate(t)
 	old := nodeGateConfig
 	t.Cleanup(func() { nodeGateConfig = old })
-	nodeGateConfig = func() (*rest.Config, error) { return nil, errors.New("no admin kubeconfig") }
+	nodeGateConfig = func(string) (*rest.Config, error) { return nil, errors.New("no kubeconfig") }
 	called := false
 	guard := func(context.Context, NodeReleaseContext) (string, error) { called = true; return "", nil }
 
@@ -205,11 +207,36 @@ func TestNodeReleaseGuardNeedsTheAdminKubeconfig(t *testing.T) {
 	root.SetOut(new(bytes.Buffer))
 	root.SetErr(new(bytes.Buffer))
 	root.SetArgs([]string{"node", "release", "gpu1", "--by", "alice", "--force"})
-	if err := root.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "no admin kubeconfig") {
+	if err := root.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "no kubeconfig") {
 		t.Errorf("release = %v, want the kubeconfig failure", err)
 	}
 	if called || !held(guardedNode(t, cs)) {
-		t.Error("a release without the admin kubeconfig called the guard or changed the node")
+		t.Error("a release without the kubeconfig called the guard or changed the node")
+	}
+}
+
+// The guard reads through the kubeconfig the release itself acts through, so
+// it is checked against the same person's role.
+func TestNodeReleaseGuardReadsThroughTheCallersKubeconfig(t *testing.T) {
+	_, _, acted := stubNodeGateKubeconfig(t)
+	old := nodeGateConfig
+	t.Cleanup(func() { nodeGateConfig = old })
+	var loaded []string
+	nodeGateConfig = func(path string) (*rest.Config, error) {
+		loaded = append(loaded, path)
+		return &rest.Config{Host: guardedHost}, nil
+	}
+	mine := filepath.Join(t.TempDir(), "alice.conf")
+
+	root := NewRootCommand(WithNodeReleaseGuard(guardSaying("", nil)))
+	root.SetOut(new(bytes.Buffer))
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs([]string{"node", "release", "gpu1", "--by", "alice", "--kubeconfig", mine})
+	if err := root.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 1 || loaded[0] != mine || *acted != mine {
+		t.Errorf("the guard's config was loaded from %q and the release acted through %q, want both %q", loaded, *acted, mine)
 	}
 }
 
@@ -243,7 +270,7 @@ func TestNodeReleaseRefusesANodeReplacedWhileTheGuardDecides(t *testing.T) {
 		cs, _ := stubNodeGate(t)
 		old := nodeGateConfig
 		t.Cleanup(func() { nodeGateConfig = old })
-		nodeGateConfig = func() (*rest.Config, error) { return &rest.Config{Host: guardedHost}, nil }
+		nodeGateConfig = func(string) (*rest.Config, error) { return &rest.Config{Host: guardedHost}, nil }
 		ctx := context.Background()
 		register := func(uid types.UID) {
 			t.Helper()
@@ -310,7 +337,7 @@ func TestNodeReleaseRefusesAHoldPlacedWhileTheGuardDecides(t *testing.T) {
 		cs, _ = stubNodeGate(t)
 		old := nodeGateConfig
 		t.Cleanup(func() { nodeGateConfig = old })
-		nodeGateConfig = func() (*rest.Config, error) { return &rest.Config{Host: guardedHost}, nil }
+		nodeGateConfig = func(string) (*rest.Config, error) { return &rest.Config{Host: guardedHost}, nil }
 
 		root := NewRootCommand(WithNodeReleaseGuard(guard))
 		root.SetOut(new(bytes.Buffer))

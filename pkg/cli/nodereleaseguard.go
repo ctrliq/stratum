@@ -21,8 +21,9 @@ type NodeReleaseContext struct {
 	// so is that Node if it is held again meanwhile.
 	Node string
 	UID  types.UID
-	// Config reaches the API server as this control plane's internal admin,
-	// the identity the release itself writes with.
+	// Config reaches the API server through the kubeconfig the release itself
+	// acts through, as the person who runs it: the guard reads what that
+	// person's role reads, and what it cannot read it cannot allow.
 	Config *rest.Config
 }
 
@@ -49,14 +50,8 @@ func WithNodeReleaseGuard(g NodeReleaseGuard) Option {
 }
 
 // nodeGateConfig is the rest.Config a release guard is handed: the kubeconfig
-// nodeGateClientset reads.
-var nodeGateConfig = func() (*rest.Config, error) {
-	cfg, err := k8sutil.AdminRESTConfig()
-	if err != nil {
-		return nil, fmt.Errorf("%w; run `stratum node` on a control plane", err)
-	}
-	return cfg, nil
-}
+// the release acts through. A var for tests.
+var nodeGateConfig = callerConfig
 
 // errNodeReleaseGuarded is the refusal of a release a guard did not allow.
 var errNodeReleaseGuarded = errors.New("a release guard did not allow the release")
@@ -66,12 +61,12 @@ var errNodeReleaseGuarded = errors.New("a release guard did not allow the releas
 // held to, and "" when all of them allow the release. When any does not, it
 // returns what they said: as the error without force, and with force as the
 // reason the caller records with the release. With no guards it reads
-// nothing and returns no baseline.
-func guardNodeRelease(ctx context.Context, cs kubernetes.Interface, guards []NodeReleaseGuard, node string, force bool) (base *k8sutil.ReleaseBaseline, overridden string, err error) {
+// nothing and returns no baseline. kubeconfig is the one cs acts through.
+func guardNodeRelease(ctx context.Context, cs kubernetes.Interface, guards []NodeReleaseGuard, kubeconfig, node string, force bool) (base *k8sutil.ReleaseBaseline, overridden string, err error) {
 	if len(guards) == 0 {
 		return nil, "", nil
 	}
-	cfg, err := nodeGateConfig()
+	cfg, err := nodeGateConfig(kubeconfig)
 	if err != nil {
 		return nil, "", err
 	}
