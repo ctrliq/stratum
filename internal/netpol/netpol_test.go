@@ -24,22 +24,25 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/ctrliq/stratum/internal/addons"
+	"github.com/ctrliq/stratum/internal/version"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/render.golden from what Render renders")
 
-// everything is a cluster with every base service, two default-deny
-// namespaces that exist and one that does not yet.
+// everything is a cluster with every base service and three default-deny
+// namespaces. Render is not told which of them exist.
 func everything() State {
 	return State{
 		CRDsReady:     true,
 		SettingsFound: true,
 		DefaultDeny:   []string{"tenant-a", "tenant-b", "tenant-later"},
-		Namespaces: map[string]bool{
-			"default": true, "kube-system": true, "local-path-storage": true, "stratum-dashboard": true,
-			"tenant-a": true, "tenant-b": true, "unlisted": true,
-		},
+		Namespaces:    map[string]bool{"kube-system": true, "local-path-storage": true, "stratum-dashboard": true},
 	}
+}
+
+// apiServer is the egress rule every policy reaches the API server by.
+func apiServer() rule {
+	return rule{ToEntities: []string{"kube-apiserver"}, ToPorts: []portRule{{Ports: []port{{Port: "6443", Protocol: "TCP"}}}}}
 }
 
 func mustRender(t *testing.T, s State) map[string][]byte {
@@ -125,8 +128,7 @@ func TestRenderHoldsUntilTheCRDsAndTheSettingsAreThere(t *testing.T) {
 
 func TestRenderWritesEachFileInOrder(t *testing.T) {
 	want := []string{
-		"10-base-coredns.yaml", "10-base-dashboard.yaml", "10-base-local-path.yaml",
-		"20-allow-same-namespace.yaml", "90-default-deny.yaml",
+		"10-base-coredns.yaml", "10-base-dashboard.yaml", "10-base-local-path.yaml", "90-default-deny.yaml",
 	}
 	got := fileNames(mustRender(t, everything()))
 	if !slices.Equal(got, want) {
@@ -138,11 +140,38 @@ func TestRenderWritesEachFileInOrder(t *testing.T) {
 	}
 }
 
+// A file's documents are applied in order, and the apply stops at the first
+// one refused. With every allow ahead of the deny in the deny's own file, no
+// apply can put a namespace under the deny without its allow.
+func TestTheDenyFollowsEveryAllowInOneFile(t *testing.T) {
+	s := everything()
+	s.DefaultDeny = []string{"tenant-b", "tenant-later", "tenant-a"}
+	var got []string
+	for _, p := range policiesIn(t, mustRender(t, s)) {
+		if p.Kind == kindCCNP {
+			if p.file != fileDefaultDeny {
+				t.Errorf("%s is outside %s", p.at(), fileDefaultDeny)
+			}
+			got = append(got, p.Metadata.Name)
+		}
+	}
+	want := []string{
+		"stratum-allow-same-namespace-tenant-a", "stratum-allow-same-namespace-tenant-b",
+		"stratum-allow-same-namespace-tenant-later", "stratum-default-deny",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("cluster-wide policies, in the order they are applied = %v, want %v", got, want)
+	}
+}
+
 func TestEveryPolicyIsLabelledAndOfTheRightKind(t *testing.T) {
 	for _, p := range policiesIn(t, mustRender(t, everything())) {
 		wantKind := kindCNP
 		if p.file == fileDefaultDeny {
 			wantKind = kindCCNP
+		}
+		if p.Metadata.Name == "" || len(p.Metadata.Name) > 253 {
+			t.Errorf("%s: a name of %d characters", p.at(), len(p.Metadata.Name))
 		}
 		if p.APIVersion != "cilium.io/v2" || p.Kind != wantKind {
 			t.Errorf("%s is a %s %s, want a cilium.io/v2 %s", p.at(), p.APIVersion, p.Kind, wantKind)
@@ -162,8 +191,8 @@ func TestEveryNamespacedPolicyStaysInItsOwnNamespace(t *testing.T) {
 			continue
 		}
 		sel := p.Spec.EndpointSelector
-		if empty := len(sel.MatchLabels) == 0 && len(sel.MatchExpressions) == 0; empty != (p.Metadata.Name == sameNamespace) {
-			t.Errorf("%s selects %+v: only the same-namespace allow selects every pod of its namespace", p.at(), sel)
+		if len(sel.MatchLabels) == 0 {
+			t.Errorf("%s selects %+v: every pod of its namespace", p.at(), sel)
 		}
 		for k := range sel.MatchLabels {
 			if strings.Contains(k, "io.kubernetes.pod.namespace") {
@@ -197,9 +226,37 @@ func TestTheBasePoliciesAdmitTheBaseFlows(t *testing.T) {
 		if len(p.Spec.Ingress) == 0 || !slices.Equal(p.Spec.Ingress[0].FromEntities, []string{"host"}) || len(p.Spec.Ingress[0].ToPorts) != 0 {
 			t.Errorf("%s does not admit the node's own host first, for the kubelet's probes", p.at())
 		}
-		if len(p.Spec.Egress) == 0 || !reflect.DeepEqual(p.Spec.Egress[0], rule{ToEntities: []string{"kube-apiserver"}}) {
-			t.Errorf("%s first egress rule is not the API server: %+v", p.at(), p.Spec.Egress)
+		if len(p.Spec.Egress) == 0 || !reflect.DeepEqual(p.Spec.Egress[0], apiServer()) {
+			t.Errorf("%s first egress rule is not the API server on its port: %+v", p.at(), p.Spec.Egress)
 		}
+	}
+}
+
+// The kube-apiserver entity is the control planes' node addresses, so a rule
+// to it with no port opens the kubelet, etcd and every other listener there.
+func TestNoPolicyReachesAControlPlaneNodeBeyondTheAPIPort(t *testing.T) {
+	if version.APIServerPort != 6443 {
+		t.Fatalf("the API server's port is %d: the policies' port and the documented one must follow", version.APIServerPort)
+	}
+	var seen int
+	for _, p := range policiesIn(t, mustRender(t, everything())) {
+		for _, r := range p.Spec.Egress {
+			if slices.Contains(r.ToEntities, "kube-apiserver") {
+				seen++
+				if !reflect.DeepEqual(r, apiServer()) {
+					t.Errorf("%s reaches the API server's addresses by %+v, want only TCP 6443", p.at(), r)
+				}
+			}
+			for _, e := range []string{"host", "remote-node", "cluster", "all"} {
+				if slices.Contains(r.ToEntities, e) && !slices.Equal(r.portList(), []string{"53/UDP", "53/TCP"}) {
+					t.Errorf("%s reaches %s, which takes in the control planes, on %v", p.at(), e, r.portList())
+				}
+			}
+		}
+	}
+	// The three base services and the default deny.
+	if seen != 4 {
+		t.Errorf("%d policies reach the API server, want 4", seen)
 	}
 }
 
@@ -213,19 +270,19 @@ func TestTheBasePoliciesSelectWhatTheManifestsDeploy(t *testing.T) {
 			namespace: "kube-system", manifest: "coredns.yaml",
 			pods:    map[string]string{"k8s-app": "kube-dns"},
 			ingress: []rule{{FromEntities: []string{"host"}}, {FromEntities: []string{"cluster"}, ToPorts: dnsPorts()}},
-			egress:  []rule{{ToEntities: []string{"kube-apiserver"}}, {ToEntities: []string{"world", "host", "remote-node"}, ToPorts: dnsPorts()}},
+			egress:  []rule{apiServer(), {ToEntities: []string{"world", "host", "remote-node"}, ToPorts: dnsPorts()}},
 		},
 		"stratum-local-path-provisioner": {
 			namespace: "local-path-storage", manifest: "local-path.yaml",
 			pods:    map[string]string{"app": "local-path-provisioner"},
 			ingress: []rule{{FromEntities: []string{"host"}}},
-			egress:  []rule{{ToEntities: []string{"kube-apiserver"}}},
+			egress:  []rule{apiServer()},
 		},
 		"stratum-dashboard": {
 			namespace: "stratum-dashboard", manifest: "dashboard.yaml",
 			pods:    map[string]string{"app.kubernetes.io/name": "stratum-dashboard"},
 			ingress: []rule{{FromEntities: []string{"host"}}, {FromEntities: []string{"all"}, ToPorts: []portRule{{Ports: []port{{Port: "8443", Protocol: "TCP"}}}}}},
-			egress:  []rule{{ToEntities: []string{"kube-apiserver"}}},
+			egress:  []rule{apiServer()},
 		},
 	}
 	base := basePolicies(t, mustRender(t, everything()))
@@ -311,7 +368,7 @@ func TestABaseFileIsOmittedWhenItsNamespaceIsAbsent(t *testing.T) {
 		if slices.Contains(got, file) {
 			t.Errorf("without namespace %s, %s is still rendered", ns, file)
 		}
-		if len(got) != 4 {
+		if len(got) != 3 {
 			t.Errorf("without namespace %s, files = %v; want only %s gone", ns, got, file)
 		}
 	}
@@ -323,12 +380,14 @@ func TestTheDefaultDenySelectsExactlyTheListedNamespaces(t *testing.T) {
 	s.DefaultDeny = []string{"tenant-b", "tenant-later", "tenant-a", "tenant-b"}
 	var deny []decoded
 	for _, p := range policiesIn(t, mustRender(t, s)) {
-		if p.Kind == kindCCNP {
+		// Every other policy sets enableDefaultDeny false: this one alone
+		// denies.
+		if p.Spec.EnableDefaultDeny == nil {
 			deny = append(deny, p)
 		}
 	}
-	if len(deny) != 1 || deny[0].file != fileDefaultDeny || deny[0].Metadata.Name != "stratum-default-deny" {
-		t.Fatalf("cluster-wide policies = %+v, want stratum-default-deny alone in %s", deny, fileDefaultDeny)
+	if len(deny) != 1 || deny[0].file != fileDefaultDeny || deny[0].Kind != kindCCNP || deny[0].Metadata.Name != "stratum-default-deny" {
+		t.Fatalf("policies that deny = %+v, want stratum-default-deny alone in %s", deny, fileDefaultDeny)
 	}
 	p := deny[0]
 	want := selector{MatchExpressions: []expression{{
@@ -340,59 +399,64 @@ func TestTheDefaultDenySelectsExactlyTheListedNamespaces(t *testing.T) {
 	if p.Spec.EnableDefaultDeny != nil {
 		t.Errorf("enableDefaultDeny = %+v; want it left out, which denies both ways", p.Spec.EnableDefaultDeny)
 	}
-	if !reflect.DeepEqual(p.Spec.Ingress, []rule{{FromEntities: []string{"host"}}}) {
-		t.Errorf("ingress = %+v, want only the node's own host", p.Spec.Ingress)
+	// The API server reaches a webhook or an aggregated API on another node
+	// as that node, not as the pod's own host, and on any port. It arrives
+	// as remote-node: kube-apiserver is the identity of the addresses it
+	// listens on, not of the one it calls from.
+	if !reflect.DeepEqual(p.Spec.Ingress, []rule{{FromEntities: []string{"host", "remote-node"}}}) {
+		t.Errorf("ingress = %+v, want the pod's own node and the other nodes, on any port", p.Spec.Ingress)
 	}
 	wantEgress := []rule{
 		{
 			ToEndpoints: []selector{{MatchLabels: map[string]string{"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s:k8s-app": "kube-dns"}}},
 			ToPorts:     []portRule{{Ports: []port{{Port: "53", Protocol: "UDP"}, {Port: "53", Protocol: "TCP"}}}},
 		},
-		{ToEntities: []string{"kube-apiserver"}},
+		apiServer(),
 	}
 	if !reflect.DeepEqual(p.Spec.Egress, wantEgress) {
 		t.Errorf("egress = %+v, want %+v", p.Spec.Egress, wantEgress)
 	}
 }
 
-func TestTheSameNamespaceAllowsGoOnlyToListedNamespacesThatExist(t *testing.T) {
+func TestEveryListedNamespaceHasItsSameNamespaceAllow(t *testing.T) {
 	files := mustRender(t, everything())
 	var got []string
 	for _, p := range policiesIn(t, files) {
-		if p.file != fileSameNamespace {
-			if p.Metadata.Name == sameNamespace {
-				t.Errorf("%s is outside %s", p.at(), fileSameNamespace)
-			}
+		ns, ok := strings.CutPrefix(p.Metadata.Name, "stratum-allow-same-namespace-")
+		if !ok {
 			continue
 		}
-		got = append(got, p.Metadata.Namespace)
+		got = append(got, ns)
+		// Cluster-wide, so it needs no namespace to exist; and with the
+		// namespace named on both sides, since a cluster-wide policy's peer
+		// selector that names none matches the pods of every namespace.
+		pods := selector{MatchLabels: map[string]string{"k8s:io.kubernetes.pod.namespace": ns}}
 		// enableDefaultDeny false both ways: the allow only adds, and the
-		// deny is the clusterwide policy's alone.
+		// deny is stratum-default-deny's alone.
 		want := policySpec{
+			EndpointSelector:  pods,
 			EnableDefaultDeny: &enableDefaultDeny{},
-			Ingress:           []rule{{FromEndpoints: []selector{{}}}},
-			Egress:            []rule{{ToEndpoints: []selector{{}}}},
+			Ingress:           []rule{{FromEndpoints: []selector{pods}}},
+			Egress:            []rule{{ToEndpoints: []selector{pods}}},
 		}
-		if p.Metadata.Name != sameNamespace || !reflect.DeepEqual(p.Spec, want) {
-			t.Errorf("%s in %s = %+v, want %+v", p.at(), p.Metadata.Namespace, p.Spec, want)
+		if p.Kind != kindCCNP || p.Metadata.Namespace != "" || !reflect.DeepEqual(p.Spec, want) {
+			t.Errorf("%s = %s %+v, want a %s %+v", p.at(), p.Kind, p.Spec, kindCCNP, want)
 		}
 	}
-	if want := []string{"tenant-a", "tenant-b"}; !slices.Equal(got, want) {
-		t.Errorf("same-namespace allows in %v, want %v", got, want)
-	}
-	// An empty selector that is left out would not parse as "every pod".
-	for _, want := range []string{"endpointSelector: {}\n", "fromEndpoints:\n    - {}\n", "toEndpoints:\n    - {}\n"} {
-		if !bytes.Contains(files[fileSameNamespace], []byte(want)) {
-			t.Errorf("%s does not write %q:\n%s", fileSameNamespace, want, files[fileSameNamespace])
-		}
+	// tenant-later does not exist: Render is not told, and does not ask.
+	if want := []string{"tenant-a", "tenant-b", "tenant-later"}; !slices.Equal(got, want) {
+		t.Errorf("same-namespace allows for %v, want %v", got, want)
 	}
 
-	// A listed namespace that does not exist yet is denied, and has no allow
-	// to be refused at apply.
+	// The allows and the deny cover the same namespaces, whatever exists.
 	s := everything()
+	s.Namespaces = nil
 	s.DefaultDeny = []string{"tenant-later"}
-	if got, want := fileNames(mustRender(t, s)), []string{"10-base-coredns.yaml", "10-base-dashboard.yaml", "10-base-local-path.yaml", "90-default-deny.yaml"}; !slices.Equal(got, want) {
-		t.Errorf("with only a namespace that does not exist listed, files = %v, want %v", got, want)
+	if got, want := fileNames(mustRender(t, s)), []string{"90-default-deny.yaml"}; !slices.Equal(got, want) {
+		t.Errorf("with no namespace there, files = %v, want %v", got, want)
+	}
+	if n := len(policiesIn(t, mustRender(t, s))); n != 2 {
+		t.Errorf("with one namespace listed, %d policies, want its allow and the deny", n)
 	}
 }
 
@@ -500,7 +564,7 @@ func namespace(name string) *corev1.Namespace {
 func TestReadState(t *testing.T) {
 	ctx := context.Background()
 	dyn := dynfake.NewSimpleDynamicClient(runtime.NewScheme(), readyCRDs()...)
-	leaving := namespace("tenant-leaving")
+	leaving := namespace("stratum-dashboard")
 	leaving.DeletionTimestamp = &metav1.Time{}
 	cs := fake.NewClientset(settings("tenant-b\ntenant-a\ntenant-b\n"), namespace("kube-system"), namespace("tenant-a"), leaving)
 	got, err := readState(ctx, dyn, cs)
@@ -510,11 +574,19 @@ func TestReadState(t *testing.T) {
 	want := State{
 		CRDsReady: true, SettingsFound: true,
 		DefaultDeny: []string{"tenant-a", "tenant-b"},
-		// A namespace being deleted takes no new policy.
-		Namespaces: map[string]bool{"kube-system": true, "tenant-a": true},
+		// Only the base services' namespaces, and of those only the ones
+		// that are there: local-path-storage is absent, and a namespace
+		// being deleted takes no new policy.
+		Namespaces: map[string]bool{"kube-system": true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("readState = %+v, want %+v", got, want)
+	}
+	// The pass reads the namespaces it needs by name and lists none.
+	for _, a := range cs.Actions() {
+		if a.GetResource().Resource == "namespaces" && a.GetVerb() != "get" {
+			t.Errorf("readState made a %s of namespaces; want only gets of the base services' own", a.GetVerb())
+		}
 	}
 
 	// What the settings stack stages round-trips.
@@ -574,7 +646,7 @@ func TestReadStateReportsWhatItCouldNotRead(t *testing.T) {
 		t.Errorf("with the CRD read failing, readState = %v", err)
 	}
 
-	for _, tc := range []struct{ verb, resource string }{{"get", "configmaps"}, {"list", "namespaces"}} {
+	for _, tc := range []struct{ verb, resource string }{{"get", "configmaps"}, {"get", "namespaces"}} {
 		cs := fake.NewClientset(settings("tenant-a"))
 		cs.PrependReactor(tc.verb, tc.resource, fail)
 		got, err := readState(ctx, dynfake.NewSimpleDynamicClient(runtime.NewScheme(), readyCRDs()...), cs)

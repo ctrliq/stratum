@@ -19,7 +19,7 @@ func TestNetworkPolicyStackIsTheEnginesOwn(t *testing.T) {
 		t.Fatalf("CheckClusterStacks: %v", err)
 	}
 	files, hold, err := netpol.Render(netpol.State{CRDsReady: true, SettingsFound: true, DefaultDeny: []string{"tenant-a"},
-		Namespaces: map[string]bool{"kube-system": true, "local-path-storage": true, "stratum-dashboard": true, "tenant-a": true}})
+		Namespaces: map[string]bool{"kube-system": true, "local-path-storage": true, "stratum-dashboard": true}})
 	if err != nil || hold || len(files) == 0 {
 		t.Fatalf("Render: %d files, hold %v, %v", len(files), hold, err)
 	}
