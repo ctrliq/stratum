@@ -83,6 +83,9 @@ Under `spec` in `/etc/stratum/config.yaml`:
 
 ## Kubernetes objects and labels
 
+For the rights each ServiceAccount, Role and binding grants, see
+[Identities and RBAC](rbac-matrix.md).
+
 | Name | Kind | See |
 |---|---|---|
 | `stratum.ciq.com/control-plane=true` | Node label | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |

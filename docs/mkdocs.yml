@@ -109,6 +109,7 @@ nav:
       - appendices/index.md
       - Glossary: appendices/glossary.md
       - Paths and Names: appendices/paths-and-names.md
+      - Identities and RBAC: appendices/rbac-matrix.md
       - Snapshot Reference: appendices/snapshot-reference.md
       - Upgrade Reference: appendices/upgrade-reference.md
       - Backup Evidence Fixtures:
