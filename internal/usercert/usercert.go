@@ -68,6 +68,8 @@ type Deps struct {
 	EtcdAcceptsRoot func(context.Context) ([]string, error)
 	// RotationInProgress describes an unfinished CA rotation, or is "".
 	RotationInProgress func(context.Context) (string, error)
+	// Fence takes the cluster maintenance lease, which rotate-ca --cluster also takes.
+	Fence func() (*k8sutil.MaintenanceLease, error)
 	// Trust is the cluster's CA bundle in PEM.
 	Trust func() ([]byte, error)
 	// ServingCert is this node's apiserver serving certificate.
@@ -161,6 +163,12 @@ func Issue(ctx context.Context, d Deps, r Request) (*Issued, error) {
 	if err := checkServer(d, r.Server); err != nil {
 		return nil, err
 	}
+	// Held until return, so no CA rotation starts between the check below and the kubeconfig write.
+	fence, err := d.Fence()
+	if err != nil {
+		return nil, fmt.Errorf("take the cluster maintenance lease: %w", err)
+	}
+	defer fence.Release()
 	if busy, err := d.RotationInProgress(ctx); err != nil {
 		return nil, err
 	} else if busy != "" {
@@ -238,6 +246,10 @@ func Issue(ctx context.Context, d Deps, r Request) (*Issued, error) {
 	if err != nil {
 		return nil, fmt.Errorf("record certificate %s: %w; no kubeconfig was written%s%s",
 			serial(cert), err, dropRecord(d.Client, record), abandon(d.Client, name, uid))
+	}
+	if err := fence.Confirm(ctx); err != nil {
+		return nil, fmt.Errorf("lost the cluster maintenance lease, so a CA rotation may have started: %w; no kubeconfig was written%s%s",
+			err, dropRecord(d.Client, record), abandon(d.Client, name, uid))
 	}
 	var created os.FileInfo
 	keyPEM, err := keyutil.MarshalPrivateKeyToPEM(key)

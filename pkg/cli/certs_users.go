@@ -35,6 +35,7 @@ func userCertDeps() (usercert.Deps, error) {
 		Client:             cs,
 		EtcdAcceptsRoot:    func(ctx context.Context) ([]string, error) { return certs.EtcdAcceptsRootClients(ctx, cs) },
 		RotationInProgress: func(ctx context.Context) (string, error) { return certs.CARotationInProgress(ctx, cs) },
+		Fence:              func() (*k8sutil.MaintenanceLease, error) { return k8sutil.MaintenanceFence(cs) },
 		Trust: func() ([]byte, error) {
 			ca, _, err := pki.ReadRootTrust()
 			return ca, err

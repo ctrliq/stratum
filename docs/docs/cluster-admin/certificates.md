@@ -229,8 +229,7 @@ Run on a control plane:
   names.
 - A group that another person's unexpired certificate carries is refused,
   because removing that group's rights would remove both people's.
-  `--allow-shared-group` issues it anyway and prints a warning. Two
-  `issue-user` runs at the same moment can both pass this check.
+  `--allow-shared-group` issues it anyway and prints a warning.
 
 The command requests the certificate through the Kubernetes certificate API,
 approves the request, checks the signed certificate, records it, and only then
@@ -254,6 +253,11 @@ whose name starts with `stratum-issue-user-`, and delete it:
 It refuses to run:
 
 - on a worker;
+- while another run holds the cluster maintenance lease
+  `kube-system/stratum-cluster-maintenance`, such as `rotate-ca --cluster`,
+  an upgrade or another `issue-user`. The error names the holder. The command
+  holds the lease itself until it ends, so no CA rotation starts while it
+  runs;
 - while this node is partway through a CA rotation, or a
   `rotate-ca --cluster` run has not finished;
 - while etcd on any control plane accepts client certificates the cluster root

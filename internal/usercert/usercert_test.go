@@ -19,6 +19,7 @@ import (
 	"time"
 
 	certificatesv1 "k8s.io/api/certificates/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -109,6 +110,7 @@ func newFixture(t *testing.T) *fixture {
 		Client:             f.cs,
 		EtcdAcceptsRoot:    func(context.Context) ([]string, error) { return nil, nil },
 		RotationInProgress: func(context.Context) (string, error) { return "", nil },
+		Fence:              func() (*k8sutil.MaintenanceLease, error) { return k8sutil.MaintenanceFence(f.cs) },
 		Trust: func() ([]byte, error) {
 			return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Cert.Raw}), nil
 		},
@@ -227,6 +229,13 @@ func TestIssueRefusesBeforeCreatingARequest(t *testing.T) {
 		{"missing parent", func(f *fixture, r *Request) { r.Out = filepath.Join(f.dir, "no", "x") }, "does not exist"},
 		{"http server", func(f *fixture, r *Request) { r.Server = "http://10.0.0.1:6443" }, "not an https URL"},
 		{"server not in SANs", func(f *fixture, r *Request) { r.Server = "https://lb.example:6443" }, "names cp1, 10.0.0.1, 10.0.0.100"},
+		{"maintenance lease held", func(f *fixture, r *Request) {
+			held, err := k8sutil.MaintenanceFenceAs(f.cs, "rotate-ca-run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(held.Release)
+		}, "take the cluster maintenance lease"},
 		{"rotation", func(f *fixture, r *Request) {
 			f.d.RotationInProgress = func(context.Context) (string, error) { return "this node is in phase trust-new", nil }
 		}, "CA rotation is in progress (this node is in phase trust-new)"},
@@ -554,6 +563,51 @@ func TestIssueWritesNoKubeconfigWhenTheRecordFails(t *testing.T) {
 	if n := len(f.csrs(t)); n != 0 {
 		t.Errorf("%d certificate requests left, want none", n)
 	}
+}
+
+func TestIssueWritesNoKubeconfigWhenTheMaintenanceLeaseIsLost(t *testing.T) {
+	f := newFixture(t)
+	// The hook runs inside a reactor, which holds the fake client's lock: go through the tracker.
+	f.signed = func(f *fixture) {
+		gvr := coordinationv1.SchemeGroupVersion.WithResource("leases")
+		o, err := f.cs.Tracker().Get(gvr, metav1.NamespaceSystem, "stratum-cluster-maintenance")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := o.(*coordinationv1.Lease).DeepCopy()
+		other := "rotate-ca-run"
+		l.Spec.HolderIdentity = &other
+		if err := f.cs.Tracker().Update(gvr, l, metav1.NamespaceSystem); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := f.req("alice")
+	_, err := Issue(t.Context(), f.d, r)
+	if err == nil || !strings.Contains(err.Error(), "lost the cluster maintenance lease") ||
+		!strings.Contains(err.Error(), "no kubeconfig was written (its record was deleted) (the request was deleted)") {
+		t.Fatalf("Issue = %v, want the lost lease named and the record and request deleted", err)
+	}
+	if _, err := os.Lstat(r.Out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("kubeconfig written: %v", err)
+	}
+	if n := len(f.records(t)); n != 0 {
+		t.Errorf("%d records left, want none", n)
+	}
+	if n := len(f.csrs(t)); n != 0 {
+		t.Errorf("%d certificate requests left, want none", n)
+	}
+}
+
+func TestIssueReleasesTheMaintenanceLease(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Issue(t.Context(), f.d, f.req("alice")); err != nil {
+		t.Fatal(err)
+	}
+	next, err := k8sutil.MaintenanceFenceAs(f.cs, "rotate-ca-run")
+	if err != nil {
+		t.Fatalf("the maintenance lease is still held after Issue: %v", err)
+	}
+	next.Release()
 }
 
 func TestIssueDeletesARecordWhoseCreateAnswerWasLost(t *testing.T) {
