@@ -23,6 +23,7 @@ import (
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -355,7 +356,9 @@ func startUserRoles(t *testing.T) (*envtest.Environment, kubernetes.Interface, s
 // as the people it may act for, and binds the group stratum:operators-l2 to
 // stratum:operator-l2. Acting for alice in that group, the agent can do what
 // the L2 role does and nothing more, and every Node update it makes for her is
-// audited with the agent as the user and alice as the one it acted for.
+// audited with the agent as the user and alice as the one it acted for. It can
+// also make the requests kubectl makes before any command, and for kubectl
+// auth can-i and whoami, which its role allows by rules of their own.
 // Acting for carol, bound to cluster-admin by user name, it makes only the L2
 // role's requests, but with her own bindings too: she needs no group, and the
 // node-maintenance policy does not hold her, which is why the hardening guide
@@ -388,7 +391,7 @@ func TestAccessProxyActsForTheL2Role(t *testing.T) {
 	waitForNodeMaintenancePolicy(t, alice)
 
 	t.Run("acting for alice in stratum:operators-l2", func(t *testing.T) {
-		runRoleChecks(t, alice, slices.Concat(userRoleReads, nodeMaintenance(true), nodeEdits(false), userRoleEscalations))
+		runRoleChecks(t, alice, slices.Concat(kubectlRequests, userRoleReads, nodeMaintenance(true), nodeEdits(false), userRoleEscalations))
 	})
 	t.Run("acting for carol, a cluster-admin by user name", func(t *testing.T) {
 		runRoleChecks(t, carol, slices.Concat(userRoleReads, nodeEdits(true), userRoleEscalations))
@@ -438,6 +441,50 @@ func TestAccessProxyActsForTheL2Role(t *testing.T) {
 		t.Logf("acting for alice refused %v after she was taken off the list: %v", took, err)
 		runRoleChecks(t, carol, userRoleReads[1:2])
 	})
+}
+
+// kubectlRequests are the requests kubectl makes before any command, API
+// discovery, and those of kubectl auth can-i and kubectl auth whoami. Every
+// person can make them, but an access proxy's agent needs a rule for each, so
+// a proxied kubectl works only if each is allowed.
+var kubectlRequests = []roleCheck{
+	{"discover the API groups at /api and /apis", true, func(_ context.Context, p person) error {
+		_, err := p.cs.Discovery().ServerGroups()
+		return err
+	}},
+	{"discover the resources at /api/v1", true, func(_ context.Context, p person) error {
+		_, err := p.cs.Discovery().ServerResourcesForGroupVersion("v1")
+		return err
+	}},
+	{"discover the resources at /apis/apps/v1", true, func(_ context.Context, p person) error {
+		_, err := p.cs.Discovery().ServerResourcesForGroupVersion("apps/v1")
+		return err
+	}},
+	{"get the server version at /version", true, func(_ context.Context, p person) error {
+		_, err := p.cs.Discovery().ServerVersion()
+		return err
+	}},
+	{"get the OpenAPI index at /openapi/v3", true, func(ctx context.Context, p person) error {
+		return p.cs.Discovery().RESTClient().Get().AbsPath("/openapi/v3").Do(ctx).Error()
+	}},
+	{"review its own access, as kubectl auth can-i does", true, func(ctx context.Context, p person) error {
+		_, err := p.cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "list", Resource: "nodes"},
+			},
+		}, metav1.CreateOptions{})
+		return err
+	}},
+	{"list its own rules, as kubectl auth can-i --list does", true, func(ctx context.Context, p person) error {
+		_, err := p.cs.AuthorizationV1().SelfSubjectRulesReviews().Create(ctx, &authorizationv1.SelfSubjectRulesReview{
+			Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: "default"},
+		}, metav1.CreateOptions{})
+		return err
+	}},
+	{"review who it is, as kubectl auth whoami does", true, func(ctx context.Context, p person) error {
+		_, err := p.cs.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+		return err
+	}},
 }
 
 // signIn issues a client certificate for user, as a person signs in to a
