@@ -628,8 +628,9 @@ envtest_version = $(basename $(kubernetes_version)).x
 # there — leaving it off would make `make test-envtest` report green while
 # skipping most of what envtest is here to cover. internal/operator is on the
 # list so the HelmChart requester-stamp and defaulting cases run against the
-# real control plane rather than only fakes.
-ENVTEST_PACKAGES ?= ./internal/mcp/... ./pkg/cli/... ./internal/operator/...
+# real control plane rather than only fakes. internal/addons is on the list so
+# the user roles are checked by the real RBAC authorizer.
+ENVTEST_PACKAGES ?= ./internal/mcp/... ./pkg/cli/... ./internal/operator/... ./internal/addons/...
 
 .PHONY: envtest-assets
 envtest-assets:
