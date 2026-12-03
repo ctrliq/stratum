@@ -18,11 +18,12 @@ required for what it does, or upstream's choice for an add-on Stratum installs.
 
 | Identity | Right | Why it is there |
 |---|---|---|
-| `super-admin.conf` (`CN=super-admin`, group `system:masters`) | Every right; RBAC never applies | Stratum's own identity: the operator runs with it, so every manifest and HelmChart it applies goes through it, and so do the start-up bindings, certificate rotation, snapshot restore and upgrades. It must work when RBAC is broken. Root-only, on control planes only. See [admin.conf and super-admin.conf](../cluster-admin/hardening.md#adminconf-and-super-adminconf). |
+| `super-admin.conf` (`CN=super-admin`, group `system:masters`) | Every right; RBAC never applies | Stratum's own identity: the operator runs with it, so every manifest it applies goes through it, and so does every HelmChart in a privileged namespace, by default `kube-system`. A HelmChart in any other namespace is installed as the user who requested it, under that user's RBAC; see [HelmChart installs run as the requester](../cluster-admin/hardening.md#helmchart-installs-run-as-the-requester). The start-up bindings, certificate rotation, snapshot restore and upgrades use it too. It must work when RBAC is broken. Root-only, on control planes only. See [admin.conf and super-admin.conf](../cluster-admin/hardening.md#adminconf-and-super-adminconf). |
 | `admin.conf` (group `stratum:cluster-admins`) | `cluster-admin` | The node administrator's kubeconfig. Revocable for every control plane at once by deleting one binding. |
 | `stratum-dashboard/stratum-dashboard-admin` | `cluster-admin` | The dashboard's admin sign-in, with its token stored in a Secret that does not expire: anyone who can read Secrets in `stratum-dashboard` holds cluster-admin. It exists only with `tokenSecrets: true`, the default. With `tokenSecrets: false` Stratum ships neither sign-in account, and people sign in with short-lived tokens of their own ServiceAccounts. |
-| `kube-system/cilium-operator` | `get`, `list`, `watch` on Secrets in every namespace | Upstream Cilium's ClusterRole. |
-| `kube-system/cilium`, with `bgpControlPlane: true` | `get`, `list`, `watch` on every Secret in `kube-system` | Upstream Cilium reads BGP peer passwords from `kube-system`. That namespace also holds join tokens (`bootstrap-token-*`), the encrypted `stratum-certs` Secret and the dashboard's CA. Off by default. |
+| `kube-system/cilium-operator` | `get`, `list`, `watch` on Secrets in every namespace; create and delete DaemonSets in `kube-system` | Upstream Cilium's ClusterRole and its `cilium-operator-ztunnel` Role. The Secrets read reaches the dashboard's admin token, where one exists, and the operator's requester-signing key (`kube-system/stratum-operator-requester-hmac`), which signs the requester of every HelmChart. A DaemonSet in `kube-system` can run a privileged pod on every node, control planes included. |
+| `kube-system/cilium`, with `bgpControlPlane: true` | `get`, `list`, `watch` on every Secret in `kube-system` | Upstream Cilium reads BGP peer passwords from `kube-system`. That namespace also holds join tokens (`bootstrap-token-*`), the encrypted `stratum-certs` Secret, the dashboard's CA and the operator's requester-signing key (`stratum-operator-requester-hmac`). Off by default. |
+| `local-path-storage/local-path-provisioner-service-account` | Create, update and delete Pods in `local-path-storage`, a namespace labelled `privileged` | Upstream local-path's Role: the provisioner starts helper pods that mount a host path as root. Whoever holds this account can run a privileged pod on any node, control planes included. |
 
 ## Stratum's own objects
 
@@ -30,7 +31,7 @@ required for what it does, or upstream's choice for an add-on Stratum installs.
 |---|---|---|
 | `ClusterRoleBinding stratum:cluster-admins` | Gives `admin.conf`'s group `cluster-admin`. | Created once per cluster by the first controller; a restart does not put it back after you delete it. See [admin.conf and super-admin.conf](../cluster-admin/hardening.md#adminconf-and-super-adminconf). |
 | `ClusterRoleBinding stratum:kube-apiserver-kubelet-admin` | Lets the API server reach kubelets, for `kubectl logs` and `exec`. | Every controller restores it at start. See [The apiserver's kubelet client](../cluster-admin/hardening.md#the-apiservers-kubelet-client). |
-| `ClusterRoleBinding stratum-csr-autoapprove` | Holds the name of upstream's node-client auto-approval binding with no subjects, so no bootstrap token can get a client certificate approved without Stratum. | Before any join token is published. The operator restores it on every approval pass; with the operator off, each controller restores it at start. |
+| `ClusterRoleBinding stratum-csr-autoapprove` | Keeps Stratum's binding to upstream's node-client auto-approval ClusterRole in place with no subjects. Earlier releases create it with the join-token group if it is missing, so keeping it empty means no bootstrap token gets a client certificate approved without Stratum. | Before any join token is published. The operator restores it on every approval pass; with the operator off, each controller restores it at start. |
 | `ClusterRoleBinding stratum-node-bootstrapper` | Lets a join token's group submit the joining kubelet's certificate request. | With the first join token. |
 | `ClusterRoleBinding stratum-csr-renewal` | Lets a kubelet request the renewal of its own client certificate. | With the first join token. |
 | `Role kube-public/stratum:cluster-info` | Lets anyone read the `cluster-info` and `stratum-kubelet-client-ca` ConfigMaps, which a joining node checks against its join token. Both hold public certificates only. | With the first join token. |
@@ -71,12 +72,12 @@ them.
 
 | Identity | What it is |
 |---|---|
-| Join tokens (`kube-system/bootstrap-token-*`) | Group `system:bootstrappers:stratum:nodes`; a control-plane token adds `system:bootstrappers:stratum:control-planes`. They expire. |
-| Kubelet certificate requests | `system:node:<node>` in `system:nodes`, for a joining or renewing kubelet; Stratum approves them. |
+| Join tokens (`kube-system/bootstrap-token-*`) | Group `system:bootstrappers:stratum:nodes`; a control-plane token adds `system:bootstrappers:stratum:control-planes`. A token expires after 24 hours by default. `stratum token create --ttl` sets another lifetime, and `--ttl 0` creates a token that never expires. |
+| Kubelet certificate requests | `system:node:<node>` in `system:nodes`. The Stratum operator approves a joining kubelet's client request and kubelet serving requests. A kubelet's renewal of its own client certificate is approved by Kubernetes' own approver, through `stratum-csr-renewal`. |
 | The etcd probe certificate | A throwaway kubelet-shaped certificate under the cluster root, held in memory only, to check that etcd refuses it. |
 | The Stratum operator | Runs on control planes with `super-admin.conf`; see [Broad rights](#broad-rights). |
 | kube-controller-manager's controllers | Kubernetes' own per-controller ServiceAccounts in `kube-system`. |
-| `stratum mcp` | Runs as whatever kubeconfig you give it; [MCP Server](../cluster-admin/mcp.md#least-privilege) shows a least-privilege account. |
+| `stratum mcp` | Its generic Kubernetes tools use the kubeconfig you give it, else `admin.conf`; [MCP Server](../cluster-admin/mcp.md#least-privilege) shows a least-privilege account. Its node-local tools (the token, certificate-rotation, upgrade, rollback, snapshot-restore and uninstall tools) always use this node's own `super-admin.conf`, limited only by the tier flags and by running as root; see [The destructive tier](../cluster-admin/mcp.md#the-destructive-tier). |
 
 ## Third-party add-ons
 
