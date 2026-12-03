@@ -63,7 +63,9 @@ func newVersionCommand(cfg rootConfig) *cobra.Command {
 // the WithComponentVersions override when one is set (deprecated but still
 // honored, field by field), otherwise the stamp internal/version carries. The
 // rest have no override. Each reads the value the binary deploys from: the
-// stamped image reference, or for Envoy the embedded Cilium manifest. A
+// stamped image reference, or for Envoy the embedded Cilium manifest. Every
+// image in build/images.txt is reported by one of these rows; a test holds the
+// list to that. A
 // component reads "unknown" only in a build linked without the engine's -X
 // list.
 func componentRows(override ComponentVersions) [][2]string {
@@ -78,6 +80,7 @@ func componentRows(override ComponentVersions) [][2]string {
 		{"coredns", cmp.Or(override.CoreDNS, version.CorednsVersion, "unknown")},
 		{"local-path", cmp.Or(addons.LocalPathVersion, "unknown")},
 		{"pause", imageTag(stratumruntime.SandboxImage)},
+		{"busybox", imageTag(version.NsenterImage)},
 		{"dashboard", imageTag(addons.DashImage)},
 	}
 }

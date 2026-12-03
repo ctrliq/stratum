@@ -213,6 +213,7 @@ func TestStampedComponentsListsEveryRowOfVersionComponents(t *testing.T) {
 		{&addons.LocalPathVersion, "0.91.3"},
 		{&stratumruntime.SandboxImage, "registry.example:5000/ske/pause:3.91"},
 		{&addons.DashImage, "registry.example:5000/ske/stratum-dash:v1.91.4-stratum.0"},
+		{&version.NsenterImage, "registry.example:5000/ske/busybox:1.91"},
 	} {
 		old := *sw.p
 		*sw.p = sw.want
@@ -228,14 +229,14 @@ func TestStampedComponentsListsEveryRowOfVersionComponents(t *testing.T) {
 	}
 	wantNames := []string{
 		"kubernetes", "containerd", "runc", "etcd", "kube-vip", "cilium",
-		"envoy", "coredns", "local-path", "pause", "dashboard",
+		"envoy", "coredns", "local-path", "pause", "busybox", "dashboard",
 	}
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("StampedComponents() names = %v, want %v", names, wantNames)
 	}
 	for name, want := range map[string]string{
 		"kubernetes": "1.91.0", "etcd": "3.91.1", "containerd": "2.91.2",
-		"local-path": "0.91.3", "pause": "3.91", "dashboard": "1.91.4-stratum.0",
+		"local-path": "0.91.3", "pause": "3.91", "busybox": "1.91", "dashboard": "1.91.4-stratum.0",
 		"envoy": addons.EnvoyVersion(),
 	} {
 		if versions[name] != want {

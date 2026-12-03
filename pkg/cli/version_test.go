@@ -94,6 +94,76 @@ func TestVersionComponents_ReportsTheAddonAndSandboxImages(t *testing.T) {
 	}
 }
 
+// imageComponent names, for every image build/images.txt pins, the row of
+// `version --components` that reports its version. An image with a version of
+// its own has a row of its own. An image released together with another shares
+// that one's row, and the test below holds the two to one version.
+var imageComponent = map[string]string{
+	// The three control-plane images are one Kubernetes release.
+	"kube-apiserver":          "kubernetes",
+	"kube-controller-manager": "kubernetes",
+	"kube-scheduler":          "kubernetes",
+	"etcd":                    "etcd",
+	"kube-vip":                "kube-vip",
+	"pause":                   "pause",
+	"coredns":                 "coredns",
+	// The agent and its operator are one Cilium release.
+	"cilium":           "cilium",
+	"operator-generic": "cilium",
+	// Envoy has its own version: the Cilium chart pins it apart from Cilium's.
+	"cilium-envoy":           "envoy",
+	"local-path-provisioner": "local-path",
+	"busybox":                "busybox",
+}
+
+// TestVersionComponents_AccountsForEveryPinnedImage: the component list is
+// what an operator and an importer read to learn what a release carries, so
+// an image added to build/images.txt must not ship unreported. A new image
+// fails here until imageComponent says which row reports it.
+func TestVersionComponents_AccountsForEveryPinnedImage(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "build", "images.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]bool{}
+	for _, c := range StampedComponents() {
+		rows[c.Name] = true
+	}
+	pinned := map[string]bool{}
+	rowVersion := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		ref, _, _ := strings.Cut(line, "@")
+		ref = ref[strings.LastIndex(ref, "/")+1:]
+		image, tag, ok := strings.Cut(ref, ":")
+		if !ok {
+			t.Fatalf("build/images.txt line %q has no tag", line)
+		}
+		pinned[image] = true
+		row, ok := imageComponent[image]
+		if !ok {
+			t.Errorf("build/images.txt pins %s, and no row of `version --components` reports it: give it a row in componentRows, or name the row that covers it, in imageComponent", image)
+			continue
+		}
+		if !rows[row] {
+			t.Errorf("imageComponent maps %s to the row %q, which `version --components` does not print", image, row)
+		}
+		tag = strings.TrimPrefix(tag, "v")
+		if prev, seen := rowVersion[row]; seen && prev != tag {
+			t.Errorf("the row %q covers %s at %s and another image at %s: images that share a row must share a version, so give %s its own row", row, image, tag, prev, image)
+		}
+		rowVersion[row] = tag
+	}
+	for image := range imageComponent {
+		if !pinned[image] {
+			t.Errorf("imageComponent names %s, which build/images.txt no longer pins: remove it", image)
+		}
+	}
+}
+
 func TestImageTag(t *testing.T) {
 	for ref, want := range map[string]string{
 		"ghcr.io/ctrliq/stratum/pause:3.10.2":           "3.10.2",

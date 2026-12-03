@@ -145,7 +145,7 @@ type Component struct {
 // lists, in the order it lists them, with the version this binary was built
 // with. Both read one list, so they cannot disagree. Unlike StampedVersions
 // it covers the components that have no ComponentVersions field: kubernetes,
-// etcd, envoy, local-path, pause and dashboard.
+// etcd, envoy, local-path, pause, busybox and dashboard.
 //
 // The contract an importer can build on: a Name, once released, keeps its
 // spelling and its meaning, and the released names keep their relative
