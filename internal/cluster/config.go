@@ -59,7 +59,7 @@ type ClusterConfig struct {
 
 type Spec struct {
 	Network   Network    `json:"network,omitempty"`
-	VIP       VIP        `json:"vip,omitempty"`
+	VIP       VIPConfig  `json:"vip,omitempty"`
 	Storage   Storage    `json:"storage,omitempty"`
 	Operator  *bool      `json:"operator,omitempty"`  // HelmChart + manifest-deployer controller (default on)
 	Profile   string     `json:"profile,omitempty"`   // the node profile, by name; "" for none
@@ -465,8 +465,8 @@ func parseConfigWithRead(path string, read func(string) ([]byte, error)) (*Clust
 	// every other bad value in this file. It was a panic in defaults(), which
 	// has no error to return, so a typo crashed `stratum up` with a stack
 	// trace and crash-looped the unit.
-	if c.Spec.VIP.Address != "" && net.ParseIP(c.Spec.VIP.Address) == nil {
-		return nil, nil, fmt.Errorf("%s: spec.vip.address %q is not an IP address", path, c.Spec.VIP.Address)
+	if err := c.Spec.VIP.validate(); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.vip.%w", path, err)
 	}
 	if err := c.Spec.Network.Cilium.validate(); err != nil {
 		return nil, nil, fmt.Errorf("%s: spec.network.cilium.%w", path, err)
