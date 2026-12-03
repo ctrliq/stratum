@@ -8,10 +8,12 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/ctrliq/stratum/internal/addons"
 )
 
 // Bundled are the stack names the engine stages itself.
-var Bundled = []string{"crds", "node-mark", "cilium", "coredns", "local-path", "dashboard"}
+var Bundled = []string{"crds", "node-mark", "cilium", "coredns", "local-path", "dashboard", addons.UserRolesStack}
 
 // CheckName reports whether name may be an importer's stack.
 func CheckName(name string) error {

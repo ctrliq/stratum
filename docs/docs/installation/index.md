@@ -516,6 +516,28 @@ On a cluster with a non-default pod CIDR, service CIDR or cluster domain,
 `stratum token create` adds `--pod-cidr`, `--service-cidr` or
 `--cluster-domain` to the command. Run the command it prints as it is.
 
+`stratum token create` and `stratum token list` act as the person who runs
+them. They take the kubeconfig from `--kubeconfig`, else `KUBECONFIG`, else
+`~/.kube/config`. With none of those, they use the control plane's
+`/var/lib/stratum/kubeconfig/admin.conf`. The API server checks the request
+against the role of the user in that kubeconfig. A join token is a Secret in
+`kube-system`, so `stratum:operator-l2` and `stratum:viewer` cannot mint or
+list tokens: bind the person to `cluster-admin`; see
+[User roles](../cluster-admin/hardening.md#user-roles). `stratum token create`
+refuses a kubeconfig for another cluster, because it publishes this control
+plane's CA and certificates into the cluster the kubeconfig names. If RBAC
+itself is broken, run it as root with
+`--kubeconfig /var/lib/stratum/kubeconfig/super-admin.conf`.
+
+Run `stratum token create` as root on a control plane. It reads this node's
+state, and checks the kubeconfig against this node's own cluster through the
+node's admin kubeconfig. The kubeconfig decides only whose role the API server
+checks. `sudo` resets the environment, so name your own kubeconfig:
+
+```console
+$ sudo /usr/local/bin/stratum token create --kubeconfig ~/.kube/config
+```
+
 A worker reads only its node IP and `spec.selinux` from
 `/etc/stratum/config.yaml`. Do not copy a control plane's file to a worker; see
 [On a worker](configuration.md#on-a-worker).

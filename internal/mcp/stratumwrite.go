@@ -369,9 +369,9 @@ func defaultTokenDeps() tokenDeps {
 func tokenDepsFor(buildClient func() (kubernetes.Interface, error)) tokenDeps {
 	return tokenDeps{
 		// token.Create takes its client as a parameter: the MCP handler mints
-		// through the node connector's client — built on this node's
-		// admin.conf, the credential the CLI's token create uses — never
-		// through the server's configurable connector.
+		// through the node connector's client, built on this node's
+		// super-admin.conf (admin.conf until the next start writes it),
+		// never through the server's configurable connector.
 		create: func(w io.Writer, serverURL string, ttl time.Duration, controlPlane bool, confirm func(context.Context) error) (string, string, *metav1.OwnerReference, error) {
 			cs, err := buildClient()
 			if err != nil {

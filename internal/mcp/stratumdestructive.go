@@ -16,8 +16,6 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/ctrliq/stratum/internal/certs"
@@ -324,20 +322,9 @@ var thisNodeName = func() (string, error) {
 	return "", fmt.Errorf("this node's state records no node name")
 }
 
-// localCluster is this node's own cluster, through its super-admin.conf, with the
-// address it serves on: the reference the server's credential is checked
-// against. A var for tests.
-var localCluster = func() (kubernetes.Interface, string, error) {
-	cfg, err := k8sutil.AdminRESTConfig()
-	if err != nil {
-		return nil, "", err
-	}
-	cs, err := kubernetes.NewForConfig(cfg)
-	if err != nil {
-		return nil, "", err
-	}
-	return cs, cfg.Host, nil
-}
+// localCluster is this node's own cluster, the reference the server's
+// credential is checked against. A var for tests.
+var localCluster = k8sutil.AdminCluster
 
 // The advice a cluster-proof refusal gives for re-pointing the credential
 // depends on which connector the handler holds: the configurable one answers
@@ -363,55 +350,22 @@ func clusterOfThisNode(ctx context.Context, conn *kube.Connector, remediation st
 	if err != nil {
 		return nil, fmt.Errorf("read this node's own cluster through super-admin.conf, to check the MCP credential addresses it: %w", err)
 	}
-	if err := requireThisNodeIn(ctx, cl.Typed, redactHost(cl.Host), local, redactHost(localHost), remediation); err != nil {
+	if err := requireThisNodeIn(ctx, cl.Typed, cl.Host, local, localHost, remediation); err != nil {
 		return nil, err
 	}
 	return cl.Typed, nil
 }
 
-// requireThisNodeIn refuses the cluster cs addresses, at host, unless it is the
-// one local addresses at localHost: the same kube-system namespace, by UID,
-// and a Node registered as this node. A Node name alone is not proof, since
-// hostnames repeat across clusters. remediation names how the caller's
-// credential can be re-pointed, which differs by connector.
+// requireThisNodeIn refuses the cluster cs addresses, at host, unless it is
+// this node's own cluster, the one local addresses at localHost, by
+// k8sutil.RequireClusterOfNode. remediation names how the caller's credential
+// can be re-pointed, which differs by connector.
 func requireThisNodeIn(ctx context.Context, cs kubernetes.Interface, host string, local kubernetes.Interface, localHost string, remediation string) error {
 	name, err := thisNodeName()
 	if err != nil {
 		return err
 	}
-	if _, err := cs.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{}); err != nil {
-		if apierrors.IsNotFound(err) {
-			return fmt.Errorf("this node, %s, is not in the cluster the MCP credential addresses (%s); this "+
-				"node's cluster is at %s. A cluster-wide operation runs only on this node's own cluster: "+
-				"%s", name, host, localHost, remediation)
-		}
-		return fmt.Errorf("find this node, %s, in the cluster the MCP credential addresses (%s): %w", name, host, err)
-	}
-	theirs, err := cs.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("read kube-system in the cluster the MCP credential addresses (%s), to check it is "+
-			"this node's cluster: %w", host, err)
-	}
-	ours, err := local.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("read kube-system in this node's own cluster (%s): %w", localHost, err)
-	}
-	if theirs.UID != ours.UID {
-		return fmt.Errorf("the cluster the MCP credential addresses (%s) is not this node's cluster (%s), "+
-			"though both have a node named %s: a cluster-wide operation runs only on this node's own "+
-			"cluster; %s", host, localHost, name, remediation)
-	}
-	return nil
-}
-
-// redactHost is a server URL without any user information it carries.
-func redactHost(host string) string {
-	u, err := url.Parse(host)
-	if err != nil || u.User == nil {
-		return host
-	}
-	u.User = nil
-	return u.String()
+	return k8sutil.RequireClusterOfNode(ctx, name, cs, "the MCP credential", host, local, localHost, remediation)
 }
 
 // upgradeStageOwner is the owner a staged upgrade binary and its directory

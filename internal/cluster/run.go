@@ -226,6 +226,9 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 	if err := refuseOrphaningTheDashboard(cfg); err != nil {
 		return err
 	}
+	if err := refuseForeignStackFiles(userRolesFile, addons.UserRolesHeader, "the user roles"); err != nil {
+		return err
+	}
 	// Cilium's apiserver address is left as a sentinel: the operator fills it
 	// in at apply time from the cluster's control planes, so every control
 	// plane stages the same bytes and a leader change re-applies nothing
@@ -240,6 +243,7 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 		"node-mark/node-mark-policy.yaml": addons.RenderNodeMarkPolicy(),
 		"cilium/cilium.yaml":              addons.RenderCiliumStaged(cfg.Spec.Network.Cilium.Settings()),
 		"coredns/coredns.yaml":            addons.RenderCoreDNS(),
+		userRolesFile:                     addons.RenderUserRoles(),
 	}
 	if cfg.Spec.Storage.Default == addons.StorageLocalPath {
 		stacks[localPathFile] = addons.RenderLocalPath()
@@ -289,6 +293,7 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 const (
 	localPathFile = "local-path/local-path.yaml"
 	dashboardFile = addons.DashboardStack + "/dashboard.yaml"
+	userRolesFile = addons.UserRolesStack + "/user-roles.yaml"
 )
 
 // refuseOrphaningTheDashboard refuses spec.operator: false while the dashboard
@@ -304,6 +309,48 @@ func refuseOrphaningTheDashboard(cfg *ClusterConfig) error {
 	return errors.New("spec.operator: false would leave the dashboard running with nothing to prune it or renew its certificate. " +
 		"Set spec.dashboard.enabled: false and restart Stratum with the operator still on, wait until " +
 		"`stratum kubectl get ns " + addons.DashboardNamespace + "` reports NotFound, then turn the operator off")
+}
+
+// refuseForeignStackFiles refuses a start while the directory of own, the one
+// file of a bundled stack that earlier releases staged nothing in, holds a
+// manifest Stratum did not stage there: one other than own, or one without
+// header. An administrator may have dropped their own manifests in that
+// directory, and this start would overwrite that file or remove it, and the
+// operator would then delete what it declares. what names the stack's content
+// in the refusal.
+func refuseForeignStackFiles(own, header, what string) error {
+	dir := filepath.Join(version.ManifestsDir, filepath.Dir(own))
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var foreign []string
+	for _, e := range entries {
+		if e.IsDir() || (filepath.Ext(e.Name()) != ".yaml" && filepath.Ext(e.Name()) != ".yml") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if path == filepath.Join(version.ManifestsDir, own) {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if strings.HasPrefix(string(b), header) {
+				continue
+			}
+		}
+		foreign = append(foreign, path)
+	}
+	if len(foreign) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s holds %s, which Stratum did not stage: Stratum now stages %s in that directory, "+
+		"and would overwrite or remove what is there, and the operator would then delete the objects it declares. "+
+		"Move them to a directory of their own under %s, which the operator applies as a stack of that name, and start again",
+		dir, strings.Join(foreign, ", "), what, version.ManifestsDir)
 }
 
 // removeStaleBundledFiles deletes files an earlier start staged under the
