@@ -291,6 +291,7 @@ func TestScanResolvesTypesThroughImports(t *testing.T) {
 		{"a pointer to it", `rbac "k8s.io/api/rbac/v1"`, `&rbac.ClusterRoleBinding` + binding, 1},
 		{"a dot import", `. "k8s.io/api/rbac/v1"`, `ClusterRoleBinding` + binding, 1},
 		{"elements of a slice", `r "k8s.io/api/rbac/v1"`, `[]r.Subject{{Kind: "Group", Name: "a"}, {Kind: "User", Name: "b"}}`, 2},
+		{"elements of a slice of pointers", `r "k8s.io/api/rbac/v1"`, `[]*r.PolicyRule{{Verbs: []string{"*"}}}`, 1},
 		{"a ServiceAccount under another alias", `core "k8s.io/api/core/v1"`, `core.ServiceAccount{}`, 1},
 		{"a certificate subject under another alias", `name "crypto/x509/pkix"`, `name.Name{CommonName: "admin"}`, 1},
 		{"apply configurations", `rbacac "k8s.io/client-go/applyconfigurations/rbac/v1"`, `rbacac.ClusterRoleBinding("x")`, 1},
