@@ -75,6 +75,7 @@ func rendered(t *testing.T) ([]object, []component) {
 		}
 	}
 	out = append(out, decode(t, addons.RenderDashboard(addons.DashboardSettings{TokenSecrets: true}), "")...)
+	out = append(out, decode(t, addons.RenderUserRoles(), "")...)
 	images := imageTags(t)
 	var comps []component
 	for _, c := range thirdParty {
