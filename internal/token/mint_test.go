@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // fakeSecrets is a hand-rolled secretAPI, for the same reason fakeConfigMaps
@@ -396,6 +397,20 @@ func TestRevokeTokenRemovesTheCredentialByTokenString(t *testing.T) {
 			t.Errorf("message does not name the credential to remove\ngot: %v", err)
 		}
 	})
+}
+
+// TestRevokeOnFailureWithRevokesThroughTheMintingClient: `stratum token
+// create` mints as the caller, so its rollback deletes the token through that
+// same client, not through this node's admin client.
+func TestRevokeOnFailureWithRevokesThroughTheMintingClient(t *testing.T) {
+	cs := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: mintName, Namespace: "kube-system"}})
+	cause := errors.New("uploading shared certs failed")
+	if err := RevokeOnFailureWith(cs, mintID+"."+mintSecret, cause); !errors.Is(err, cause) {
+		t.Errorf("RevokeOnFailureWith = %v, want the cause", err)
+	}
+	if _, err := cs.CoreV1().Secrets("kube-system").Get(context.Background(), mintName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the token's Secret is still there: %v", err)
+	}
 }
 
 // TestRevokeTokenBoundedDoesNotHangOnAWedgedApiserver: the rollback's likely
