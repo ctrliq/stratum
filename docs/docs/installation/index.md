@@ -209,7 +209,7 @@ These listeners answer on every interface that no firewall filters:
 etcd listens on `127.0.0.1` and the node IP only, so it is reachable wherever
 the node IP is.
 
-To admit the API server from the nodes and your management network only, see
+To admit each of these from only the networks that need it, see
 [Limit who can reach the API server](#limit-who-can-reach-the-api-server).
 
 ### firewalld
@@ -478,30 +478,50 @@ How the configuration behaves:
 The API server listens on every address of a control plane, and no setting
 binds it to one. The VIP, the other nodes, the node's own health checks,
 certificate rotation, snapshots and upgrades all reach it on different
-addresses of the same node, so a single listen address would break them. Limit
-who can reach it with the host firewall instead.
+addresses of the same node, so a single listen address would break them. The
+same holds for the other listeners in
+[What a node exposes](#what-a-node-exposes). Limit who can reach them with the
+host firewall instead.
 
-Three groups need `6443/tcp` on a control plane, and nothing else does:
+Each listener, and who has to reach it:
 
-| Who | Source addresses | Admitted by |
-|---|---|---|
-| every node, to join and to run | the node subnet | the `stratum` zone of the tested configuration |
-| pods, calling the `kubernetes` Service | the pod range | the `lxc+` binding for pods on the same node, the `trusted` source for pods on other nodes |
-| the machines you run `kubectl` from | your management network | the zone you add below |
+| Port | Listener | Who must reach it | Admitted by |
+|---|---|---|---|
+| 6443/tcp | kube-apiserver, on control planes, at the node IP and the VIP | every node; pods, calling the `kubernetes` Service; the machines you run `kubectl` from | `stratum`; `trusted` and the `lxc+` binding; `stratum-mgmt` |
+| 10250/tcp | kubelet, on every node | the control planes, for `kubectl logs`, `exec` and `top` | `stratum` |
+| 2379-2380/tcp | etcd, on control planes | the other control planes | `stratum` |
+| 9448/tcp | Stratum operator admission webhook, on control planes | the API server of any control plane | `stratum` |
+| 8472/udp, 4240/tcp, ICMP echo | Cilium VXLAN and health checks, on every node | every node | `stratum` |
+| 9962/tcp, 9963/tcp, 9964/tcp | Cilium agent, operator and Envoy metrics | a metrics collector outside the cluster, if you run one | `stratum-mgmt` |
 
-The steps below admit those three by their source address and close the port
-to every other address, on every interface. Do them on every control plane.
-Workers do not listen on 6443.
+The first five rows are the [ports between nodes](#ports-between-nodes), and
+the `stratum` zone of the tested configuration admits them from the node
+subnet. Nothing in Stratum connects to the Cilium metrics ports. They serve
+Prometheus metrics over plain HTTP with no authentication, to any address
+that can reach them: `9963/tcp` on the node that runs the cilium-operator pod
+and `9964/tcp` on every node. `9962/tcp`, the agent's, is served on every node
+by releases that turn agent metrics on; opening it on a release that does not
+serve it admits nothing. A collector that runs as a pod reaches all three from
+the pod range and needs no rule here.
+
+These are listeners in the host's network namespace: the Cilium pods run with
+`hostNetwork: true`, and the API server, kubelet and operator are host
+processes or host-network pods. firewalld filters them. A NodePort is
+different; see [NodePorts are not closed by firewalld](#nodeports-are-not-closed-by-firewalld).
+
+The steps below admit each group by its source address and close the ports
+to every other address, on every interface. Do them on every node. A worker
+has no API server, so leave `6443/tcp` out of step 2 there.
 
 1. Apply [a tested firewalld configuration](#a-tested-firewalld-configuration)
    first, on every node. It opens every one of the
    [ports between nodes](#ports-between-nodes), 6443 included, to the node
-   subnet, and trusts the pod range. Without it, closing 6443 in the next
-   steps cuts the workers and the other control planes off.
+   subnet, and trusts the pod range. That is what keeps the node IPs, the VIP
+   and the pods admitted. Without it, closing 6443 in the next steps cuts the
+   workers and the other control planes off.
 
 2. Add a zone for the management network. Replace `192.0.2.0/24` with the
-   network you manage the cluster from. Skip this step when that network is
-   the node subnet, which the `stratum` zone already admits.
+   network you manage the cluster from.
 
     ```console
     # firewall-cmd --permanent --new-zone=stratum-mgmt
@@ -510,17 +530,27 @@ Workers do not listen on 6443.
 
     # firewall-cmd --permanent --zone=stratum-mgmt --add-port=6443/tcp
 
+    # firewall-cmd --permanent --zone=stratum-mgmt --add-port=9962-9964/tcp
+
     # firewall-cmd --permanent --zone=stratum-mgmt --add-service=ssh
     ```
 
-    As with the `stratum` zone, a connection from the management network is
-    matched against this zone only. Add any other port you use from that
-    network, and leave `ssh` out if you do not log in from it.
+    Leave the `9962-9964/tcp` line out when no collector on that network
+    scrapes Cilium. As with the `stratum` zone, a connection from the
+    management network is matched against this zone only. Add any other port
+    you use from that network: a collector that also scrapes the kubelet
+    needs `10250/tcp`. Leave `ssh` out if you do not log in from it.
 
-3. Find every zone bound to an interface that admits the port, and remove it
-   there. `stratum up` names them on a control plane, as
+    When the management network is the node subnet, skip this step: the
+    `stratum` zone already admits 6443 from it. The metrics ports are then
+    closed to it. Opening them in the `stratum` zone opens them to every host
+    on the node subnet.
+
+3. Find every zone bound to an interface that admits one of the ports, and
+   remove it there. `stratum up` names the ones that admit 6443 on a control
+   plane, as
    [When `stratum up` warns about the API server port](#when-stratum-up-warns-about-the-api-server-port)
-   describes. To look yourself:
+   describes. It does not look for the other ports. To look yourself:
 
     ```console
     # firewall-cmd --get-active-zones
@@ -529,10 +559,10 @@ Workers do not listen on 6443.
     ```
 
     Look at the default zone too, and at each zone with an `interfaces` line.
-    Such a zone admits the port when its `ports` list `6443/tcp`, when its
+    Such a zone admits 6443 when its `ports` list `6443/tcp`, when its
     `services` list `kube-apiserver`, `kube-control-plane` or
     `kube-control-plane-secure`, or when its target is `ACCEPT`. Remove what
-    you find, for example:
+    you find, and any of the other ports in the table above, for example:
 
     ```console
     # firewall-cmd --permanent --zone=public --remove-port=6443/tcp
@@ -551,13 +581,18 @@ Workers do not listen on 6443.
     ```
 
 5. Check the result. From a machine on the management network, the API server
-   answers. `401 Unauthorized` is an answer: the port is open.
+   answers on a control plane's node IP and on the VIP. `401 Unauthorized` is
+   an answer: the port is open. So does a metrics port you opened.
 
     ```console
     $ curl -k https://<control-plane-ip>:6443/healthz
+
+    $ curl -k https://<vip>:6443/healthz
+
+    $ curl -s http://<node-ip>:9964/metrics | head -1
     ```
 
-    From a machine on any other network, the same command fails with
+    From a machine on any other network, the same commands fail with
     `No route to host`, which is how firewalld's reject reads. On the control
     plane, `sudo systemctl restart stratum` no longer prints the
     `the API server port 6443/tcp is admitted` line, and
@@ -569,35 +604,39 @@ How the zones behave:
   interface. A connection from the node subnet or the management network is
   judged by its source, whichever interface it arrives on. Every other
   connection falls into the zone of the interface it arrives on, which no
-  longer admits 6443.
+  longer admits these ports.
 - The VIP needs no rule of its own. It is one more address on the control
   plane that holds it, and a connection to `<vip>:6443` passes the same zones
   as one to the node IP. Workers and joining control planes reach it from the
   node subnet. kube-vip's ARP announcements are not IP packets, and the zones
   do not filter them. A VIP announced over BGP opens its sessions outward, as
   [Ports between nodes](#ports-between-nodes) says.
-- Every host on the node subnet can still reach the API server, because the
-  nodes themselves must. If machines that are not nodes share that subnet,
-  replace the subnet source of the `stratum` zone with one source for each
-  node address.
-- If the control planes are on more than one subnet, add each subnet as a
-  source of the `stratum` zone.
+- Every host on the node subnet can still reach the API server and the other
+  ports between nodes, because the nodes themselves must. If machines that
+  are not nodes share that subnet, replace the subnet source of the `stratum`
+  zone with one source for each node address.
+- If the nodes are on more than one subnet, add each subnet as a source of
+  the `stratum` zone.
 - The zones match on source address only. Where another network can send
-  packets with a source address from the management network or the node
-  subnet, filter those at the network firewall as well.
-- The other [ports between nodes](#ports-between-nodes) stay limited to the
-  node subnet by the `stratum` zone. `10250/tcp`, `9448/tcp` and the rest are
-  closed to the management network unless you open them in `stratum-mgmt`.
+  packets with a source address from the management network, the node subnet
+  or the pod range, filter those at the network firewall as well.
+- `10250/tcp`, `2379-2380/tcp` and `9448/tcp` are closed to the management
+  network unless you open them in `stratum-mgmt`, and the metrics ports are
+  closed to the node subnet.
 
 !!! note "What was tested"
-    The zones were tested on a single control plane with firewalld 2.4.1
-    (nftables backend) and three interfaces: one with the node IP, one on a
-    management network and one on a third network. The API server answered
-    the management network on that interface's address and on the node IP,
-    rejected the third network on both, and did the same after Stratum
+    The zones were tested on a single control plane with a VIP and firewalld
+    2.4.1 (nftables backend), with three interfaces: one with the node IP,
+    one on a management network and one on a third network. A machine on the
+    node subnet reached the API server on the node IP and on the VIP, the
+    kubelet and the admission webhook, and was refused on `9964/tcp`. The
+    management network reached the API server on all three addresses and
+    `9964/tcp`, and was refused on `10250/tcp` and `9448/tcp`. The third
+    network was refused on every one of them. All of this held after Stratum
     restarted. `stratum up` named the two extra interfaces while `6443/tcp`
     was open in their zone, and printed no such line with the zones applied.
-    A multi-node cluster and a VIP were not part of this test.
+    `9962/tcp` and `9963/tcp` had no listener in that test, and a multi-node
+    cluster was not part of it.
 
 #### NodePorts are not closed by firewalld
 
