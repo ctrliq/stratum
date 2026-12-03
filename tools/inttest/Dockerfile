@@ -5,9 +5,10 @@
 # and bpftool for its cgroup programs. Uninstall fails when any is missing, so a
 # node image without them could not be uninstalled.
 # openssl lets a check build a certificate request as a joining kubelet would.
+# frr is the BGP router check-vip-bgp-failover.sh runs in a container of its own.
 #
 # The Alpine version arrives as a build arg from build/versions.mk — the test
 # harness is held to the same no-literals rule as the build.
 ARG ALPINE_VERSION
 FROM docker.io/library/alpine:$ALPINE_VERSION
-RUN apk add --no-cache bash python3 iproute2 iproute2-tc iptables bpftool openssl
+RUN apk add --no-cache bash python3 iproute2 iproute2-tc iptables bpftool openssl frr

@@ -30,6 +30,9 @@ spec:
       mtu: 9000
   vip:                        # the virtual IP (VIP) of an HA control plane; see High availability
     address: 192.168.1.10
+    # bgp:                     # optional; announce the VIP over BGP instead of ARP, per control plane
+    #   localASN: 64512
+    #   peers: [{address: 192.168.2.1, asn: 64500}]
 ```
 
 `stratum up` reads the file at the default path, or the one you pass with
@@ -185,11 +188,27 @@ A node cannot declare:
 
 A node that joins with the `stratum.ciq.com/unverified=true:NoSchedule` taint
 takes no workloads until you release it. Release it once a burn-in job that
-tolerates the taint has passed. Run `release` from a control plane:
+tolerates the taint has passed:
 
 ```console
-# /usr/local/bin/stratum node release gpu-worker-1
+$ /usr/local/bin/stratum node release gpu-worker-1
 ```
+
+`release` and `hold` act as the person who runs them. The API server checks
+the request against that person's role. When the API server writes an audit
+log, as with the [CIS profile](../cluster-admin/hardening.md#the-cis-profile-and-hardening-check),
+the log names that person. The role `stratum:operator-l2` can hold and release
+nodes; see [User roles](../cluster-admin/hardening.md#user-roles). The commands
+take the kubeconfig from `--kubeconfig`, else `KUBECONFIG`, else
+`~/.kube/config`. With none of those, they use the control plane's
+`/var/lib/stratum/kubeconfig/admin.conf`, which only root can read, and the
+API server sees the user in `admin.conf`.
+
+If RBAC itself is broken, so that the API server refuses `admin.conf` too, run
+the command as root on a control plane with
+`--kubeconfig /var/lib/stratum/kubeconfig/super-admin.conf`. RBAC does not
+check that kubeconfig. Use it only to recover; see
+[admin.conf and super-admin.conf](../cluster-admin/hardening.md#adminconf-and-super-adminconf).
 
 `release` makes three changes to the Node. It removes every
 `stratum.ciq.com/unverified` taint. It records who released the node and when
@@ -198,9 +217,10 @@ in the `stratum.ciq.com/verified` annotation, as `<who>@<time>`. It removes the
 left.
 
 `--by` sets who is recorded. It defaults to the user who ran `sudo`, or to the
-current user, usually `root`, without `sudo`. It cannot be empty or contain
-whitespace. The time is in UTC, in RFC 3339 format with fractional seconds,
-for example `jane@2026-11-03T14:02:11.482913Z`.
+current user without `sudo`. It cannot be empty or contain whitespace. An
+audit log names the user in the kubeconfig, whatever `--by` says. The time is
+in UTC, in RFC 3339 format with fractional seconds, for example
+`jane@2026-11-03T14:02:11.482913Z`.
 
 `release` refuses a node without the taint. `--force` records it as verified
 anyway, and says that it removed no taint.
@@ -210,16 +230,17 @@ takes no workloads, and `release` prints a reminder. Uncordon it once it is
 ready for workloads:
 
 ```console
-# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf uncordon gpu-worker-1
+$ /usr/local/bin/stratum kubectl --kubeconfig ~/.kube/config uncordon gpu-worker-1
 ```
 
-`--kubeconfig` keeps the command on this cluster when `KUBECONFIG` names
-another one.
+The examples name `~/.kube/config`. Name the kubeconfig you ran `release` with,
+as the reminder does: on a control plane, `stratum kubectl` uses `admin.conf`
+unless `--kubeconfig` or `KUBECONFIG` names another.
 
 To take a node out of service again, for a repair or a reimage, hold it:
 
 ```console
-# /usr/local/bin/stratum node hold gpu-worker-1 --reason "replacing a failed GPU"
+$ /usr/local/bin/stratum node hold gpu-worker-1 --reason "replacing a failed GPU"
 ```
 
 `hold` adds the taint back and removes `stratum.ciq.com/verified`. It records
@@ -231,7 +252,7 @@ tolerates it still schedules. Pods already running on the node stay where they
 are. To move them, drain the node:
 
 ```console
-# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf drain gpu-worker-1 --ignore-daemonsets
+$ /usr/local/bin/stratum kubectl --kubeconfig ~/.kube/config drain gpu-worker-1 --ignore-daemonsets
 ```
 
 A drain moves only evictable pods: DaemonSet pods and static pods stay on the
@@ -246,7 +267,7 @@ replica, check that another replica, not Terminating, is Running and Ready on
 another Ready node:
 
 ```console
-# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf -n kube-system get pods -l k8s-app=kube-dns -o wide
+$ /usr/local/bin/stratum kubectl --kubeconfig ~/.kube/config -n kube-system get pods -l k8s-app=kube-dns -o wide
 ```
 
 If none is, get one serving there first. On a single-node cluster, cluster DNS
@@ -259,7 +280,7 @@ job included. After the maintenance, uncordon the node while it is still held.
 The taint keeps other workloads off it, and the burn-in job can schedule:
 
 ```console
-# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf uncordon gpu-worker-1
+$ /usr/local/bin/stratum kubectl --kubeconfig ~/.kube/config uncordon gpu-worker-1
 ```
 
 Leave a cordon you set for another reason in place. When the burn-in passes,
