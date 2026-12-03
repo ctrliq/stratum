@@ -210,9 +210,22 @@ func (p *nodeClientPass) holdRejoined(ctx context.Context, csr *certv1.Certifica
 	if !mine {
 		return
 	}
+	// The pass listed the CSR and the Nodes before it took the claim. A CSR
+	// deleted since, or another made under its name, is no longer this
+	// rejoin, and its record may have been pruned with it; a Node registered
+	// since the CSR was made is that CSR's own join, not the one it rejoined.
+	if live, err := p.cs.CertificatesV1().CertificateSigningRequests().Get(ctx, csr.Name, metav1.GetOptions{}); err != nil || live.UID != csr.UID {
+		if err != nil && !apierrors.IsNotFound(err) {
+			log.Printf("stratum-operator: read CSR %s again before holding rejoined node %s: %v", csr.Name, name, err)
+		}
+		return
+	}
 	n, err := p.cs.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		log.Printf("stratum-operator: read rejoined node %s (CSR %s): %v", name, csr.Name, err)
+		return
+	}
+	if !n.CreationTimestamp.Before(&csr.CreationTimestamp) {
 		return
 	}
 	hold := corev1.Taint{Key: k8sutil.UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}
@@ -221,7 +234,7 @@ func (p *nodeClientPass) holdRejoined(ctx context.Context, csr *certv1.Certifica
 			name, k8sutil.UnverifiedTaint, csr.Name)
 	} else {
 		reason := "rejoined under a registered node name: bootstrap CSR " + csr.Name + " was approved by hand"
-		if err := k8sutil.HoldNode(ctx, p.cs, name, rejoinHoldActor, reason, p.now); err != nil {
+		if err := k8sutil.HoldNodeWithUID(ctx, p.cs, name, n.UID, rejoinHoldActor, reason, p.now); err != nil {
 			log.Printf("stratum-operator: hold rejoined node %s (CSR %s): %v", name, csr.Name, err)
 			return
 		}
