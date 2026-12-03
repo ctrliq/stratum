@@ -118,7 +118,7 @@ func readRestoredBuild(ts string) string {
 //
 // The restored build is the one the set records (recordRestoredBuild), and
 // cluster.ConfigKeys says which releases read which key. A set with no record,
-// or one that is not a release version (an unstamped build's), is taken to
+// or one that is not a release version (a build of no release tag's), is taken to
 // restore a build that reads none of those keys. A stratum that cannot report
 // its engine release predates every key added after it could; for a key added
 // before, the refusal is wrong for the builds between the two, and removing

@@ -413,7 +413,8 @@ its config sets a key that release does not read. The message names the key,
 the first release that reads it, and the release the set restores: remove the
 key from the config (both releases load it without the key), then roll back.
 A backup set with no record, because the release it restores predates the
-record, is refused for every such key.
+record, is refused for every such key, and so is one that restores a build
+that is not a release.
 
 The one such key today is the `spec.vip.bgp` block. A control plane that
 announces the VIP over BGP cannot announce it once rolled back to a release

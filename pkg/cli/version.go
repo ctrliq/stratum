@@ -36,8 +36,14 @@ func newVersionCommand(cfg rootConfig) *cobra.Command {
 			// The engine release, alone: an upgrade reads it from the stratum
 			// it backs up, so a rollback knows which build it restores. Not
 			// the top line below, which an importer replaces with its own
-			// product version.
+			// product version. A build that is not a release's own says so
+			// in a form that is not a release version: its stamp is the
+			// release it would become, which it may not yet contain.
 			if engine {
+				if version.ReleaseBuild != "yes" {
+					fmt.Println(version.StratumVersion + "+unreleased")
+					return nil
+				}
 				fmt.Println(version.StratumVersion)
 				return nil
 			}
