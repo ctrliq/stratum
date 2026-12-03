@@ -393,6 +393,16 @@ control plane with `sudo /usr/local/bin/stratum etcdctl member promote <member I
 A cluster initialized with a non-default `spec.network.clusterDomain` cannot be
 rolled back to a release that predates custom-domain support.
 
+A control plane that announces the VIP over BGP with a `spec.vip.bgp` block
+cannot announce it once rolled back to a release that predates the block: that
+release refuses the block at load, and its `bgp: true` never peered with
+anything. `stratum rollback` refuses such a control plane, before restoring
+anything, while its config has the block: remove `spec.vip.bgp` from the
+config (both releases load it without the key), then roll back. While a rolled-back control plane holds kube-vip's
+lease the VIP is unreachable, so roll back every control plane or none, and
+point clients at a control plane's own address meanwhile
+(`stratum ha-repoint`).
+
 ### Rolling back across an etcd minor version
 
 When the upgrade moved etcd to a newer minor version, a rollback on a single

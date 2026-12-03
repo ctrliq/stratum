@@ -128,7 +128,7 @@ func TestPrepareControllerRunsTheSharedNodeAssembly(t *testing.T) {
 						saved.EtcdInitialCluster, saved.EtcdState)
 				}
 			}},
-		{"a fresh controller with a VIP and spec.cis", &ClusterConfig{Spec: Spec{CIS: true, VIP: VIP{Address: "10.0.0.10"},
+		{"a fresh controller with a VIP and spec.cis", &ClusterConfig{Spec: Spec{CIS: true, VIP: VIPConfig{Address: "10.0.0.10"},
 			Network: Network{NodeIP: "192.0.2.7"}}}, "192.0.2.7", nil,
 			true, "10.0.0.10", "", fmt.Sprintf("https://10.0.0.10:%d", version.APIServerPort), nil},
 		{"a restart over a two-member state", &ClusterConfig{}, "", func(t *testing.T) {
@@ -210,17 +210,20 @@ func TestPrepareControllerRunsTheSharedNodeAssembly(t *testing.T) {
 }
 
 func TestPrepareControllerKeepsAnInheritedVIPAcrossRestarts(t *testing.T) {
+	bgp := &VIPBGP{LocalASN: 64512, Peers: []VIPBGPPeer{{Address: "10.0.0.1", ASN: 64500}}}
+	peering := nodestate.BGPPeering{LocalASN: 64512, Peers: []nodestate.BGPPeer{{Address: "10.0.0.1", ASN: 64500}}}
 	for _, tc := range []struct {
 		name       string
-		configured VIP
+		configured VIPConfig
 		want       VIP
 		repointed  string
 	}{
-		{"unspecified keeps the inherited address", VIP{}, VIP{Address: "10.0.0.10"}, ""},
-		{"an explicit address moves the VIP", VIP{Address: "10.0.0.20"}, VIP{Address: "10.0.0.20"}, ""},
-		{"local interface and BGP options remain configured", VIP{Interface: "ens3", BGP: true}, VIP{Address: "10.0.0.10", Interface: "ens3", BGP: true}, ""},
-		{"interface change keeps a distinct repointed endpoint", VIP{Address: "10.0.0.10", Interface: "ens3"}, VIP{Address: "10.0.0.10", Interface: "ens3"}, "https://10.0.0.99:6443"},
-		{"BGP change keeps a distinct repointed endpoint", VIP{Address: "10.0.0.10", BGP: true}, VIP{Address: "10.0.0.10", BGP: true}, "https://10.0.0.99:6443"},
+		{"unspecified keeps the inherited address", VIPConfig{}, VIP{Address: "10.0.0.10"}, ""},
+		{"an explicit address moves the VIP", VIPConfig{Address: "10.0.0.20"}, VIP{Address: "10.0.0.20"}, ""},
+		{"a local interface remains configured", VIPConfig{Interface: "ens3"}, VIP{Address: "10.0.0.10", Interface: "ens3"}, ""},
+		{"BGP peering remains configured", VIPConfig{BGP: bgp}, VIP{Address: "10.0.0.10", BGP: true, BGPPeering: peering}, ""},
+		{"interface change keeps a distinct repointed endpoint", VIPConfig{Address: "10.0.0.10", Interface: "ens3"}, VIP{Address: "10.0.0.10", Interface: "ens3"}, "https://10.0.0.99:6443"},
+		{"BGP change keeps a distinct repointed endpoint", VIPConfig{Address: "10.0.0.10", BGP: bgp}, VIP{Address: "10.0.0.10", BGP: true, BGPPeering: peering}, "https://10.0.0.99:6443"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assemblyFixture(t)
@@ -252,7 +255,7 @@ func TestPrepareControllerKeepsAnInheritedVIPAcrossRestarts(t *testing.T) {
 			if tc.repointed != "" {
 				wantServer = tc.repointed
 			}
-			if st.VIP != tc.want || st.Server != wantServer {
+			if !st.VIP.Equal(tc.want) || st.Server != wantServer {
 				t.Errorf("restart state VIP=%+v server=%q, want VIP=%+v server=%q", st.VIP, st.Server, tc.want, wantServer)
 			}
 			if req := request(); req.VIPAddress != tc.want.Address || req.APIServer != wantServer {
@@ -262,7 +265,7 @@ func TestPrepareControllerKeepsAnInheritedVIPAcrossRestarts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if saved.VIP != tc.want || saved.Server != wantServer {
+			if !saved.VIP.Equal(tc.want) || saved.Server != wantServer {
 				t.Errorf("saved restart state VIP=%+v server=%q, want VIP=%+v server=%q", saved.VIP, saved.Server, tc.want, wantServer)
 			}
 		})

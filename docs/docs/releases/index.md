@@ -53,6 +53,22 @@ refuses rather than letting you find out afterwards.
 
 ### Changes awaiting release
 
+A control plane can announce the VIP over BGP with its own peering:
+`spec.vip.bgp` takes `localASN`, `peers` (address, `asn`, and optionally `port`
+and `multihop`), and optionally `routerID`, `sourceAddress`, `holdTime` and
+`keepaliveTime`. Only kube-vip's lease holder binds the VIP, on `lo`, and
+announces it as a /32. A control plane joining a cluster that announces its VIP
+differently from its own `spec.vip` is refused before any certificate is issued
+or etcd is touched.
+`bgp: true` alone, which never announced the VIP because kube-vip had no peers,
+is now refused at load, and `stratum upgrade` refuses to upgrade a control plane
+whose config still has it: remove `bgp: true` (both releases load the config
+without it), upgrade, then add the block. Without `spec.vip.bgp` nothing
+changes. An earlier release refuses a cluster config that carries the new
+block, so `stratum rollback` refuses to roll a control plane back while its
+config has one: remove `spec.vip.bgp` first. See
+[Announce the VIP over BGP](../cluster-admin/high-availability.md#announce-the-vip-over-bgp).
+
 A control plane can take an encrypted *node-state bundle* beside each etcd
 snapshot: its PKI, `node.yaml`, `/etc/stratum` and its manifests, which a
 snapshot does not hold and a replacement control plane cannot start without.

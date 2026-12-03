@@ -128,7 +128,7 @@ func PrepareControllerWithLease(ctx context.Context, cfg *ClusterConfig, nodeIPF
 		EtcdState: "new",
 		Profile:   cfg.ProfileName(),
 		CIS:       cfg.Spec.CIS,
-		VIP:       cfg.Spec.VIP,
+		VIP:       cfg.Spec.VIP.State(),
 	}
 	// A join can inherit its VIP from authenticated bundle metadata without
 	// changing the config file. An unspecified address keeps that recorded
@@ -136,6 +136,9 @@ func PrepareControllerWithLease(ctx context.Context, cfg *ClusterConfig, nodeIPF
 	// still come from the current config.
 	if st.VIP.Address == "" && prev != nil {
 		st.VIP.Address = prev.VIP.Address
+	}
+	if err := st.VIP.CheckResolved(); err != nil {
+		return nil, err
 	}
 	// The endpoint record rides across a restart: the writers that chose an
 	// endpoint — the HA join and ha-repoint among them — record it in the
@@ -191,6 +194,9 @@ func PrepareControllerWithLease(ctx context.Context, cfg *ClusterConfig, nodeIPF
 				return err
 			}
 			st.NodeIP, st.KubeletNodeIP = primary, nodeIP
+			if err := st.VIP.CheckRouterID(primary); err != nil {
+				return err
+			}
 			// A fresh boot seeds a single-member cluster; keepEtcdMembership lets
 			// a pre-existing state win, so a restarted member keeps its recorded
 			// membership and is never reset to state=new.
