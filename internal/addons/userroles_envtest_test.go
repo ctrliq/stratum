@@ -78,7 +78,8 @@ var userRoleReads = []roleCheck{
 
 // nodeMaintenance is the node maintenance only stratum:operator-l2 may do: cordon,
 // taint and drain, and hold and release as `stratum node hold` and `stratum
-// node release` do.
+// node release` do. worker-1 carries the NoExecute taint of a node that is not
+// Ready, and each change keeps it as it is.
 func nodeMaintenance(allowed bool) []roleCheck {
 	return []roleCheck{
 		{"cordon node worker-1", allowed, func(ctx context.Context, p person) error {
@@ -88,7 +89,7 @@ func nodeMaintenance(allowed bool) []roleCheck {
 		}},
 		{"taint node worker-1", allowed, func(ctx context.Context, p person) error {
 			_, err := p.cs.CoreV1().Nodes().Patch(ctx, "worker-1", types.StrategicMergePatchType,
-				[]byte(`{"spec":{"taints":[{"key":"maintenance","effect":"NoSchedule"}]}}`), metav1.PatchOptions{})
+				[]byte(`{"spec":{"taints":[{"key":"node.kubernetes.io/unreachable","effect":"NoExecute"},{"key":"maintenance","effect":"NoSchedule"}]}}`), metav1.PatchOptions{})
 			return err
 		}},
 		{"drain: evict pod default/web", allowed, func(ctx context.Context, p person) error {
@@ -106,8 +107,8 @@ func nodeMaintenance(allowed bool) []roleCheck {
 	}
 }
 
-// nodeEdits are the changes to a Node beyond cordon, taints and the hold
-// annotations. RBAC refuses
+// nodeEdits are the changes to a Node beyond cordon, the hold annotations, and
+// taints that delete no pod and detach no volume. RBAC refuses
 // them to the viewer, the stratum-node-maintenance policy to stratum:operator-l2,
 // and an administrator may make them.
 func nodeEdits(allowed bool) []roleCheck {
@@ -128,6 +129,12 @@ func nodeEdits(allowed bool) []roleCheck {
 			`{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"Namespace","name":"default","uid":"00000000-0000-0000-0000-000000000000"}]}}`),
 		patch("add a finalizer to node worker-1",
 			`{"metadata":{"finalizers":["example.com/hold"]}}`),
+		patch("taint node worker-1 NoExecute, which deletes its pods with no PodDisruptionBudget check",
+			`{"spec":{"taints":[{"key":"node.kubernetes.io/unreachable","effect":"NoExecute"},{"key":"example.com/evict","effect":"NoExecute"}]}}`),
+		patch("change the value of the NoExecute taint node worker-1 carries",
+			`{"spec":{"taints":[{"key":"node.kubernetes.io/unreachable","value":"x","effect":"NoExecute"}]}}`),
+		patch("taint node worker-1 node.kubernetes.io/out-of-service, which force-detaches its volumes",
+			`{"spec":{"taints":[{"key":"node.kubernetes.io/unreachable","effect":"NoExecute"},{"key":"node.kubernetes.io/out-of-service","value":"nodeshutdown","effect":"NoSchedule"}]}}`),
 	}
 }
 
@@ -246,9 +253,12 @@ func TestUserRolesAuthorization(t *testing.T) {
 	}
 	for _, create := range []func() error{
 		func() error {
-			_, err := admin.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-				Name: "worker-1", Annotations: map[string]string{"example.com/owner": "ops"},
-			}}, metav1.CreateOptions{})
+			_, err := admin.CoreV1().Nodes().Create(ctx, &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "worker-1", Annotations: map[string]string{"example.com/owner": "ops"}},
+				Spec: corev1.NodeSpec{Taints: []corev1.Taint{
+					{Key: "node.kubernetes.io/unreachable", Effect: corev1.TaintEffectNoExecute},
+				}},
+			}, metav1.CreateOptions{})
 			return err
 		},
 		func() error {

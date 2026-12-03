@@ -102,7 +102,7 @@ func newNodeReleaseCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&by, "by", defaultActor(), "who verified the node, recorded in the "+k8sutil.VerifiedAnnotation+" annotation")
 	cmd.Flags().BoolVar(&force, "force", false, "record the node as verified even when it does not carry the taint")
-	addCallerKubeconfigFlag(cmd, &kubeconfig)
+	cmd.Flags().StringVar(&kubeconfig, "kubeconfig", "", callerKubeconfigUsage)
 	return cmd
 }
 
@@ -150,6 +150,6 @@ func newNodeHoldCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&by, "by", defaultActor(), "who held the node, recorded in the "+k8sutil.HeldAnnotation+" annotation")
 	cmd.Flags().StringVar(&reason, "reason", "", "why the node is held (required)")
-	addCallerKubeconfigFlag(cmd, &kubeconfig)
+	cmd.Flags().StringVar(&kubeconfig, "kubeconfig", "", callerKubeconfigUsage)
 	return cmd
 }

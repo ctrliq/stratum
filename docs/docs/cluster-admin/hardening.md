@@ -277,7 +277,7 @@ one of these ClusterRoles:
 | Role | Can | Cannot |
 |---|---|---|
 | `cluster-admin` | everything | — |
-| `stratum:operator-l2` | everything `stratum:viewer` can, and cordon, taint, drain, hold and release nodes | read Secrets or RBAC objects, change RBAC, impersonate, create pods, get ServiceAccount tokens, exec, attach or port-forward into a pod, reach the kubelet API, delete nodes, or change anything else |
+| `stratum:operator-l2` | everything `stratum:viewer` can, and cordon, taint, drain, hold and release nodes | read Secrets or RBAC objects, change RBAC, impersonate, create pods, get ServiceAccount tokens, exec, attach or port-forward into a pod, reach the kubelet API, delete nodes, add a `NoExecute` or `node.kubernetes.io/out-of-service` taint, or change anything else |
 | `stratum:viewer` | read pods and their logs, nodes, namespaces, workloads, Services, ConfigMaps, events, storage, network policies, CRDs and `HelmChart`s | read Secrets or RBAC objects, or change anything |
 
 `stratum:operator-l2` and `stratum:viewer` name every resource and verb they
@@ -288,7 +288,13 @@ ValidatingAdmissionPolicy `stratum-node-maintenance` holds both to a Node's
 cordon (`spec.unschedulable`), its taints, and the `stratum.ciq.com/held`,
 `stratum.ciq.com/held-reason` and `stratum.ciq.com/verified` annotations that
 hold and release record. So the role cannot change a Node's labels, other
-annotations, owners or finalizers. The policy applies to anyone
+annotations, owners or finalizers. The policy also refuses two kinds of taint
+that do more than a drain. A new `NoExecute` taint, or a changed one, makes
+Kubernetes delete every pod that does not tolerate it, without checking
+PodDisruptionBudgets. The `node.kubernetes.io/out-of-service` taint, with any
+effect, makes Kubernetes force-detach the volumes of a node that is not Ready,
+even if the node still writes to them. The role can remove a `NoExecute` taint
+or keep it as it is. The policy applies to anyone
 whose role grants the permission `maintain` on `nodes.stratum.ciq.com`, as
 `stratum:operator-l2` does, and who cannot delete nodes. To hold a role of your
 own to the same limit, grant it that permission. A drain evicts pods, so it
@@ -300,10 +306,69 @@ edited or deleted. To grant a different set of rights, create a ClusterRole with
 of your own and bind that. With `spec.operator: false` on every control plane,
 nothing applies them.
 
+**Giving a person a certificate.** A person signs in with a client certificate
+that the cluster CA signs. The API server takes the user name from its `CN` and
+the groups from its `O` values. The person makes the key and the request on
+their own machine, so the key never leaves it:
+
+```console
+$ openssl req -new -newkey rsa:3072 -nodes -keyout alice.key -out alice.csr -subj "/CN=alice"
+```
+
+To put the person in a group, add `/O=<group>` to the subject, once for each
+group, for example `-subj "/CN=bob/O=ops-viewers"`. Do not use the group
+`system:masters`. The API server gives that group every right before RBAC
+checks anything, and no binding can take it away.
+
+Copy `alice.csr` to a control plane. There, submit the request with a
+lifetime, check its subject, approve it, and save the certificate:
+
+```console
+# /usr/local/bin/stratum kubectl apply -f - <<EOF
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata:
+  name: alice
+spec:
+  request: $(base64 -w0 alice.csr)
+  signerName: kubernetes.io/kube-apiserver-client
+  expirationSeconds: 86400
+  usages: ["client auth"]
+EOF
+
+# /usr/local/bin/stratum kubectl get csr alice -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -subject
+
+# /usr/local/bin/stratum kubectl certificate approve alice
+
+# /usr/local/bin/stratum kubectl get csr alice -o jsonpath='{.status.certificate}' | base64 -d > alice.crt
+```
+
+Deny a request whose subject you do not expect:
+`stratum kubectl certificate deny alice`.
+
+`expirationSeconds` sets the certificate's lifetime, here one day. Always set
+it. Without it, the controller-manager signs the certificate for ten years, the
+lifetime of the cluster CA, and a certificate cannot be revoked; see
+**Removing access**.
+
+Give the person `alice.crt` and a copy of `/var/lib/stratum/pki/ca.crt`. They
+build their kubeconfig from those files and their key. `<endpoint>` is the VIP,
+or the address of a control plane:
+
+```console
+$ /usr/local/bin/stratum kubectl config set-cluster stratum --server https://<endpoint>:6443 \
+  --certificate-authority ca.crt --embed-certs --kubeconfig ~/.kube/config
+$ /usr/local/bin/stratum kubectl config set-credentials alice --client-certificate alice.crt \
+  --client-key alice.key --embed-certs --kubeconfig ~/.kube/config
+$ /usr/local/bin/stratum kubectl config set-context alice --cluster stratum --user alice --kubeconfig ~/.kube/config
+$ /usr/local/bin/stratum kubectl config use-context alice --kubeconfig ~/.kube/config
+```
+
+When the certificate expires, the person makes a new request, and you approve
+it the same way.
+
 **Binding a role.** A role grants nothing until a ClusterRoleBinding gives it
-to someone. A person signs in with a client certificate: the API server takes
-the user name from its `CN` and the groups from its `O` values. Bind a role to
-the user name, or to a group:
+to someone. Bind a role to the user name, or to a group:
 
 ```console
 # /usr/local/bin/stratum kubectl create clusterrolebinding l2-alice \
@@ -340,9 +405,13 @@ For a group, add `--as-group=<group>` for each group the certificate carries.
 # /usr/local/bin/stratum kubectl delete clusterrolebinding l2-alice
 ```
 
-The API server refuses the person's next request. Deleting the binding does not
-revoke the certificate. It still authenticates until it expires, with whatever
-its groups and `system:authenticated` are granted.
+The API server refuses the person's next request.
+
+!!! warning "A certificate cannot be revoked"
+    Deleting the binding does not revoke the certificate. It still
+    authenticates until it expires, with whatever its groups and
+    `system:authenticated` are granted. Its lifetime is the only limit, so set
+    a short `expirationSeconds` on every request.
 
 ## kube-vip's identity
 

@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 
-	"github.com/spf13/cobra"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -58,10 +57,16 @@ func callerKubeconfigName(kubeconfig string) string {
 
 // callerRefused adds to the API server's refusal the kubeconfig the command
 // acted through and how to act with a role that may: role names who can, and
-// root reaches super-admin.conf only when RBAC itself is broken. Any other
-// error passes through as it came.
+// root reaches super-admin.conf only when RBAC itself is broken. A credential
+// the API server does not accept, such as an expired certificate, is not a
+// matter of role, so it gets its own remedy. Any other error passes through
+// as it came.
 func callerRefused(err error, kubeconfig, role string) error {
-	if !apierrors.IsForbidden(err) && !apierrors.IsUnauthorized(err) {
+	if apierrors.IsUnauthorized(err) {
+		return fmt.Errorf("%w; the API server did not accept the credentials in %s: renew an expired "+
+			"certificate, or pass --kubeconfig with credentials this cluster accepts", err, callerKubeconfigName(kubeconfig))
+	}
+	if !apierrors.IsForbidden(err) {
 		return err
 	}
 	return fmt.Errorf("%w; it acted through %s: pass --kubeconfig for %s, "+
@@ -69,7 +74,6 @@ func callerRefused(err error, kubeconfig, role string) error {
 		err, callerKubeconfigName(kubeconfig), role, version.SuperAdminConf())
 }
 
-// addCallerKubeconfigFlag adds the --kubeconfig flag callerKubeconfig reads.
-func addCallerKubeconfigFlag(cmd *cobra.Command, kubeconfig *string) {
-	cmd.Flags().StringVar(kubeconfig, "kubeconfig", "", "kubeconfig to act through (default: $KUBECONFIG, else ~/.kube/config, else "+version.AdminConf+")")
-}
+// callerKubeconfigUsage is the help of the --kubeconfig flag callerKubeconfig
+// reads.
+var callerKubeconfigUsage = "kubeconfig to act through (default: $KUBECONFIG, else ~/.kube/config, else " + version.AdminConf + ")"

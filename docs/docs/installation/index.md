@@ -539,6 +539,15 @@ plane's CA and certificates into the cluster the kubeconfig names. If RBAC
 itself is broken, run it as root with
 `--kubeconfig /var/lib/stratum/kubeconfig/super-admin.conf`.
 
+Run `stratum token create` as root on a control plane. It reads this node's
+state, and checks the kubeconfig against this node's own cluster through the
+node's admin kubeconfig. The kubeconfig decides only whose role the API server
+checks. `sudo` resets the environment, so name your own kubeconfig:
+
+```console
+$ sudo /usr/local/bin/stratum token create --kubeconfig ~/.kube/config
+```
+
 A worker reads only its node IP, `spec.selinux` and `spec.node` from
 `/etc/stratum/config.yaml`. Do not copy a control plane's file to a worker; see
 [On a worker](configuration.md#on-a-worker).

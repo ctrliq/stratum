@@ -58,7 +58,8 @@ Every cluster has two user roles, ClusterRoles to bind to people:
 hold and release nodes, and `stratum:viewer`, which only reads. Neither can
 read Secrets, change RBAC, impersonate or exec into a pod, and the
 ValidatingAdmissionPolicy `stratum-node-maintenance` holds the node edits of
-`stratum:operator-l2` to the cordon, the taints and the hold annotations.
+`stratum:operator-l2` to the cordon, the hold annotations, and taints other
+than `NoExecute` and `node.kubernetes.io/out-of-service`.
 Bind the roles to a certificate's user name or group, and bind administrators
 to `cluster-admin`. See
 [User roles](../cluster-admin/hardening.md#user-roles). The operator applies
@@ -73,7 +74,8 @@ else `KUBECONFIG`, else `~/.kube/config`, else the control plane's
 and an API audit log, as the CIS profile writes, names them. Earlier releases
 acted through `super-admin.conf`, which RBAC does not check. Minting or listing
 tokens needs `cluster-admin`, and `stratum token create` refuses a kubeconfig
-for another cluster. Pass
+for another cluster. `stratum token create` still runs as root on a control
+plane, so under `sudo`, name your own kubeconfig with `--kubeconfig`. Pass
 `--kubeconfig /var/lib/stratum/kubeconfig/super-admin.conf` only when RBAC
 itself is broken. See
 [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node)
