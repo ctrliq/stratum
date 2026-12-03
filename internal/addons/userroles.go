@@ -3,7 +3,7 @@ package addons
 import _ "embed"
 
 // UserRolesStack is the stack the user roles are staged in: the ClusterRoles
-// for people, and the admission policy that holds stratum:operator-l2 to
+// for people and for an access proxy's agent, and the admission policy that holds stratum:operator-l2 to
 // node maintenance.
 const UserRolesStack = "user-roles"
 

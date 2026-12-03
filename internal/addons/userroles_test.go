@@ -50,16 +50,16 @@ func decodeUserRoles(t *testing.T) userRolesStack {
 	return s
 }
 
-// TestUserRolesShipTheViewerTheL2OperatorAndItsPolicy: the stack opens with
-// UserRolesHeader, so a start does not refuse its own file, and holds the two
-// roles and the policy that holds stratum:operator-l2 to node maintenance, bound to
-// deny.
-func TestUserRolesShipTheViewerTheL2OperatorAndItsPolicy(t *testing.T) {
+// TestUserRolesShipTheRolesAndThePolicy: the stack opens with
+// UserRolesHeader, so a start does not refuse its own file, and holds the
+// viewer, the L2 operator and the access proxy's roles, and the policy that
+// holds stratum:operator-l2 to node maintenance, bound to deny.
+func TestUserRolesShipTheRolesAndThePolicy(t *testing.T) {
 	if !bytes.HasPrefix(RenderUserRoles(), []byte(UserRolesHeader)) {
 		t.Fatal("the user-roles render does not open with UserRolesHeader, so a start refuses its own file")
 	}
 	s := decodeUserRoles(t)
-	if got := slices.Sorted(maps.Keys(s.roles)); !slices.Equal(got, []string{"stratum:operator-l2", "stratum:viewer"}) {
+	if got := slices.Sorted(maps.Keys(s.roles)); !slices.Equal(got, []string{"stratum:access-proxy", "stratum:operator-l2", "stratum:viewer"}) {
 		t.Fatalf("user-roles ships the roles %v", got)
 	}
 	const name = "stratum-node-maintenance"
@@ -110,7 +110,7 @@ func TestTheL2OperatorIsTheViewerPlusNodeMaintenance(t *testing.T) {
 
 // TestUserRolesApplyThePolicyBeforeTheRoles: the operator applies a stack in
 // file order and stops at the first failure, so the policy and its binding
-// come before both roles, and a failed apply grants no Node write the policy
+// come before the roles, and a failed apply grants no Node write the policy
 // does not yet limit.
 func TestUserRolesApplyThePolicyBeforeTheRoles(t *testing.T) {
 	var kinds []string
@@ -121,8 +121,43 @@ func TestUserRolesApplyThePolicyBeforeTheRoles(t *testing.T) {
 		}
 		kinds = append(kinds, tm.Kind)
 	}
-	want := []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ClusterRole", "ClusterRole"}
+	want := []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ClusterRole", "ClusterRole", "ClusterRole"}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("user-roles applies %v, want %v", kinds, want)
+	}
+}
+
+// TestTheAccessProxyActsForTheL2AndViewerGroupsOnly: stratum:access-proxy may
+// act for the groups stratum:operators-l2 and stratum:viewers, and for them
+// make only the requests stratum:operator-l2 can make, API discovery, and the
+// self reviews `kubectl auth` makes. It grants no legacy `impersonate`, which
+// no constraint limits, and no user name: the administrator lists those.
+func TestTheAccessProxyActsForTheL2AndViewerGroupsOnly(t *testing.T) {
+	roles := decodeUserRoles(t).roles
+	const on = "impersonate-on:user-info:"
+	want := []rbacv1.PolicyRule{{
+		APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"groups"},
+		Verbs: []string{"impersonate:user-info"}, ResourceNames: []string{"stratum:operators-l2", "stratum:viewers"},
+	}}
+	for _, r := range roles["stratum:operator-l2"].Rules {
+		if slices.Equal(r.Verbs, []string{"maintain"}) {
+			continue
+		}
+		r := r.DeepCopy()
+		for i, v := range r.Verbs {
+			r.Verbs[i] = on + v
+		}
+		want = append(want, *r)
+	}
+	want = append(want,
+		rbacv1.PolicyRule{APIGroups: []string{"authorization.k8s.io"},
+			Resources: []string{"selfsubjectaccessreviews", "selfsubjectrulesreviews"}, Verbs: []string{on + "create"}},
+		rbacv1.PolicyRule{APIGroups: []string{"authentication.k8s.io"},
+			Resources: []string{"selfsubjectreviews"}, Verbs: []string{on + "create"}},
+		rbacv1.PolicyRule{NonResourceURLs: []string{"/api", "/api/*", "/apis", "/apis/*", "/openapi", "/openapi/*", "/version"},
+			Verbs: []string{on + "get"}},
+	)
+	if got := roles["stratum:access-proxy"].Rules; !reflect.DeepEqual(got, want) {
+		t.Errorf("stratum:access-proxy rules =\n%+v\nwant impersonation of the L2 and viewer groups, the L2 operator's requests, the self reviews and discovery:\n%+v", got, want)
 	}
 }

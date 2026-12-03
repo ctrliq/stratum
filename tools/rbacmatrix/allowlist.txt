@@ -10,7 +10,7 @@ internal/addons/manifests/coredns.yaml 5 56745ed1b18f CoreDNS's RBAC, rendered w
 internal/addons/manifests/dashboard-tokens.yaml 8 e6e4883e2e1f the dashboard token accounts, rendered with RenderDashboard
 internal/addons/manifests/dashboard.yaml 1 8557f99c7609 the dashboard ServiceAccount, rendered with RenderDashboard
 internal/addons/manifests/local-path.yaml 9 d1a1724ad90d local-path's RBAC, rendered with RenderLocalPath
-internal/addons/manifests/user-roles.yaml 2 97ec279b0a29 the user roles stratum:viewer and stratum:operator-l2, rendered with RenderUserRoles
+internal/addons/manifests/user-roles.yaml 3 3ba73928c593 the user roles stratum:viewer and stratum:operator-l2, and the access proxy's role stratum:access-proxy, rendered with RenderUserRoles
 internal/certs/kubeletrenew.go 1 3775f13ec789 a kubelet client CSR, system:node:<node> in system:nodes: a hand row
 internal/certs/kubeletserving.go 1 3775f13ec789 a kubelet serving CSR, a server certificate: a hand row
 internal/ha/certs.go 6 fc5bc9cd2587 stratum:certs-reader, its rules and subject, rendered with ha.RBAC
