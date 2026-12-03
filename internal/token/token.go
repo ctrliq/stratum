@@ -548,15 +548,7 @@ func ensureBootstrapRBAC(ctx context.Context, crbs k8sutil.NodeClientBindingAPI)
 	if err := k8sutil.DisableNodeClientAutoApprove(ctx, crbs); err != nil {
 		return err
 	}
-	want := []*rbacv1.ClusterRoleBinding{
-		// bootstrappers may create CSRs
-		crb("stratum-node-bootstrapper", "system:node-bootstrapper",
-			rbacv1.Subject{Kind: "Group", Name: k8sutil.BootstrapGroup, APIGroup: rbacv1.GroupName}),
-		// auto-renew node-client certs for already-joined nodes
-		crb("stratum-csr-renewal", "system:certificates.k8s.io:certificatesigningrequests:selfnodeclient",
-			rbacv1.Subject{Kind: "Group", Name: "system:nodes", APIGroup: rbacv1.GroupName}),
-	}
-	for _, b := range want {
+	for _, b := range bootstrapBindings() {
 		_, err := crbs.Create(ctx, b, metav1.CreateOptions{})
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
@@ -565,11 +557,21 @@ func ensureBootstrapRBAC(ctx context.Context, crbs k8sutil.NodeClientBindingAPI)
 	return nil
 }
 
-func crb(name, clusterRole string, subj rbacv1.Subject) *rbacv1.ClusterRoleBinding {
-	return &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: clusterRole},
-		Subjects:   []rbacv1.Subject{subj},
+func bootstrapBindings() []*rbacv1.ClusterRoleBinding {
+	return []*rbacv1.ClusterRoleBinding{
+		// bootstrappers may create CSRs
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "stratum-node-bootstrapper"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "system:node-bootstrapper"},
+			Subjects:   []rbacv1.Subject{{Kind: "Group", Name: k8sutil.BootstrapGroup, APIGroup: rbacv1.GroupName}},
+		},
+		// auto-renew node-client certs for already-joined nodes
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "stratum-csr-renewal"},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole",
+				Name: "system:certificates.k8s.io:certificatesigningrequests:selfnodeclient"},
+			Subjects: []rbacv1.Subject{{Kind: "Group", Name: "system:nodes", APIGroup: rbacv1.GroupName}},
+		},
 	}
 }
 
@@ -835,12 +837,7 @@ func ensureClusterInfo(ctx context.Context, cs kubernetes.Interface, serverURL s
 	if err := ensureClusterInfoRole(ctx, cs.RbacV1().Roles("kube-public")); err != nil {
 		return err
 	}
-	rb := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "stratum:cluster-info", Namespace: "kube-public"},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "stratum:cluster-info"},
-		Subjects:   []rbacv1.Subject{{Kind: "User", Name: "system:anonymous", APIGroup: rbacv1.GroupName}},
-	}
-	_, err = cs.RbacV1().RoleBindings("kube-public").Create(ctx, rb, metav1.CreateOptions{})
+	_, err = cs.RbacV1().RoleBindings("kube-public").Create(ctx, wantClusterInfoRoleBinding(), metav1.CreateOptions{})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
 	}
@@ -853,15 +850,36 @@ var clusterInfoRoleRules = []rbacv1.PolicyRule{{
 	ResourceNames: []string{"cluster-info", clusterinfo.KubeletClientCAConfigMap}, Verbs: []string{"get"},
 }}
 
+func wantClusterInfoRole() *rbacv1.Role {
+	return &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "stratum:cluster-info", Namespace: "kube-public"},
+		Rules:      clusterInfoRoleRules,
+	}
+}
+
+func wantClusterInfoRoleBinding() *rbacv1.RoleBinding {
+	return &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "stratum:cluster-info", Namespace: "kube-public"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "stratum:cluster-info"},
+		Subjects:   []rbacv1.Subject{{Kind: "User", Name: "system:anonymous", APIGroup: rbacv1.GroupName}},
+	}
+}
+
+// RBAC is every Role and binding this package writes, as it writes them.
+func RBAC() []runtime.Object {
+	out := []runtime.Object{wantClusterInfoRole(), wantClusterInfoRoleBinding()}
+	for _, b := range bootstrapBindings() {
+		out = append(out, b)
+	}
+	return out
+}
+
 // ensureClusterInfoRole creates or updates stratum:cluster-info to clusterInfoRoleRules.
 func ensureClusterInfoRole(ctx context.Context, roles roleAPI) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cur, err := roles.Get(ctx, "stratum:cluster-info", metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			_, err = roles.Create(ctx, &rbacv1.Role{
-				ObjectMeta: metav1.ObjectMeta{Name: "stratum:cluster-info", Namespace: "kube-public"},
-				Rules:      clusterInfoRoleRules,
-			}, metav1.CreateOptions{})
+			_, err = roles.Create(ctx, wantClusterInfoRole(), metav1.CreateOptions{})
 			if apierrors.IsAlreadyExists(err) {
 				return apierrors.NewConflict(schema.GroupResource{Group: rbacv1.GroupName, Resource: "roles"}, "stratum:cluster-info", err)
 			}

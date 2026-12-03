@@ -227,7 +227,9 @@ its first start of the new release; see
 
 ## admin.conf and super-admin.conf
 
-Each control plane holds two administrator kubeconfigs, as kubeadm does:
+Each control plane holds two administrator kubeconfigs, as kubeadm does. For
+every identity and right Stratum ships, see
+[Identities and RBAC](../appendices/rbac-matrix.md).
 
 | File | Certificate | Rights | Used by |
 |---|---|---|---|
