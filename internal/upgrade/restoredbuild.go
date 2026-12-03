@@ -60,7 +60,14 @@ func askEngineVersion(path string) string {
 // the original. Best-effort, and silent for a backup that does not say: a set
 // without the record is one a rollback treats as restoring a build that
 // predates every key in cluster.ConfigKeys, so nothing is lost but precision.
+//
+// Only this set's own stratum backup is ever run: the stamp must be a backup
+// stamp and bak the install path's backup under it, so a name read back from
+// the disk on a resume cannot point the exec anywhere else.
 func recordRestoredBuild(w io.Writer, bak, ts string) {
+	if !validStamp(ts) || bak != stratumInstallPath+".bak-"+ts {
+		return
+	}
 	v := engineVersionOf(bak)
 	if v == "" {
 		return

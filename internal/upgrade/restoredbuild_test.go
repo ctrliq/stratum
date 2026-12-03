@@ -219,6 +219,26 @@ func TestRecordRestoredBuild(t *testing.T) {
 	}
 }
 
+// Only the set's own stratum backup is run for its version: another path, or a
+// stamp that is not a backup stamp, is not asked and leaves no record.
+func TestRecordRestoredBuildRunsOnlyTheSetsOwnBackup(t *testing.T) {
+	backupFixture(t)
+	asked := false
+	swap(t, &engineVersionOf, func(string) string {
+		asked = true
+		return "v1.37.2-stratum.0"
+	})
+	recordRestoredBuild(io.Discard, "/tmp/other", resumeTS)
+	recordRestoredBuild(io.Discard, stratumInstallPath+".bak-../x", "../x")
+	recordRestoredBuild(io.Discard, stratumInstallPath+".bak-"+resumeTS+"; true", resumeTS+"; true")
+	if asked {
+		t.Error("a path that is not the set's stratum backup was run for its version")
+	}
+	if got := readRestoredBuild(resumeTS); got != "" {
+		t.Errorf("recorded build = %q, want none", got)
+	}
+}
+
 // A backup that does not report an engine release, as one from before
 // `version --engine` does not, leaves no record: the set then reads as one
 // that restores a build predating every key.
