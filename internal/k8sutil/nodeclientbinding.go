@@ -17,6 +17,17 @@ type NodeClientBindingAPI interface {
 	Update(context.Context, *rbacv1.ClusterRoleBinding, metav1.UpdateOptions) (*rbacv1.ClusterRoleBinding, error)
 }
 
+func wantNodeClientAutoApproveBinding() *rbacv1.ClusterRoleBinding {
+	return &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: NodeClientAutoApproveBinding},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     "system:certificates.k8s.io:certificatesigningrequests:nodeclient",
+		},
+	}
+}
+
 // DisableNodeClientAutoApprove keeps NodeClientAutoApproveBinding present with
 // no subjects, so the upstream approver never approves a bootstrap client CSR.
 // Releases before this one create the binding with BootstrapGroup on `stratum
@@ -30,14 +41,7 @@ func DisableNodeClientAutoApprove(ctx context.Context, crbs NodeClientBindingAPI
 	}, func() error {
 		binding, err := crbs.Get(ctx, NodeClientAutoApproveBinding, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			_, err = crbs.Create(ctx, &rbacv1.ClusterRoleBinding{
-				ObjectMeta: metav1.ObjectMeta{Name: NodeClientAutoApproveBinding},
-				RoleRef: rbacv1.RoleRef{
-					APIGroup: rbacv1.GroupName,
-					Kind:     "ClusterRole",
-					Name:     "system:certificates.k8s.io:certificatesigningrequests:nodeclient",
-				},
-			}, metav1.CreateOptions{})
+			_, err = crbs.Create(ctx, wantNodeClientAutoApproveBinding(), metav1.CreateOptions{})
 			return err
 		}
 		if err != nil || len(binding.Subjects) == 0 {
