@@ -36,6 +36,7 @@ import (
 	"github.com/ctrliq/stratum/internal/stackpath"
 	"github.com/ctrliq/stratum/internal/staticpod"
 	"github.com/ctrliq/stratum/internal/supervisor"
+	"github.com/ctrliq/stratum/internal/usercertpolicy"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -657,6 +658,21 @@ var (
 		return k8sutil.EnsureKubeletAPIAdminBinding(ctx, cs.RbacV1().ClusterRoleBindings())
 	}
 
+	ensureUserCertPolicy = func() func(context.Context) error {
+		var warned string
+		return func(ctx context.Context) error {
+			cs, err := k8sutil.AdminClientset()
+			if err != nil {
+				return err
+			}
+			warning, err := usercertpolicy.Ensure(ctx, cs)
+			if err == nil {
+				warnOnChange(os.Stderr, &warned, warning)
+			}
+			return err
+		}
+	}()
+
 	// ensureClusterAdminsBinding gives admin.conf's group cluster-admin, once
 	// per cluster, holder being this controller's node name.
 	ensureClusterAdminsBinding = func(ctx context.Context, holder string) error {
@@ -1104,6 +1120,8 @@ func postStart(g *runGroup, cfg *ClusterConfig, st *NodeState) {
 	}
 	g.add("cluster-admins binding", reconcileTask("bind admin.conf's group to cluster-admin", clusterAdminsRetry, clusterAdminsResync,
 		func(ctx context.Context) error { return ensureClusterAdminsBinding(ctx, st.Hostname) }))
+	g.add("user certificate lifetime policy", reconcileTask("cap the lifetime of user client certificates", clusterAdminsRetry, clusterAdminsResync,
+		func(ctx context.Context) error { return ensureUserCertPolicy(ctx) }))
 	g.add("kubelet API admin binding", bindingTask("bind the apiserver's kubelet client to system:kubelet-api-admin",
 		func(ctx context.Context) error { return ensureKubeletAPIAdminBinding(ctx) }))
 	if st.VIP.Address != "" {
@@ -1219,6 +1237,14 @@ func leafSubjectMigration(st *NodeState) func(context.Context) error {
 // until shutdown.
 func bindingTask(what string, apply func(context.Context) error) func(context.Context) {
 	return reconcileTask(what, nodeClientBindingRetry, 0, apply)
+}
+
+// warnOnChange prints a reconcile's warning only when it differs from the one before.
+func warnOnChange(w io.Writer, last *string, warning string) {
+	if warning != "" && warning != *last {
+		fmt.Fprintf(w, "stratum: WARN: %s\n", warning)
+	}
+	*last = warning
 }
 
 // reconcileTask is bindingTask retrying every retry that, with a non-zero

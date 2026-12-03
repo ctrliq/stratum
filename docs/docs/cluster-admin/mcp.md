@@ -330,12 +330,21 @@ grant itself more than you gave it:
   cluster-admin, and a `stratum-node-client-claim-*` ConfigMap holds a node
   name against reuse by a later join. Writing either would get around the
   tiers, so both are refused for apply and delete.
+- **Writing a `kube-system/stratum-user-cert-*` ConfigMap** — each records a
+  client certificate issued to a person, so writing one would hide or forge an
+  entry in `stratum certs list-users`; see
+  [User certificates](certificates.md#user-certificates). They are refused for
+  apply and delete.
 - **Writing `kube-system/stratum-upgrade-node-checks`** — a cluster upgrade
   runs the commands it names as root on the nodes it selects; see
   [Post-upgrade node checks](../appendices/upgrade-reference.md#post-upgrade-node-checks).
   It is refused for apply and delete. `upgrade_apply` with `scope: cluster`
   runs only the checks its `node_checks` input names, and refuses a declared
   check it does not name.
+- **Writing `kube-system/stratum-user-certificates`** — it sets how long the
+  apiserver signs a person's client certificate for; see
+  [User certificate lifetime](certificates.md#user-certificate-lifetime). It is
+  refused for apply and delete.
 - **Applying a pod spec that escapes its namespace** — `hostPath` volumes,
   `hostNetwork`, `hostPID`, `hostIPC`, `privileged`, added Linux capabilities
   and an unmasked `procMount`. Each reaches the node itself.

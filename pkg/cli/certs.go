@@ -24,7 +24,8 @@ import (
 func newCertsCommand() *cobra.Command {
 	return newGroupCommand("certs", "Control-plane PKI lifecycle",
 		newCertsCheckCommand(), newCertsRotateCommand(), newCertsRotateCACommand(),
-		newCertsMigrateEtcdCACommand(), newCertsMigrateKubeletClientCACommand())
+		newCertsMigrateEtcdCACommand(), newCertsMigrateKubeletClientCACommand(),
+		newCertsIssueUserCommand(), newCertsListUsersCommand())
 }
 
 func newCertsCheckCommand() *cobra.Command {
