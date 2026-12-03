@@ -306,10 +306,17 @@ path does.
 
 A control plane also checks the opposite: whether firewalld admits the API
 server port, `6443/tcp`, on an interface other than the one that holds the
-node IP. It looks at every interface that is up and has an address, except
-Cilium's own (`cilium_*` and the `lxc*` pod interfaces), finds the zone the
-interface is bound to, or the default zone when it is bound to none, and
-reports each interface whose zone admits the port:
+node IP. It looks at every interface that is up and has an address another
+host can send to, except Cilium's own (`cilium_*` and the `lxc*` pod
+interfaces), finds the zone the interface is bound to, or the default zone
+when it is bound to none, and reports each interface whose zone admits the
+port. A global address or an IPv4 link-local one (`169.254.0.0/16`) counts.
+An IPv6 link-local address alone does not, because every interface that is up
+has one, so an interface with no other address is not reported even though a
+host on its link can reach the API server at that address. A bridge or
+physical interface whose name starts with `lxc` is checked like any other. A
+service limited to a destination counts as admitting the port when the
+destination covers any address on the node, the VIP included. The line reads:
 
 ```text
 WARN: firewalld: the API server port 6443/tcp is admitted from any address on eth1 (zone "public"), which does not hold the node IP. ...

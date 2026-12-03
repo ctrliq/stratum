@@ -86,35 +86,57 @@ var nodeIPInterface = func(ip netip.Addr) (string, netip.Prefix, error) {
 	return "", netip.Prefix{}, fmt.Errorf("no interface holds %s", ip)
 }
 
-// addressedInterfaces returns each interface that is up and holds an address other hosts can reach.
-var addressedInterfaces = func() ([]string, error) {
+// localInterface is one interface that is up, with its unicast addresses.
+type localInterface struct {
+	name     string
+	loopback bool
+	addrs    []netip.Addr
+}
+
+// localInterfaces returns every interface that is up, loopback included: an address there, such
+// as a VIP announced over BGP, is still one the API server answers on.
+var localInterfaces = func() ([]localInterface, error) {
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	var out []localInterface
 	for _, i := range ifs {
-		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
+		if i.Flags&net.FlagUp == 0 {
 			continue
 		}
 		addrs, err := i.Addrs()
 		if err != nil {
 			continue
 		}
-		if slices.ContainsFunc(addrs, func(a net.Addr) bool {
+		l := localInterface{name: i.Name, loopback: i.Flags&net.FlagLoopback != 0}
+		for _, a := range addrs {
 			ipn, ok := a.(*net.IPNet)
-			return ok && ipn.IP.IsGlobalUnicast()
-		}) {
-			names = append(names, i.Name)
+			if !ok {
+				continue
+			}
+			if addr, ok := netip.AddrFromSlice(ipn.IP); ok {
+				l.addrs = append(l.addrs, addr.Unmap())
+			}
 		}
+		out = append(out, l)
 	}
-	return names, nil
+	return out, nil
+}
+
+// reachable reports whether another host can send to a: a global address, or an IPv4 link-local
+// one, which an interface holds only when it was configured or negotiated on that link. An IPv6
+// link-local address does not count. The kernel gives one to every interface that is up, so it
+// says nothing about the interface, and counting it would name every container veth and bridge
+// port whenever the default zone admits the port.
+func reachable(a netip.Addr) bool {
+	return a.IsGlobalUnicast() || (a.Is4() && a.IsLinkLocalUnicast())
 }
 
 // WarnClosedNodePorts prints a WARN line when firewalld may block the ports between nodes, and on
 // a control plane another when it admits the API server port on an interface without the node IP.
 func WarnClosedNodePorts(nodeIP, podCIDR string, role NodePortRole) {
-	run, where, ifaces := runFirewall, nodeIPInterface, addressedInterfaces
+	run, where, ifaces := runFirewall, nodeIPInterface, localInterfaces
 	done := make(chan []string, 1)
 	go func() { done <- nodePortLines(run, where, ifaces, nodeIP, podCIDR, role) }()
 	select {
@@ -211,7 +233,7 @@ func (v *firewalldView) policiesMayChange(zones []zoneBlock) (bool, error) {
 	return policiesMayChange(v.policies, zones), nil
 }
 
-func nodePortLines(run firewallRunner, where func(netip.Addr) (string, netip.Prefix, error), ifaces func() ([]string, error), nodeIP, podCIDR string, role NodePortRole) []string {
+func nodePortLines(run firewallRunner, where func(netip.Addr) (string, netip.Prefix, error), ifaces func() ([]localInterface, error), nodeIP, podCIDR string, role NodePortRole) []string {
 	v, line := readFirewalld(run, where, nodeIP)
 	if v == nil {
 		if line == "" {
@@ -307,9 +329,14 @@ func (v *firewalldView) closedPorts(podCIDR string, role NodePortRole) string {
 	return line + " Open them as " + PortsBetweenNodesDocs + " describes"
 }
 
-// stratumInterface reports whether Cilium made the interface; only this node's pods send on those.
-func stratumInterface(name string) bool {
-	return strings.HasPrefix(name, "cilium_") || (strings.HasPrefix(name, "lxc") && !strings.HasPrefix(name, "lxcbr"))
+// ciliumInterface reports whether Cilium made the interface; only this node's pods send on those.
+// A name that starts with lxc is Cilium's only when it is a veth: lookalikes are the bridges and
+// physical NICs with such a name, and when they could not be told apart no lxc name is excused.
+func ciliumInterface(name string, lookalikes []string, lookErr error) bool {
+	if strings.HasPrefix(name, "cilium_") {
+		return true
+	}
+	return strings.HasPrefix(name, "lxc") && lookErr == nil && !slices.Contains(lookalikes, name)
 }
 
 // apiExposure names each interface without the node IP whose zone admits the API server port.
@@ -317,17 +344,29 @@ func stratumInterface(name string) bool {
 // line reports the interfaces and leaves the judgement to the reader. An interface's zone admits
 // a packet from any address no source zone claims, which is what makes it worth reporting; a
 // zone bound to a source admits only that source and is never reported.
-func (v *firewalldView) apiExposure(ifaces func() ([]string, error)) string {
-	names, err := ifaces()
+func (v *firewalldView) apiExposure(ifaces func() ([]localInterface, error)) string {
+	locals, err := ifaces()
 	if err != nil {
 		return apiNotChecked(fmt.Sprintf("cannot list interfaces: %v", err))
 	}
-	slices.Sort(names)
+	slices.SortFunc(locals, func(a, b localInterface) int { return strings.Compare(a.name, b.name) })
+	// The API server listens on every address, and a packet for any of them is accepted on any
+	// interface, so a service limited to a destination opens the port when it names any of them.
+	dests := []netip.Addr{v.ip}
+	for _, l := range locals {
+		for _, a := range l.addrs {
+			if !slices.Contains(dests, a) {
+				dests = append(dests, a)
+			}
+		}
+	}
+	lookalikes, lookErr := lxcLookalikes()
 	var open []string
 	var openZones []zoneBlock
 	unsure := false
-	for _, name := range names {
-		if name == v.iface || stratumInterface(name) {
+	for _, l := range locals {
+		name := l.name
+		if l.loopback || name == v.iface || !slices.ContainsFunc(l.addrs, reachable) || ciliumInterface(name, lookalikes, lookErr) {
 			continue
 		}
 		var bound []zoneBlock
@@ -344,9 +383,14 @@ func (v *firewalldView) apiExposure(ifaces func() ([]string, error)) string {
 			bound = []zoneBlock{v.zones[i]}
 		}
 		for _, z := range bound {
-			ok, err := zoneAdmits(z, apiServerPort, v.ip, v.service)
-			if err != nil {
-				return apiNotChecked(err.Error())
+			ok := false
+			for _, d := range dests {
+				if ok, err = zoneAdmits(z, apiServerPort, d, v.service); err != nil {
+					return apiNotChecked(err.Error())
+				}
+				if ok {
+					break
+				}
 			}
 			if !ok {
 				continue
