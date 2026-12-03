@@ -1,5 +1,5 @@
 # The user roles: ClusterRoles a ClusterRoleBinding gives to a person's user
-# name or group. Each rule names its resources and verbs: a wildcard would
+# name or group, or to an access proxy's agent. Each rule names its resources and verbs: a wildcard would
 # grant whatever a later API or CRD adds, Secrets included.
 #
 # stratum:viewer reads the objects an operator looks at. It cannot read
@@ -12,6 +12,9 @@
 # PodDisruptionBudgets). It holds no other write, and the policy
 # stratum-node-maintenance holds its Node writes to the cordon, the hold
 # annotations, and the taints that delete no pod and detach no volume.
+#
+# stratum:access-proxy lets an access proxy's agent act for the person signed
+# in to the proxy, by impersonation, as stratum:operator-l2 or stratum:viewer.
 #
 # The policy and its binding come first. The operator applies a stack in file
 # order and stops at the first failure, so the roles, and the Node writes the
@@ -216,3 +219,85 @@ rules:
   - apiGroups: [stratum.ciq.com]
     resources: [nodes]
     verbs: [maintain]
+---
+# The access proxy's agent acts for a person through constrained
+# impersonation, and for the groups stratum:operators-l2 and stratum:viewers
+# only. For them it may make only the requests stratum:operator-l2 can make,
+# API discovery, and the self reviews `kubectl auth` makes, whatever else the
+# person is bound to. It holds no legacy `impersonate`, which no constraint
+# limits, and no user name: the administrator lists the people the proxy may
+# act for in a ClusterRole of their own. It can do nothing in its own name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stratum:access-proxy
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [groups]
+    verbs: ["impersonate:user-info"]
+    resourceNames: ["stratum:operators-l2", "stratum:viewers"]
+  - apiGroups: [""]
+    resources: [configmaps, endpoints, events, limitranges, namespaces, nodes,
+                persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers,
+                resourcequotas, serviceaccounts, services]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: ["impersonate-on:user-info:get"]
+  - apiGroups: [apps]
+    resources: [controllerrevisions, daemonsets, deployments, replicasets, statefulsets]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses, ingresses, networkpolicies]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers, csinodes, storageclasses, volumeattachments]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [stratum.ciq.com]
+    resources: [helmchartconfigs, helmcharts]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [cilium.io]
+    resources: [ciliumclusterwidenetworkpolicies, ciliuml2announcementpolicies,
+                ciliumloadbalancerippools, ciliumnetworkpolicies]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: ["impersonate-on:user-info:patch", "impersonate-on:user-info:update"]
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: ["impersonate-on:user-info:create"]
+  - apiGroups: [authorization.k8s.io]
+    resources: [selfsubjectaccessreviews, selfsubjectrulesreviews]
+    verbs: ["impersonate-on:user-info:create"]
+  - apiGroups: [authentication.k8s.io]
+    resources: [selfsubjectreviews]
+    verbs: ["impersonate-on:user-info:create"]
+  - nonResourceURLs: [/api, /api/*, /apis, /apis/*, /openapi, /openapi/*, /version]
+    verbs: ["impersonate-on:user-info:get"]
