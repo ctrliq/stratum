@@ -420,16 +420,19 @@ control plane rolled back with the key still in its config does not start
 again. Remove it from the control plane's config file before you roll that
 control plane back.
 
-!!! warning "The default deny fails open under a release without it"
-    The operator's leader applies the network policies. While the leader is a
-    control plane on a release without
-    [network policy](../networking-storage/index.md#network-policy), it
-    deletes them: `stratum-default-deny`, the `stratum-allow-same-namespace`
+!!! warning "The default deny fails open after a rollback to a release without it"
+    The operator's leader applies the network policies. A control plane
+    rolled back to a release without
+    [network policy](../networking-storage/index.md#network-policy) removes
+    the staged settings when it starts. Once it leads the operator, it deletes
+    the `stratum-network-policy` ConfigMap and every policy:
+    `stratum-default-deny`, the `stratum-allow-same-namespace-<namespace>`
     policies and the policies for the cluster's own services. Traffic between
-    the listed namespaces is then allowed. This happens during an upgrade
-    while control planes run mixed releases, and after a rollback. The
-    policies return once a control plane on a release with the feature leads
-    the operator again.
+    the listed namespaces is then allowed.
+
+    The policies for the cluster's own services return once the control plane
+    is upgraded again. The default deny returns once the block is back in
+    every control plane's config and `stratum up` has restarted on each.
 
 ### Rolling back across an etcd minor version
 

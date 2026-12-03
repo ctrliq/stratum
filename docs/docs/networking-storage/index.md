@@ -360,9 +360,9 @@ Every cluster gets these, with no configuration:
 
 | Policy | Namespace | Allows in | Allows out |
 |---|---|---|---|
-| `stratum-coredns` | `kube-system` | DNS on port 53, UDP and TCP, from the cluster; probes from the pod's node | the API server; upstream resolvers on port 53 |
-| `stratum-local-path-provisioner` | `local-path-storage` | probes from the pod's node | the API server |
-| `stratum-dashboard` | `stratum-dashboard` | probes from the pod's node; port 8443 from anywhere, which its NodePort needs | the API server |
+| `stratum-coredns` | `kube-system` | DNS on port 53, UDP and TCP, from the cluster; probes from the pod's node | the API server on port 6443; upstream resolvers on port 53 |
+| `stratum-local-path-provisioner` | `local-path-storage` | probes from the pod's node | the API server on port 6443 |
+| `stratum-dashboard` | `stratum-dashboard` | probes from the pod's node; port 8443 from anywhere, which its NodePort needs | the API server on port 6443 |
 
 These policies only add allows. They set `enableDefaultDeny` to `false` in
 both directions, so on their own they deny nothing and change no traffic. They
@@ -388,22 +388,35 @@ refused with `spec.operator: false`. A namespace you do not list is not
 affected. A Kubernetes conformance run uses namespaces it generates, which are
 never in the list, so it runs as it does without the block.
 
-The operator then applies two kinds of policy:
+The operator then applies these `CiliumClusterwideNetworkPolicy` objects:
 
-- A `CiliumClusterwideNetworkPolicy` named `stratum-default-deny`, which
-  selects every pod in the listed namespaces.
-- In each listed namespace that exists, a `CiliumNetworkPolicy` named
-  `stratum-allow-same-namespace`.
+- `stratum-default-deny`, which selects every pod in the listed namespaces.
+- For each listed namespace, `stratum-allow-same-namespace-<namespace>`,
+  which lets its pods exchange traffic with each other.
+
+Both are cluster-wide, so neither waits for a namespace to exist. The operator
+applies a namespace's allow before the deny takes the namespace in.
 
 A pod in a listed namespace can still:
 
 - exchange any traffic with pods in its own namespace
 - receive traffic from its own node, which the kubelet's probes need
+- receive traffic from the cluster's other nodes, which the API server needs
+  to call an admission webhook or an aggregated API in the namespace
 - reach CoreDNS on port 53
-- reach the API server
+- reach the API server on port 6443, through the `kubernetes` Service or a
+  control plane's own address
 
 Everything else to and from the pod is denied. That includes a Service in
-another namespace, listed or not, and addresses outside the cluster.
+another namespace, listed or not, and addresses outside the cluster. It also
+includes every other port on a control-plane node, such as the kubelet's and
+etcd's: the API server's address is the node's own, and only port 6443 is
+allowed there. It includes the API server's virtual IP too, on a cluster that
+has one: a pod reaches the API server through the `kubernetes` Service.
+
+Traffic from a node is allowed on any port, whichever process on the node
+sends it. Cilium cannot tell the API server from another process on the same
+node's network, and a webhook's port is whatever its Service names.
 
 !!! warning "Every control plane must carry the same block"
     The setting is cluster-wide, but each control plane reads it from its own
@@ -475,11 +488,8 @@ operator installs once it runs. On a new cluster, the policies appear shortly
 after Cilium is up.
 
 The operator renders the policies about every 20 seconds. You can list a
-namespace before it exists. Once you create it, its
-`stratum-allow-same-namespace` policy appears within about 20 seconds. Until
-then, `stratum-default-deny` already covers the namespace's pods, and they
-cannot reach each other. Create the namespace first, wait for the policy, then
-deploy into it.
+namespace before it exists. Its pods are covered by `stratum-default-deny`,
+and can reach each other, from the moment you create them.
 
 ### Host-network pods are not covered
 
@@ -497,6 +507,10 @@ $ kubectl get ccnp
 $ kubectl get cnp -A
 ```
 
+The first command lists `stratum-default-deny` and the
+`stratum-allow-same-namespace-<namespace>` policies. The second lists the
+policies for the cluster's own services, and any of your own.
+
 The ConfigMap `stratum-network-policy` in `kube-system` holds the namespaces
 the cluster currently applies the default deny to:
 
@@ -508,13 +522,29 @@ $ kubectl -n kube-system get configmap stratum-network-policy -o yaml
 
 Remove `spec.networkPolicy` from the config file on every control plane, then
 restart `stratum up` on each. The operator deletes `stratum-default-deny` and
-every `stratum-allow-same-namespace` policy. The policies for the cluster's
-own services stay.
+every `stratum-allow-same-namespace-<namespace>` policy. The policies for the
+cluster's own services stay.
 
 Policies you created yourself stay too, and they still restrict the pods they
-select to what they allow. With `stratum-allow-same-namespace` gone, that no
-longer includes the rest of the pod's own namespace. To open everything back
-up, delete your own policies as well.
+select to what they allow. With the namespace's
+`stratum-allow-same-namespace-<namespace>` policy gone, that no longer
+includes the rest of the pod's own namespace. To open everything back up,
+delete your own policies as well.
+
+Only the operator deletes the policies, so keep it on until they are gone. A
+restart that removes the block and sets `spec.operator: false` together is
+refused, because the default deny would stay in force with nothing to remove
+it. To turn both off:
+
+1. Remove `spec.networkPolicy` on every control plane and restart
+   `stratum up` on each, with the operator still on.
+2. Wait until this reports `NotFound`:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get ccnp stratum-default-deny
+    ```
+
+3. Set `spec.operator: false` and restart `stratum up`.
 
 To take one namespace out, remove it from the list on every control plane and
 restart `stratum up` on each.
