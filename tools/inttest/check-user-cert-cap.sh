@@ -9,25 +9,25 @@ THIRTY_DAYS=2592000
 SLACK=600
 
 # submit_user_csr signer [expirationSeconds]; prints the CSR's name, or fails if it was not created.
-# The name comes from the clock: callers run it in a subshell, so a counter would repeat.
+# The apiserver picks the name: callers run it in a subshell, so a counter would repeat.
 submit_user_csr() {
   local key req name expiry="" rc=0
   key=$(mktemp); req=$(mktemp)
-  name="inttest-user-$(date +%s%N)"
   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$key" \
     -subj "/O=inttest/CN=inttest-user" -out "$req" 2>/dev/null
   [[ -n ${2:-} ]] && expiry="  expirationSeconds: $2"
-  $K create -f - >/dev/null <<YAML || rc=$?
+  name=$($K create -o jsonpath='{.metadata.name}' -f - <<YAML
 apiVersion: certificates.k8s.io/v1
 kind: CertificateSigningRequest
 metadata:
-  name: $name
+  generateName: inttest-user-
 spec:
   signerName: $1
   usages: [digital signature, client auth]
 $expiry
   request: $(base64 -w0 <"$req")
 YAML
+) || rc=$?
   rm -f "$key" "$req"
   [[ $rc -eq 0 ]] && echo "$name"
 }

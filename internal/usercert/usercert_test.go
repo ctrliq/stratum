@@ -564,7 +564,8 @@ func TestIssueLeavesAFileThatReplacedItsKubeconfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(path); err != nil {
+		// A rename keeps the written inode alive, so the replacement cannot reuse its number.
+		if err := os.Rename(path, path+".moved"); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte("someone else's"), 0o600); err != nil {
