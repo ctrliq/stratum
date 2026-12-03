@@ -199,6 +199,266 @@ directory under `/opt/local-path-provisioner` on the node that runs the pod.
 
 Stratum ships no other storage backend.
 
+`spec.storage.default` in `/etc/stratum/config.yaml` chooses whether the
+cluster has this provisioner:
+
+| Value | The cluster gets |
+|---|---|
+| `local-path`, or unset | the `local-path` provisioner, with its StorageClass marked as the default |
+| `none` | no provisioner and no StorageClass |
+
+```yaml
+spec:
+  storage:
+    default: none
+```
+
+Any other value stops `stratum up` with an error that names both values. A
+node upgrade loads the file with the new build before it restarts the node, so
+a file with another value is refused there too.
+
+Each control plane renders the bundled manifests from its own file, and the one
+that leads the operator applies them, so set the same value on every control
+plane. A worker's config file cannot set it.
+
+!!! warning "Changing to `none` on a running cluster removes the provisioner"
+    When a control plane restarts with `default: none`, the operator deletes
+    the `local-path` provisioner and its StorageClass. Claims on the
+    `local-path` class are no longer provisioned or cleaned up. Move workloads
+    off `local-path` volumes before you change the value.
+
+## Static volumes on a shared filesystem
+
+A site with a shared parallel or network filesystem mounted at the same path
+on every node, such as WEKA, Lustre, GPFS or NFS, can give pods directories of
+it without a CSI driver. A cluster administrator creates a `PersistentVolume`
+for each directory by hand, and a workload claims it by name. Nothing is
+provisioned dynamically. The examples use a WEKA filesystem mounted at
+`/mnt/weka` and a namespace called `team-a`.
+
+Mounting the filesystem on the nodes is outside Stratum. Mount it on every
+node that can run a pod that uses it, before those pods start.
+
+### Turn the default StorageClass off
+
+Set `spec.storage.default: none` on every control plane, as described under
+[local-path is the default StorageClass](#local-path-is-the-default-storageclass).
+
+A static volume does not need this, but without it a mistake is silent. While
+`local-path` is the default StorageClass, Kubernetes gives a claim that names
+no class the `local-path` class, and the claim binds to a new directory on one
+node's own disk instead of the shared filesystem. With no default StorageClass,
+such a claim stays `Pending` until a volume matches it.
+
+### Create the volume
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: weka-team-a
+spec:
+  capacity:
+    storage: 100Gi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: team-a
+    name: shared
+  hostPath:
+    path: /mnt/weka/team-a
+    type: Directory
+```
+
+- **`hostPath.path`** is a directory inside the filesystem, not the mount
+  point. With `type: Directory`, the kubelet refuses to start the pod when the
+  directory does not exist. On a node where the filesystem is not mounted, the
+  pod then waits instead of writing to an empty mount point on the node's own
+  disk. Create the directory on the filesystem first.
+- **`persistentVolumeReclaimPolicy: Retain`** keeps the data when the claim is
+  deleted. The volume then becomes `Released` and does not bind again. To
+  offer the directory again, delete the `PersistentVolume` and create it again.
+- **`claimRef`** reserves the volume for one claim, by namespace and name. No
+  other claim can bind it, in any namespace.
+- **`storageClassName: ""`** keeps the volume out of every StorageClass.
+- **`capacity`** is required, and a claim binds only a volume at least as
+  large as its request, but nothing enforces it. Set quotas on the filesystem.
+- **`accessModes`** are matched against the claim's and are not enforced
+  either. Any number of pods on any node can mount the directory.
+
+The volume has no node affinity, so a pod that uses it can run on any node. If
+only some nodes mount the filesystem, add a `nodeAffinity` to the volume that
+selects them by label:
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: weka-team-a
+spec:
+  capacity:
+    storage: 100Gi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: team-a
+    name: shared
+  hostPath:
+    path: /mnt/weka/team-a
+    type: Directory
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: example.com/weka
+              operator: In
+              values: ["true"]
+```
+
+!!! warning "Whoever can create a PersistentVolume can reach any path on a node"
+    A `hostPath` volume in a pod spec is refused by the `baseline` and
+    `restricted` Pod Security levels. A claim is not, whatever backs it. Keep
+    permission to create and change `PersistentVolume` objects with cluster
+    administrators, and give namespace users only claims.
+
+    The node resolves symbolic links in the volume's path when it mounts it.
+    A pod that can write to the directory holding another volume's directory
+    can replace that directory with a link to anywhere on the node. Do not
+    create one volume over a directory that contains another volume's
+    directory, such as one over `/mnt/weka` beside one over
+    `/mnt/weka/team-a`.
+
+### Claim it
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared
+  namespace: team-a
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: ""
+  volumeName: weka-team-a
+  resources:
+    requests:
+      storage: 100Gi
+```
+
+`storageClassName: ""` asks for a volume with no class. It is not the same as
+leaving the field out: a claim without the field takes the default
+StorageClass when the cluster has one. `volumeName` binds the claim to that
+volume and no other.
+
+### Mount it in a pod
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: trainer
+  namespace: team-a
+spec:
+  containers:
+    - name: trainer
+      image: registry.example.com/team-a/trainer:1.0
+      volumeMounts:
+        - name: shared
+          mountPath: /data
+          mountPropagation: HostToContainer
+  volumes:
+    - name: shared
+      persistentVolumeClaim:
+        claimName: shared
+```
+
+`mountPropagation: HostToContainer` makes a filesystem that the node mounts
+beneath the volume's directory after the container starts appear in the
+container. It matters when the volume's path is above a mount point, for
+example a volume over `/mnt/weka` on a node that mounts a second filesystem at
+`/mnt/weka/scratch` later. The default, `None`, shows the container only what
+was mounted when it started.
+
+Propagation does not follow a remount of the filesystem that holds the
+volume's directory. A container that started on `/mnt/weka/team-a` keeps the
+filesystem as it was mounted then. If a node unmounts and remounts the
+filesystem, delete the pods that use it on that node so that they start again
+on the new mount.
+
+The kubelet does not change the owner or the SELinux label of the files in a
+`hostPath` volume: `fsGroup` does not apply to it, and a pod's
+`seLinuxOptions` do not relabel it. The container's user needs permission on
+the directory through the filesystem's own ownership and mode bits.
+
+### SELinux
+
+On a node that Stratum labels, an ordinary pod runs as `container_t` and
+cannot read a directory with a host type. See
+[Containers](../installation/configuration.md#containers). Give the shared
+directory the `container_file_t` type at level `s0`, with no categories, so
+that every pod can use it.
+
+For a filesystem that stores SELinux labels, set the type in the policy and
+relabel once, from one node:
+
+```console
+# semanage fcontext -a -t container_file_t '/mnt/weka(/.*)?'
+
+# restorecon -R /mnt/weka
+```
+
+Add the `semanage` rule on every node, so that a later `restorecon` there
+keeps the type.
+
+For a filesystem that does not store labels, set one label for the whole mount
+with the `context` mount option on every node:
+
+```text
+context="system_u:object_r:container_file_t:s0"
+```
+
+Check which of the two your filesystem and its client support. A pod that is
+refused shows `Permission denied` on the mount, and the node's audit log shows
+the denial:
+
+```console
+# ausearch -m AVC -ts recent
+```
+
+### Check it
+
+```console
+$ kubectl -n team-a get pvc shared
+```
+
+`STATUS` is `Bound` and `VOLUME` is `weka-team-a`. A claim that stays
+`Pending` names the reason in its events:
+
+```console
+$ kubectl -n team-a describe pvc shared
+```
+
+With `default: none`, a claim that names no class and matches no volume reports
+`no persistent volumes available for this claim and no storage class is set`.
+
+### With the MCP server
+
+The [MCP server](../cluster-admin/mcp.md) refuses to apply a pod that mounts a
+claim on a `hostPath` or `local` volume. To let it apply pods that use these
+volumes, start it with the directory they are under:
+
+```console
+# /usr/local/bin/stratum mcp --allow-write --allow-pv-path /mnt/weka
+```
+
+It still refuses to create or change a `PersistentVolume` or a claim. See
+[What it will never do](../cluster-admin/mcp.md#what-it-will-never-do).
+
 ## etcd is the only datastore
 
 The cluster stores its state in etcd, with TLS on every connection. Stratum
