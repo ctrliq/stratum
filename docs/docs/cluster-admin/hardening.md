@@ -305,7 +305,7 @@ respects PodDisruptionBudgets.
 The operator applies `stratum:operator-l2`, `stratum:viewer`, the access
 proxy's role `stratum:access-proxy` (see
 [Access through a proxy](#access-through-a-proxy)) and the policy in every
-cluster from the bundled stack `user-roles`. It puts them back within five
+cluster from the bundled stack `node-mark`. It puts them back within five
 minutes if they are edited or deleted. To grant a different set of rights,
 create a ClusterRole with a name of your own and bind that. With
 `spec.operator: false` on every control plane, nothing applies them.

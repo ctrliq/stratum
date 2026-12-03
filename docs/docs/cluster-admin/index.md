@@ -119,10 +119,9 @@ stack labeled, run the second:
 
 !!! warning "Some stack names are taken"
     Stratum writes its bundled add-ons to this directory as the stacks `crds`,
-    `node-mark`, `cilium`, `coredns`, `local-path`, `dashboard`,
-    `runtime-classes` and `user-roles`, and rewrites them on every start. Use
-    other names for your own stacks. An edit to a bundled stack's file is
-    overwritten.
+    `node-mark`, `cilium`, `coredns`, `local-path`, `dashboard` and
+    `runtime-classes`, and rewrites them on every start. Use other names for
+    your own stacks. An edit to a bundled stack's file is overwritten.
 
 Only the operator's leader applies the directory, and it reads its own node's
 copy. In an HA cluster, put the same files on every control plane, or apply

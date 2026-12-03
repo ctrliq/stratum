@@ -13,7 +13,7 @@ import (
 )
 
 // Bundled are the stack names the engine stages itself.
-var Bundled = []string{"crds", "node-mark", "cilium", "coredns", "local-path", "dashboard", addons.RuntimeClassStack, addons.UserRolesStack}
+var Bundled = []string{"crds", "node-mark", "cilium", "coredns", "local-path", "dashboard", addons.RuntimeClassStack}
 
 // CheckName reports whether name may be an importer's stack.
 func CheckName(name string) error {
