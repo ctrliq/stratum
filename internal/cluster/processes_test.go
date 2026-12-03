@@ -457,11 +457,11 @@ func TestWriteBundlesStagesEveryStackTheConfigAsksFor(t *testing.T) {
 	localPath := &ClusterConfig{Spec: Spec{Storage: Storage{Default: addons.StorageLocalPath}}}
 	want := []string{
 		"cilium/cilium.yaml",
+		"cilium/network-policy-settings.yaml",
 		"coredns/coredns.yaml",
 		"crds/stratum-crds.yaml",
 		"dashboard/dashboard.yaml",
 		"local-path/local-path.yaml",
-		"network-policy-settings/settings.yaml",
 		"node-mark/node-mark-policy.yaml",
 	}
 
@@ -569,11 +569,11 @@ func TestWriteBundlesStagesTheSameStacksOnEveryControlPlane(t *testing.T) {
 
 	want := []string{
 		"cilium/cilium.yaml",
+		"cilium/network-policy-settings.yaml",
 		"coredns/coredns.yaml",
 		"crds/stratum-crds.yaml",
 		"dashboard/dashboard.yaml",
 		"local-path/local-path.yaml",
-		"network-policy-settings/settings.yaml",
 		"node-mark/node-mark-policy.yaml",
 	}
 	for name, files := range map[string]map[string][]byte{"cp1": first, "cp2": second} {

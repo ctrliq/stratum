@@ -259,7 +259,7 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 		// Always staged, empty when spec.networkPolicy sets nothing: the
 		// operator's network-policy stack holds until it reads this, so its
 		// policies are never pruned for want of it.
-		networkPolicySettingsFile: addons.RenderNetworkPolicySettings(cfg.DefaultDenyNamespaces()),
+		addons.NetworkPolicySettingsFile: addons.RenderNetworkPolicySettings(cfg.DefaultDenyNamespaces()),
 	}
 	if cfg.Spec.Storage.Default == addons.StorageLocalPath {
 		stacks[localPathFile] = addons.RenderLocalPath()
@@ -310,10 +310,9 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 }
 
 const (
-	networkPolicySettingsFile = addons.NetworkPolicySettingsStack + "/settings.yaml"
-	localPathFile             = "local-path/local-path.yaml"
-	dashboardFile             = addons.DashboardStack + "/dashboard.yaml"
-	runtimeClassFile          = addons.RuntimeClassStack + "/runtime-classes.yaml"
+	localPathFile    = "local-path/local-path.yaml"
+	dashboardFile    = addons.DashboardStack + "/dashboard.yaml"
+	runtimeClassFile = addons.RuntimeClassStack + "/runtime-classes.yaml"
 )
 
 // refuseOrphaningTheDashboard refuses spec.operator: false while the dashboard

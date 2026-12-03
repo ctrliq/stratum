@@ -11,11 +11,22 @@ import (
 // only the cluster can tell.
 const NetworkPolicyStack = "network-policy"
 
-// NetworkPolicySettingsStack is the staged stack that carries
-// spec.networkPolicy to the cluster, as the ConfigMap RenderNetworkPolicySettings
-// renders. Staged on every control plane, so the desired-generation gate makes
-// the last `stratum up` the cluster's intent, as for every staged stack.
-const NetworkPolicySettingsStack = "network-policy-settings"
+// NetworkPolicySettingsFile is the staged file that carries
+// spec.networkPolicy to the cluster, as the ConfigMap
+// RenderNetworkPolicySettings renders. Staged on every control plane, so the
+// desired-generation gate makes the last `stratum up` the cluster's intent,
+// as for every staged file.
+//
+// It is staged in the cilium stack's directory, which every release cleans
+// on each start, and not in a stack of its own. A release from before the
+// network policies cleans only the stack directories it stages itself, while
+// the cluster's desired record keeps every stack name it was ever given. A
+// control plane rolled back to such a release would keep a directory of the
+// file's own, its operator would count the file in the staged tree's digest,
+// the digest would never match what that release recorded, and the operator
+// would apply and prune no add-on at all. In the cilium directory, the
+// rolled-back start removes the file as one it did not render.
+const NetworkPolicySettingsFile = "cilium/network-policy-settings.yaml"
 
 // The ConfigMap the settings travel in, and its one key: the default-deny
 // namespaces, sorted, one per line ("" for none).

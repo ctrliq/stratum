@@ -22,7 +22,7 @@ func TestCheckIn(t *testing.T) {
 
 func TestCheckName(t *testing.T) {
 	for name, ok := range map[string]bool{"gpu": true, "gpu-api": true, "GPU": false, "": false, "coredns": false,
-		"network-policy-settings": false, "network-policy": false} {
+		"network-policy": false} {
 		if err := CheckName(name); (err == nil) != ok {
 			t.Errorf("CheckName(%q) = %v, want ok %v", name, err, ok)
 		}
