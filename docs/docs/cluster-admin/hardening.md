@@ -449,7 +449,11 @@ operator applies the role with the user roles.
 
 1. Give the agent an identity of its own: a client certificate whose `CN` names
    it, or a ServiceAccount if the agent runs in the cluster. Do not give it
-   `admin.conf`.
+   `admin.conf`. Issue the certificate as in **Giving a person a certificate**
+   under [User roles](#user-roles), with no `O` value. A group in it would give
+   the agent that group's rights in its own name. Set `expirationSeconds`, and
+   renew the certificate before it expires. Like a person's, it cannot be
+   revoked.
 2. Bind the agent to `stratum:access-proxy`. For a ServiceAccount, use
    `--serviceaccount=<namespace>:<name>` instead of `--user`:
 
