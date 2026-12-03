@@ -18,7 +18,9 @@
 # them as spec.network, and the joined nodes must inherit them. It may set
 # HA_VIP_BGP to a spec.vip.bgp block (indented to sit under `vip:`), which
 # every control plane then announces the VIP with; bgp_peer_up starts the
-# router those sessions go to.
+# router those sessions go to. And it may set HA_SPEC: further lines under
+# spec, indented as such, which every control plane's config takes, for a
+# setting each control plane must carry.
 set -euo pipefail
 
 : "${HA_PREFIX:?run through tools/inttest-run.sh}" "${HA_NODES:?}" "${HA_VIP:?}"
@@ -35,7 +37,7 @@ on() { local n=$1; shift; docker exec -i "$HA_PREFIX-$n" bash -c "$*"; }
 # `stratum up` detached. Flags are passed to the node as positional arguments,
 # never spliced into the command string, so a token cannot break the quoting.
 node_up() {
-  local n=$1 a worker='' vip='' net=''; shift
+  local n=$1 a worker='' vip='' net='' extra=''; shift
   for a in "$@"; do if [[ $a == --worker ]]; then worker=1; fi; done
   # A --worker reads only spec.network.nodeIP from its config and refuses the
   # rest: no vip, and none of the cluster-wide CIDRs either.
@@ -46,12 +48,14 @@ node_up() {
     if [[ $n == cp1 && -n ${HA_POD_CIDR:-} ]]; then
       net=$'\n    podCIDR: '"$HA_POD_CIDR"$'\n    serviceCIDR: '"${HA_SERVICE_CIDR:-}"
     fi
+    extra=${HA_SPEC:-}
   fi
   on "$n" "mkdir -p /etc/stratum && cat > /etc/stratum/config.yaml" <<EOF
 spec:
   network:
     nodeIP: $(ip_of "$n")$net
 $vip
+$extra
 EOF
   docker exec -d "$HA_PREFIX-$n" bash -c '
     . /inttest/harness.sh; setup_cgroups
