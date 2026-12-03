@@ -103,6 +103,8 @@ For the rights each ServiceAccount, Role and binding grants, see
 | `stratum.ciq.com/upgrade=<node>` | Job label | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum:operator-l2`, `stratum:viewer` | ClusterRole, from the stack `user-roles` | [User roles](../cluster-admin/hardening.md#user-roles) |
 | `stratum-node-maintenance` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, from the stack `user-roles` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum:access-proxy` | ClusterRole, from the stack `user-roles` | [Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy) |
+| `stratum:operators-l2`, `stratum:viewers` | groups an access proxy's agent can act in | [Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy) |
 | `stratum.ciq.com/stack=<stack>` | label on objects applied from a manifest stack | [Deploying manifests](../cluster-admin/index.md#deploying-manifests) |
 | `<handler>`, one per `spec.runtimeClasses` name | RuntimeClass | [RuntimeClasses](../installation/configuration.md#runtimeclasses) |
 | `stratum-dashboard` | Namespace, Deployment and Service | [The dashboard](../cluster-admin/index.md#the-dashboard) |

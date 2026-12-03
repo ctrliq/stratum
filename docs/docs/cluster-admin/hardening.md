@@ -301,11 +301,13 @@ whose role grants the permission `maintain` on `nodes.stratum.ciq.com`, as
 own to the same limit, grant it that permission. A drain evicts pods, so it
 respects PodDisruptionBudgets.
 
-The operator applies both roles and the policy in every cluster from the
-bundled stack `user-roles`, and puts them back within five minutes if they are
-edited or deleted. To grant a different set of rights, create a ClusterRole with a name
-of your own and bind that. With `spec.operator: false` on every control plane,
-nothing applies them.
+The operator applies `stratum:operator-l2`, `stratum:viewer`, the access
+proxy's role `stratum:access-proxy` (see
+[Access through a proxy](#access-through-a-proxy)) and the policy in every
+cluster from the bundled stack `user-roles`. It puts them back within five
+minutes if they are edited or deleted. To grant a different set of rights,
+create a ClusterRole with a name of your own and bind that. With
+`spec.operator: false` on every control plane, nothing applies them.
 
 **Giving a person a certificate.** A person signs in with a client certificate
 that the cluster CA signs. The API server takes the user name from its `CN` and
@@ -413,6 +415,177 @@ The API server refuses the person's next request.
     authenticates until it expires, with whatever its groups and
     `system:authenticated` are granted. Its lifetime is the only limit, so set
     a short `expirationSeconds` on every request.
+
+## Access through a proxy
+
+An *access proxy* signs people in through its own identity provider and
+forwards their `kubectl` requests to the API server. The API server takes no
+OpenID Connect (OIDC) or token settings. So the proxy's *agent*, the part of
+the proxy that connects to the cluster, signs in with an identity of its own.
+The agent then acts for each person by
+[impersonation](https://kubernetes.io/docs/reference/access-authn-authz/authentication/#user-impersonation):
+each request names the person and their group.
+
+The ClusterRole `stratum:access-proxy` lets the agent act for a person only:
+
+- in the group `stratum:operators-l2` or `stratum:viewers`. It cannot act in
+  `system:masters`, `stratum:cluster-admins` or any other group, or for a
+  ServiceAccount or a node.
+- as a user name you list, as shown below.
+- for the requests `stratum:operator-l2` can make, for API discovery, and for
+  `kubectl auth can-i` and `kubectl auth whoami`. Whatever else the person is
+  bound to, the agent cannot read Secrets, change RBAC, or create or exec into
+  a pod for them.
+
+The agent acts as the person, so the person's own bindings apply as well as
+the group's, within the requests above. List only user names that have no
+binding of their own. Otherwise a person bound by name to `stratum:operator-l2`
+gets it through the read-only role too. A person whose own bindings let them
+delete nodes is not held by `stratum-node-maintenance`, so the agent can change
+any field of a Node for them.
+
+The agent can do nothing in its own name. The role uses the constrained
+impersonation of Kubernetes, which the API server runs by default. The
+operator applies the role with the user roles.
+
+**Connecting the proxy.**
+
+1. Give the agent an identity of its own: a client certificate whose `CN` names
+   it, or a ServiceAccount if the agent runs in the cluster. Do not give it
+   `admin.conf`. The examples on this page use the `CN` `access-proxy`. Issue
+   the certificate as in **Giving a person a certificate** under
+   [User roles](#user-roles), with no `O` value. A group in it would give the
+   agent that group's rights in its own name. Set `expirationSeconds`, and
+   renew the certificate before it expires. Like a person's, it cannot be
+   revoked.
+
+    On the proxy's host, build the agent's kubeconfig as a person builds
+    theirs, with `--kubeconfig access-proxy.conf` in place of
+    `--kubeconfig ~/.kube/config`.
+
+2. Bind the agent to `stratum:access-proxy`. For a ServiceAccount, use
+   `--serviceaccount=<namespace>:<name>` instead of `--user`:
+
+    ```console
+    # /usr/local/bin/stratum kubectl create clusterrolebinding access-proxy \
+      --clusterrole=stratum:access-proxy --user=access-proxy
+    ```
+
+3. List the people the agent can act for, by the user name the proxy sends for
+   each, and bind the list to the agent.
+
+    !!! warning "A wrong rule lets the agent act outside its limits"
+        Use the verb `impersonate:user-info`. Do not grant the verb
+        `impersonate`: Kubernetes does not limit it, so the agent can then act
+        for a listed person outside the limits above. Do not leave
+        `resourceNames` empty: a rule with no `resourceNames` matches every
+        user name. Do not list a user name that has a binding of its own.
+
+    Save this as `access-proxy-users.yaml`:
+
+    ```yaml
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: access-proxy-users
+    rules:
+      - apiGroups: [authentication.k8s.io]
+        resources: [users]
+        verbs: ["impersonate:user-info"]
+        resourceNames: [erin, dave]
+    ```
+
+    ```console
+    # /usr/local/bin/stratum kubectl apply -f access-proxy-users.yaml
+
+    # /usr/local/bin/stratum kubectl create clusterrolebinding access-proxy-users \
+      --clusterrole=access-proxy-users --user=access-proxy
+    ```
+
+    If the proxy also sends a user ID (`Impersonate-Uid`) or extra fields
+    (`Impersonate-Extra-<key>`), add rules for them to `access-proxy-users`: the
+    verb `impersonate:user-info` on `uids`, or on `userextras/<key>`, in the API
+    group `authentication.k8s.io`. Without them, the API server refuses every
+    request the agent makes.
+
+4. Bind each group to its role:
+
+    ```console
+    # /usr/local/bin/stratum kubectl create clusterrolebinding operators-l2 \
+      --clusterrole=stratum:operator-l2 --group=stratum:operators-l2
+
+    # /usr/local/bin/stratum kubectl create clusterrolebinding viewers \
+      --clusterrole=stratum:viewer --group=stratum:viewers
+    ```
+
+5. In the proxy, map each of its roles to a group, and send each person's own
+   user name:
+
+    | Role in the proxy | Group the proxy sends | Role in the cluster |
+    |---|---|---|
+    | L2 operations | `stratum:operators-l2` | `stratum:operator-l2` |
+    | Read only | `stratum:viewers` | `stratum:viewer` |
+
+**Checking the agent's access.** On the proxy's host, make requests with the
+agent's kubeconfig, as the proxy does. `kubectl auth can-i --as` reports only
+what the person's bindings allow, not the limits on the agent.
+
+```console
+$ /usr/local/bin/stratum kubectl --kubeconfig access-proxy.conf \
+  --as=erin --as-group=stratum:operators-l2 get nodes
+
+$ /usr/local/bin/stratum kubectl --kubeconfig access-proxy.conf \
+  --as=erin --as-group=stratum:operators-l2 get secrets -A
+Error from server (Forbidden): secrets is forbidden: User "access-proxy" cannot impersonate-on:user-info:list resource "secrets" in API group "" at the cluster scope
+
+$ /usr/local/bin/stratum kubectl --kubeconfig access-proxy.conf \
+  --as=erin --as-group=stratum:cluster-admins get nodes
+Error from server (Forbidden): groups.authentication.k8s.io "stratum:cluster-admins" is forbidden: User "access-proxy" cannot impersonate:user-info resource "groups" in API group "authentication.k8s.io" at the cluster scope
+```
+
+**Removing access.**
+
+- To remove one person, remove them from the role in the proxy. The proxy then
+  stops acting for them.
+- To refuse them in the cluster too, take their user name off
+  `access-proxy-users`. The API server refuses the agent's next request for
+  them within about 20 seconds, because it keeps a successful impersonation
+  check for up to that long. A watch or a `kubectl logs -f` stream that is
+  already open continues until it ends. Do not take the last name off the
+  list: a rule with no `resourceNames` matches every user name. Delete the
+  ClusterRoleBinding `access-proxy-users` instead.
+- To cut off the proxy, delete the ClusterRoleBinding `access-proxy`.
+
+**The audit record.** Under the [CIS profile](#the-cis-profile-and-hardening-check),
+the API server's audit log records every request the agent makes for a person.
+For a request that passes the impersonation check, `user` names the agent,
+`impersonatedUser` names the person and their groups, and
+`authenticationMetadata.impersonationConstraint` names the check that allowed
+it. An event, trimmed to those fields:
+
+```json
+{
+  "verb": "update",
+  "user": {"username": "access-proxy"},
+  "impersonatedUser": {"username": "erin", "groups": ["stratum:operators-l2", "system:authenticated"]},
+  "authenticationMetadata": {"impersonationConstraint": "impersonate:user-info"},
+  "objectRef": {"resource": "nodes", "name": "worker-1", "apiVersion": "v1"},
+  "responseStatus": {"code": 200}
+}
+```
+
+To list one person's requests through the proxy:
+
+```console
+# jq -c 'select(.user.username == "access-proxy" and .impersonatedUser.username == "erin")
+  | [.requestReceivedTimestamp, .verb, .objectRef.resource, .objectRef.name, .responseStatus.code]' \
+  /var/log/stratum/audit.log
+```
+
+The query does not find a request that the impersonation check refuses, such
+as one for a person who is not on the list, or for Secrets. The API server
+records that request with the agent as `user` and code 403, and with no
+`impersonatedUser`. To see whom it was for, read the proxy's own log.
 
 ## kube-vip's identity
 
