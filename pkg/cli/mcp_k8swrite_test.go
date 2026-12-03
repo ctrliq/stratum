@@ -32,14 +32,26 @@ import (
 // newWriteSession is newK8sSession with the tiers the operator enabled.
 func newWriteSession(t *testing.T, allowWrite, allowDestructive bool) *k8sSession {
 	t.Helper()
+	return newWriteSessionWithPVPaths(t, allowWrite, allowDestructive)
+}
+
+// newWriteSessionWithPVPaths is newWriteSession for a server started with
+// the given --allow-pv-path values.
+func newWriteSessionWithPVPaths(t *testing.T, allowWrite, allowDestructive bool, pvPaths ...string) *k8sSession {
+	t.Helper()
 	cfg := kubetest.Start(t)
 	kubetest.IsolateHome(t)
 	path := kubetest.Kubeconfig(t, cfg, "alpha")
 
 	conn := kube.NewConnector(kube.Options{Kubeconfig: path})
 	srv := mcpsrv.NewServer(mcpsrv.Options{Version: "v0-test"})
-	registerAll(newRegistrar(srv, allowWrite, allowDestructive),
-		rootConfig{displayVersion: "v0-test"}, conn, testConnector())
+	reg := newRegistrar(srv, allowWrite, allowDestructive)
+	paths, err := mcpsrv.ParsePVPaths(pvPaths)
+	if err != nil {
+		t.Fatalf("parse --allow-pv-path: %v", err)
+	}
+	reg.pvPaths = paths
+	registerAll(reg, rootConfig{displayVersion: "v0-test"}, conn, testConnector())
 
 	serverT, clientT := sdk.NewInMemoryTransports()
 	go func() { _ = srv.Run(t.Context(), serverT) }()
@@ -1327,7 +1339,7 @@ func TestNodePathStorageIsRefused(t *testing.T) {
 				}},
 			},
 		}})
-		if !strings.Contains(msg, "volumeClaimTemplates") || !strings.Contains(msg, "fixed policy") {
+		if !strings.Contains(msg, "volumeClaimTemplates") || !strings.Contains(msg, "--allow-pv-path") {
 			t.Errorf("error %q does not name the template and the policy", msg)
 		}
 		if _, err := s.typed.AppsV1().StatefulSets(s.namespace).Get(t.Context(), "web", metav1.GetOptions{}); !errors.IsNotFound(err) {
@@ -1584,6 +1596,66 @@ func TestApplyChecksTheObjectAlreadyThere(t *testing.T) {
 		}}, &out)
 		if out.Name != "clean" {
 			t.Errorf("out = %+v", out)
+		}
+	})
+}
+
+// TestListedPVPathIsMounted is the allowance --allow-pv-path makes in that
+// refusal: a claim on a static volume under a directory the operator listed
+// mounts, a volume beside that directory is still refused, and writing the
+// volume itself stays refused.
+func TestListedPVPathIsMounted(t *testing.T) {
+	s := newWriteSessionWithPVPaths(t, true, false, "/mnt/shared/")
+	podMounting := func(name, claim string) map[string]any {
+		return map[string]any{"manifest": map[string]any{
+			"apiVersion": "v1", "kind": "Pod",
+			"metadata": map[string]any{"name": name, "namespace": s.namespace},
+			"spec": map[string]any{
+				"containers": []any{map[string]any{"name": "c", "image": "busybox"}},
+				"volumes": []any{map[string]any{
+					"name": "d", "persistentVolumeClaim": map[string]any{"claimName": claim},
+				}},
+			},
+		}}
+	}
+
+	t.Run("a pod mounting a claim on a volume under the listed directory is applied", func(t *testing.T) {
+		vol := s.createPV(t, "listed-hostpath", corev1.PersistentVolumeSource{
+			HostPath: &corev1.HostPathVolumeSource{Path: "/mnt/shared/team-a"},
+		})
+		claim := s.createBoundClaim(t, "shared", vol)
+
+		var out mcpsrv.ResourceApplyOut
+		s.call(t, "resource_apply", podMounting("shared-reader", claim), &out)
+		if out.Name != "shared-reader" {
+			t.Errorf("out = %+v", out)
+		}
+	})
+
+	t.Run("a pod mounting a claim on a volume beside the listed directory is refused", func(t *testing.T) {
+		vol := s.createPV(t, "beside-hostpath", corev1.PersistentVolumeSource{
+			HostPath: &corev1.HostPathVolumeSource{Path: "/mnt/shared-other"},
+		})
+		claim := s.createBoundClaim(t, "beside", vol)
+
+		msg := s.callExpectingError(t, "resource_apply", podMounting("beside-reader", claim))
+		if !strings.Contains(msg, claim) || !strings.Contains(msg, "--allow-pv-path") {
+			t.Errorf("error %q does not name the claim and the flag", msg)
+		}
+	})
+
+	t.Run("writing a PersistentVolume under the listed directory is still refused", func(t *testing.T) {
+		msg := s.callExpectingError(t, "resource_apply", map[string]any{"manifest": map[string]any{
+			"apiVersion": "v1", "kind": "PersistentVolume",
+			"metadata": map[string]any{"name": "written-here"},
+			"spec": map[string]any{
+				"capacity":    map[string]any{"storage": "1Gi"},
+				"accessModes": []any{"ReadWriteMany"},
+				"hostPath":    map[string]any{"path": "/mnt/shared/team-b"},
+			},
+		}})
+		if !strings.Contains(msg, "persistentvolumes") {
+			t.Errorf("error %q does not name the resource", msg)
 		}
 	})
 }
