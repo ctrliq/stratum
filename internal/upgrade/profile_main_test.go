@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/ctrliq/stratum/internal/cluster"
 	"github.com/ctrliq/stratum/internal/profile"
 	"github.com/ctrliq/stratum/internal/profile/profiletest"
 )
@@ -18,7 +19,9 @@ import (
 // It also stops the missing-config guard reading this host's own stratum unit
 // and supervisor: on a machine that is itself a stratum node, a --config it
 // names that no longer exists would refuse every controller upgrade a test
-// drives. A test of the guard swaps in the command lines it wants. Likewise a
+// drives. A test of the guard swaps in the command lines it wants. Its load of
+// each restart --config still reads the files tests name, but not this host's
+// default config, which a test cannot put a value in. Likewise a
 // dry run's supervisor handoff preview asks systemd about this host's own
 // stratum unit; here no systemd runs the supervisor, unless a test says so.
 // And the record of a supervisor the handoff cannot replace is kept out of
@@ -28,6 +31,20 @@ func TestMain(m *testing.M) {
 	supervisorArgv = func() ([]string, string, error) { return nil, "", fs.ErrNotExist }
 	serviceMainPID = func() (int, error) { return 0, nil }
 	serviceExecPath = func() (string, error) { return "", fs.ErrNotExist }
+	load := restartConfigLoads
+	restartConfigLoads = func(path string) error {
+		if path == cluster.DefaultConfigPath {
+			return nil
+		}
+		return load(path)
+	}
+	hasBlock := restartConfigHasBGPBlock
+	restartConfigHasBGPBlock = func(path string) (bool, error) {
+		if path == cluster.DefaultConfigPath {
+			return false, nil
+		}
+		return hasBlock(path)
+	}
 	// Not created here: the lock tests' helper processes run TestMain too and
 	// are killed, so a directory made up front would outlive them. A test
 	// that writes the record makes it.

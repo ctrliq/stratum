@@ -214,7 +214,7 @@ func runningSupervisorArgv() ([]string, string, error) {
 
 // restartConfigMissing refuses to upgrade a control plane whose handover would
 // restart `stratum up` on a --config the upgraded build refuses: a file that
-// no longer exists, or an empty value. The handover stops every component and
+// no longer exists, an empty value, or a file that build refuses to load. The handover stops every component and
 // then restarts `stratum up` — a supervisor re-execs itself with the --config
 // it was started with (cluster.UpArgv), one that predates that is restarted
 // through the unit, and systemd restarts the unit after either — so the
@@ -232,14 +232,16 @@ func runningSupervisorArgv() ([]string, string, error) {
 // or name an earlier start's file, and builds before it was added never wrote
 // it.
 //
-// The default path may be absent, so it is never refused. Refused for --check
+// The default path may be absent, so its absence is never refused, but a
+// default file that is there is loaded like any other. Refused for --check
 // and --dry-run as well: a --check that answered would have the orchestrator
 // drain a node it then cannot upgrade.
 //
-// RollbackNode hands over the same way and is not guarded: in a supported
-// rollout the build a rollback restores predates this one, and every build
-// before it starts on a missing --config rather than refusing it. Once a
-// rollback can restore a build that also refuses, it needs the same check.
+// RollbackNode hands over the same way and is not guarded for a missing
+// --config: in a supported rollout the build a rollback restores predates this
+// one, and every build before it starts on a missing --config rather than
+// refusing it. It is guarded for the one value the builds before this one
+// refuse at load, spec.vip.bgp's block: see rollbackConfigRefused.
 func restartConfigMissing(st *nodestate.NodeState) error {
 	if st.Role != "controller" {
 		return nil
@@ -282,25 +284,99 @@ func restartConfigMissing(st *nodestate.NodeState) error {
 		sources = append(sources, source{st.ConfigPath, "/", "the node state"})
 	}
 	for _, s := range sources {
-		if s.path == "" {
-			continue
+		// No --config, or an empty one a re-exec maps to it, is the default; a
+		// relative path is one an older build was given and passed on.
+		path := resolveRestartConfig(s.path, s.dir)
+		if path != cluster.DefaultConfigPath {
+			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("stratum upgrade: this control plane restarts with --config %s (from %s), which no longer "+
+					"exists, and the upgraded build refuses to start on a missing --config. Restore the file, or point the "+
+					"node at the intended one: %s", path, s.what, restartConfigHint)
+			}
 		}
-		// A relative path is one an older build was given and passed on.
-		path := s.path
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(s.dir, path)
-		}
-		path = filepath.Clean(path)
-		if path == cluster.DefaultConfigPath {
-			continue
-		}
-		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("stratum upgrade: this control plane restarts with --config %s (from %s), which no longer "+
-				"exists, and the upgraded build refuses to start on a missing --config. Restore the file, or point the "+
-				"node at the intended one: %s", path, s.what, restartConfigHint)
+		// A file the earlier build started on can hold a value this build
+		// refuses at load, and the default path is checked here too: most
+		// control planes run on it.
+		if err := restartConfigLoads(path); err != nil {
+			return fmt.Errorf("stratum upgrade: this control plane restarts with --config %s (from %s), which the "+
+				"upgraded build refuses to start on: %v. Correct the file", path, s.what, err)
 		}
 	}
 	return nil
+}
+
+// rollbackConfigRefused refuses to roll a control plane back while a config it
+// restarts with has a spec.vip.bgp block. The builds a rollback restores
+// predate the block and parse spec.vip.bgp strictly as a bool, so the node
+// would come back on a unit that refuses on every restart, with no supervisor
+// left to run `stratum rollback` again. Without the key both builds load the
+// config, so removing it is the fix. The config is read with this build's
+// load; one that does not load here is restartConfigMissing's business on the
+// way up, not this guard's, so it is skipped.
+//
+// Refused whatever the restored build is: a backup does not record its
+// version. Once a release that reads the block is the oldest one a rollback
+// can restore, this guard goes.
+func rollbackConfigRefused(st *nodestate.NodeState) error {
+	if st == nil || st.Role != "controller" {
+		return nil
+	}
+	type source struct{ path, dir, what string }
+	var sources []source
+	if argv, err := unitArgv(); err == nil {
+		path, _ := configFlag(argv)
+		sources = append(sources, source{path, "/", "the unit's ExecStart"})
+	}
+	if argv, cwd, err := supervisorArgv(); err == nil {
+		path, _ := configFlag(argv)
+		sources = append(sources, source{path, cwd, "the running supervisor"})
+	}
+	if len(sources) == 0 {
+		sources = append(sources, source{st.ConfigPath, "/", "the node state"})
+	}
+	for _, s := range sources {
+		path := resolveRestartConfig(s.path, s.dir)
+		if has, err := restartConfigHasBGPBlock(path); err == nil && has {
+			return fmt.Errorf("this control plane restarts with --config %s (from %s), which has a spec.vip.bgp block, and "+
+				"the build a rollback restores refuses that block at load, so the node would not start again. Remove "+
+				"spec.vip.bgp from the file (both builds load the config without it; until it is added back the VIP is "+
+				"announced over ARP, which reaches only controllers on one L2 segment), then run `stratum rollback` again",
+				path, s.what)
+		}
+	}
+	return nil
+}
+
+// restartConfigHasBGPBlock reports whether the config at path loads with a
+// spec.vip.bgp block. A var so a test can keep it off the host's default config.
+var restartConfigHasBGPBlock = func(path string) (bool, error) {
+	cfg, err := cluster.LoadConfig(path)
+	if err != nil {
+		return false, err
+	}
+	return cfg.Spec.VIP.HasBGPBlock(), nil
+}
+
+// resolveRestartConfig is the file a restart's --config value names: the
+// default when it is empty, and a relative one taken from dir, the directory
+// the restart runs in.
+func resolveRestartConfig(path, dir string) string {
+	if path == "" {
+		path = cluster.DefaultConfigPath
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	return filepath.Clean(path)
+}
+
+// restartConfigLoads is the upgraded build's load of a --config, the first
+// thing `stratum up` refuses a config on; the profile checks `stratum up` makes
+// after it are not repeated here. A var so a test can keep it off the host's
+// default config.
+var restartConfigLoads = func(path string) error {
+	_, err := cluster.LoadConfig(path)
+	return err
 }
 
 // restartConfigHint is how an operator points a control plane at a different
@@ -2555,6 +2631,13 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 	for _, it := range items {
 		if _, err := keptBackup(it.bak, it.dir || it.profile); err != nil {
 			return fmt.Errorf("stratum rollback: the %s backup of set %s is unusable: %w; nothing was changed", it.name, ts, err)
+		}
+	}
+	// Before the first restore, as the backups are: putting back a stratum
+	// that refuses this node's config leaves it unable to start.
+	if isCP && restoresStratum(items) {
+		if err := rollbackConfigRefused(st); err != nil {
+			return fmt.Errorf("stratum rollback: %w; nothing was changed", err)
 		}
 	}
 	hostItems, manifestItems := splitManifests(items)

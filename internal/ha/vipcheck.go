@@ -127,7 +127,7 @@ func vipNotServing(vip string, err error) error {
 // HA join's both give them, so the two cannot tell an operator different
 // things.
 func vipBringUpSteps(vip string) string {
-	return fmt.Sprintf("  1. set spec.vip.address: %s in /etc/stratum/config.yaml on every controller;\n"+
+	return fmt.Sprintf("  1. set spec.vip.address: %s in /etc/stratum/config.yaml on every controller, and on a routed network its spec.vip.bgp peering;\n"+
 		"  2. restart Stratum on each controller (sudo systemctl restart stratum), which starts kube-vip and reissues the apiserver certificate with the VIP;\n"+
 		"  3. check that the VIP answers: curl --cacert /var/lib/stratum/pki/ca.crt https://%s/healthz",
 		vip, net.JoinHostPort(vip, strconv.Itoa(version.APIServerPort)))
