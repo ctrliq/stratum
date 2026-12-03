@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ctrliq/stratum/internal/addons"
+	stratumruntime "github.com/ctrliq/stratum/internal/runtime"
 	"github.com/ctrliq/stratum/internal/upgrade"
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -191,6 +194,74 @@ func TestStampedVersionsReturnsTheEngineStampsReadOnly(t *testing.T) {
 	got.Containerd = "mutated"
 	if version.ContainerdVersion != "v1.37.1" {
 		t.Fatalf("mutating the returned ComponentVersions rewrote version.ContainerdVersion to %q", version.ContainerdVersion)
+	}
+}
+
+// TestStampedComponentsListsEveryRowOfVersionComponents: an importer reads the
+// component list through StampedComponents, so it has to carry every row the
+// command prints, under the same names, in the same order. The name list is
+// the released contract: a name may be added, never renamed, dropped or
+// moved relative to the others.
+func TestStampedComponentsListsEveryRowOfVersionComponents(t *testing.T) {
+	for _, sw := range []struct {
+		p    *string
+		want string
+	}{
+		{&version.K8sVersion, "v1.91.0"},
+		{&version.EtcdVersion, "v3.91.1"},
+		{&version.ContainerdVersion, "2.91.2"},
+		{&addons.LocalPathVersion, "0.91.3"},
+		{&stratumruntime.SandboxImage, "registry.example:5000/ske/pause:3.91"},
+		{&addons.DashImage, "registry.example:5000/ske/stratum-dash:v1.91.4-stratum.0"},
+	} {
+		old := *sw.p
+		*sw.p = sw.want
+		t.Cleanup(func() { *sw.p = old })
+	}
+
+	got := StampedComponents()
+	var names []string
+	versions := map[string]string{}
+	for _, c := range got {
+		names = append(names, c.Name)
+		versions[c.Name] = c.Version
+	}
+	wantNames := []string{
+		"kubernetes", "containerd", "runc", "etcd", "kube-vip", "cilium",
+		"envoy", "coredns", "local-path", "pause", "dashboard",
+	}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("StampedComponents() names = %v, want %v", names, wantNames)
+	}
+	for name, want := range map[string]string{
+		"kubernetes": "1.91.0", "etcd": "3.91.1", "containerd": "2.91.2",
+		"local-path": "0.91.3", "pause": "3.91", "dashboard": "1.91.4-stratum.0",
+		"envoy": addons.EnvoyVersion(),
+	} {
+		if versions[name] != want {
+			t.Errorf("StampedComponents() reports %s = %q, want %q", name, versions[name], want)
+		}
+	}
+
+	// The command prints the same rows: an override reaches the command only.
+	printed := runVersionComponents(t, rootConfig{
+		displayVersion: "v1.37.1-stratum.0",
+		components:     ComponentVersions{Containerd: "9.9.9-override"},
+	})
+	for _, c := range got {
+		want := c.Version
+		if c.Name == "containerd" {
+			want = "9.9.9-override"
+		}
+		if printed[c.Name] != want {
+			t.Errorf("version --components prints %s = %q, want %q", c.Name, printed[c.Name], want)
+		}
+	}
+
+	// A fresh copy: a caller cannot rewrite what the next caller reads.
+	got[0].Version = "mutated"
+	if StampedComponents()[0].Version != "1.91.0" {
+		t.Error("mutating the returned slice changed what StampedComponents returns next")
 	}
 }
 

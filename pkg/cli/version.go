@@ -74,7 +74,7 @@ func componentRows(override ComponentVersions) [][2]string {
 		{"etcd", strings.TrimPrefix(version.EtcdVersion, "v")},
 		{"kube-vip", cmp.Or(override.KubeVip, version.KubeVipVersion, "unknown")},
 		{"cilium", cmp.Or(override.Cilium, version.CiliumVersion, "unknown")},
-		{"envoy", strings.TrimPrefix(addons.EnvoyVersion(), "v")},
+		{"envoy", addons.EnvoyVersion()},
 		{"coredns", cmp.Or(override.CoreDNS, version.CorednsVersion, "unknown")},
 		{"local-path", cmp.Or(addons.LocalPathVersion, "unknown")},
 		{"pause", imageTag(stratumruntime.SandboxImage)},

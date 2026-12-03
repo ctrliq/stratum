@@ -83,7 +83,7 @@ func TestVersionComponents_ReportsTheAddonAndSandboxImages(t *testing.T) {
 		"local-path": "0.91.1",
 		"pause":      "3.91",
 		"dashboard":  "1.91.2-stratum.0",
-		"envoy":      strings.TrimPrefix(addons.EnvoyVersion(), "v"),
+		"envoy":      addons.EnvoyVersion(),
 	} {
 		if got[name] != want {
 			t.Errorf("version --components reports %s = %q, want %q", name, got[name], want)

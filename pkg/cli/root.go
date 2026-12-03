@@ -134,6 +134,39 @@ func StampedVersions() ComponentVersions {
 	}
 }
 
+// Component is one row of `stratum version --components`: a component this
+// binary carries and its version.
+type Component struct {
+	Name    string
+	Version string
+}
+
+// StampedComponents returns every component `stratum version --components`
+// lists, in the order it lists them, with the version this binary was built
+// with. Both read one list, so they cannot disagree. Unlike StampedVersions
+// it covers the components that have no ComponentVersions field: kubernetes,
+// etcd, envoy, local-path, pause and dashboard.
+//
+// The contract an importer can build on: a Name, once released, keeps its
+// spelling and its meaning, and the released names keep their relative
+// order. A later release may add components, anywhere in the list, so look a
+// component up by Name, not by index, and tolerate names you do not know.
+// Version is bare, with no leading "v", and reads "unknown" when the build
+// carries no value for it, as in a build linked without the engine's -X
+// stamp list.
+//
+// The values are the engine's own: a WithComponentVersions override changes
+// what the command prints, not what this returns. The slice is a fresh copy
+// on every call.
+func StampedComponents() []Component {
+	rows := componentRows(ComponentVersions{})
+	out := make([]Component, len(rows))
+	for i, r := range rows {
+		out[i] = Component{Name: r[0], Version: r[1]}
+	}
+	return out
+}
+
 // refuseUnstampedBuild is the stamp guard the mutating node commands run
 // first (`up`, `upgrade --cluster`): a binary linked without the engine's
 // -X stamp list carries K8sVersion "unknown", and starting or rolling a
