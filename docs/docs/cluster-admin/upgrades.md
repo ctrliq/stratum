@@ -415,10 +415,11 @@ lease the VIP is unreachable, so roll back every control plane or none, and
 point clients at a control plane's own address meanwhile
 (`stratum ha-repoint`).
 
-An earlier release refuses a config file that sets `spec.networkPolicy`: a
-control plane rolled back with the key still in its config does not start
-again. Remove it from the control plane's config file before you roll that
-control plane back.
+An earlier release refuses a config file that sets `spec.networkPolicy`, so
+`stratum rollback` refuses a control plane, before restoring anything, while
+its config has the key: remove `spec.networkPolicy` from the config (both
+releases load it without the key), then roll back. Nothing is denied between
+the namespaces it listed until you add it back.
 
 !!! warning "The default deny fails open after a rollback to a release without it"
     The operator's leader applies the network policies. A control plane

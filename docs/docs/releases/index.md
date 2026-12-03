@@ -77,7 +77,8 @@ pods in the namespaces it lists, apart from traffic within the namespace, DNS,
 the API server on port 6443, and traffic from the cluster's nodes, which
 carries the API server's calls and the kubelet's probes. Set it on every control plane and restart `stratum up` on each.
 Without the key nothing is denied. An earlier release refuses a cluster config
-that carries the new key, and a control plane rolled back to an earlier
+that carries the new key, so `stratum rollback` refuses a control plane while
+its config has it: remove `spec.networkPolicy` first. A control plane rolled back to an earlier
 release deletes the policies once it leads the operator, so the default deny
 fails open after a rollback. The stack name `network-policy` is now taken:
 Stratum refuses to start while a directory of that name under the operator's
