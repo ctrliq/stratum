@@ -56,7 +56,7 @@ func (e *ErrExitCode) Error() string {
 	return fmt.Sprintf("exited with status %d", e.Code)
 }
 
-// ComponentVersions carries the five component versions `stratum version
+// ComponentVersions carries five of the component versions `stratum version
 // --components` reports. The stamped values live in internal/version
 // (ContainerdVersion, RuncVersion, ...) and the command reads them as its
 // defaults, so this struct is only the per-field override an importer can

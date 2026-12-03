@@ -99,3 +99,19 @@ func TestNsenterImageIsMirrored(t *testing.T) {
 		}
 	}
 }
+
+// The Envoy row of `version --components` reads this, so it has to be the tag
+// of the image the manifest actually pulls.
+func TestEnvoyVersionIsTheManifestsImageTag(t *testing.T) {
+	v := EnvoyVersion()
+	if v == "unknown" || v == "" {
+		t.Fatalf("EnvoyVersion() = %q: the embedded Cilium manifest names no cilium-envoy image", v)
+	}
+	want := registrySentinel + "/cilium-envoy:" + v + "@sha256:"
+	if n := strings.Count(string(ciliumKPRTrueYAML), want); n != 1 {
+		t.Errorf("the embedded Cilium manifest has %d image references starting %q, want 1", n, want)
+	}
+	if n := strings.Count(string(ciliumKPRTrueYAML), "/cilium-envoy:"); n != 1 {
+		t.Errorf("the embedded Cilium manifest names cilium-envoy %d times, want 1, or EnvoyVersion reports only the first", n)
+	}
+}

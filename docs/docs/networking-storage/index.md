@@ -8,14 +8,8 @@ ranges, the cluster domain and Cilium. Set the network values in
 `/etc/stratum/config.yaml` before the first controller starts, because most of
 them cannot change afterwards.
 
-`stratum version --components` prints the versions of Cilium, CoreDNS, etcd
-and the other embedded components. It does not print `local-path`, whose
-version is the tag of the provisioner's image:
-
-```console
-$ kubectl -n local-path-storage get deploy local-path-provisioner \
-  -o jsonpath='{.spec.template.spec.containers[0].image}'
-```
+`stratum version --components` prints the versions of Cilium, its Envoy proxy,
+CoreDNS, local-path and the other components the binary carries.
 
 ## Cilium
 

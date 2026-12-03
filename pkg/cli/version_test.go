@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ctrliq/stratum/internal/addons"
+	stratumruntime "github.com/ctrliq/stratum/internal/runtime"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -60,6 +62,51 @@ func TestVersionComponents_ReadsInternalVersion(t *testing.T) {
 	}
 	if got["runc"] != "1.91.4" {
 		t.Errorf("version --components reports runc = %q, want the stamped default an empty override field leaves", got["runc"])
+	}
+}
+
+// TestVersionComponents_ReportsTheAddonAndSandboxImages: local-path, pause,
+// envoy and the dashboard are images the binary deploys, and each row reads
+// the value the deployment itself uses, so a row cannot name a version the
+// cluster does not run.
+func TestVersionComponents_ReportsTheAddonAndSandboxImages(t *testing.T) {
+	oldLocalPath, oldDash, oldSandbox := addons.LocalPathVersion, addons.DashImage, stratumruntime.SandboxImage
+	t.Cleanup(func() {
+		addons.LocalPathVersion, addons.DashImage, stratumruntime.SandboxImage = oldLocalPath, oldDash, oldSandbox
+	})
+	addons.LocalPathVersion = "0.91.1"
+	addons.DashImage = "registry.example:5000/ske/stratum-dash:v1.91.2-stratum.0"
+	stratumruntime.SandboxImage = "registry.example:5000/ske/pause:3.91"
+
+	got := runVersionComponents(t, rootConfig{displayVersion: "v1.37.1-stratum.0"})
+	for name, want := range map[string]string{
+		"local-path": "0.91.1",
+		"pause":      "3.91",
+		"dashboard":  "1.91.2-stratum.0",
+		"envoy":      strings.TrimPrefix(addons.EnvoyVersion(), "v"),
+	} {
+		if got[name] != want {
+			t.Errorf("version --components reports %s = %q, want %q", name, got[name], want)
+		}
+	}
+	if got["envoy"] == "" || got["envoy"] == "unknown" {
+		t.Errorf("version --components reports envoy = %q, want the tag the embedded Cilium manifest pulls", got["envoy"])
+	}
+}
+
+func TestImageTag(t *testing.T) {
+	for ref, want := range map[string]string{
+		"ghcr.io/ctrliq/stratum/pause:3.10.2":           "3.10.2",
+		"registry.example:5000/ske/pause:v3.10.2":       "3.10.2",
+		"registry.example/ske/pause:3.10.2@sha256:abcd": "3.10.2",
+		"registry.example:5000/ske/pause":               "unknown",
+		"registry.example/ske/pause:":                   "unknown",
+		"unknown":                                       "unknown",
+		"":                                              "unknown",
+	} {
+		if got := imageTag(ref); got != want {
+			t.Errorf("imageTag(%q) = %q, want %q", ref, got, want)
+		}
 	}
 }
 

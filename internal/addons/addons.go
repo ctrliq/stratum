@@ -13,6 +13,7 @@ import (
 	"bytes"
 	_ "embed"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,20 @@ var localPathYAML []byte
 //
 //go:embed manifests/cilium-kpr-true.yaml
 var ciliumKPRTrueYAML []byte
+
+// envoyImageTag matches the tag of the cilium-envoy image in the Cilium manifest.
+var envoyImageTag = regexp.MustCompile(`/cilium-envoy:([^@"\s]+)`)
+
+// EnvoyVersion returns the tag of the cilium-envoy image the embedded Cilium
+// manifest pulls, or "unknown". The Cilium chart pins Envoy, so the manifest
+// is the only place this binary carries that pin.
+func EnvoyVersion() string {
+	m := envoyImageTag.FindSubmatch(ciliumKPRTrueYAML)
+	if m == nil {
+		return "unknown"
+	}
+	return string(m[1])
+}
 
 const (
 	apiserverHostSentinel = "__STRATUM_APISERVER_HOST__"
