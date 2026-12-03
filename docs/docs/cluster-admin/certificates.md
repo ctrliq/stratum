@@ -206,7 +206,7 @@ who holds it.
 Run on a control plane:
 
 ```console
-$ sudo /usr/local/bin/stratum certs issue-user --name alice --ttl 720h --out /root/alice.kubeconfig
+# /usr/local/bin/stratum certs issue-user --name alice --ttl 720h --out /root/alice.kubeconfig
 ```
 
 - `--name` becomes the certificate's common name, which the API server reads as
@@ -221,10 +221,12 @@ $ sudo /usr/local/bin/stratum certs issue-user --name alice --ttl 720h --out /ro
 - `--out` is an absolute path to a file that does not exist yet. The command
   creates it with mode 0600. Use a directory only root can write to, such as
   `/root`.
-- The kubeconfig names the cluster's virtual IP (VIP), else this node's
-  address. `--server https://<address>:6443` names another; the certificate of
-  the API server on the node where you run the command must name its host. In a high-availability cluster without a
-  VIP, the kubeconfig reaches only the control plane it names.
+- The kubeconfig points at the cluster's virtual IP (VIP). Without a VIP, it
+  points at this node's address. Use `--server https://<address>:6443` to
+  name another address. The API server certificate on the node where you run
+  the command must include that host name or address. In a high-availability
+  cluster without a VIP, the kubeconfig reaches only the control plane it
+  names.
 - A group that another person's unexpired certificate carries is refused,
   because removing that group's rights would remove both people's.
   `--allow-shared-group` issues it anyway and prints a warning. Two
@@ -232,13 +234,22 @@ $ sudo /usr/local/bin/stratum certs issue-user --name alice --ttl 720h --out /ro
 
 The command requests the certificate through the Kubernetes certificate API,
 approves the request, checks the signed certificate, records it, and only then
-writes the kubeconfig. If it fails, or one interrupt stops it, after the request
-is made, it deletes the request and any record it wrote. A pending request
-would block `rotate-ca`'s `finalize`. A second interrupt stops the command at
-once with no cleanup: find the request, whose name starts with
-`stratum-issue-user-`, with
-`sudo /usr/local/bin/stratum kubectl get csr` and delete it with
-`sudo /usr/local/bin/stratum kubectl delete csr <name>`.
+writes the kubeconfig.
+
+If the command fails, or one interrupt stops it, after it has made the
+request, it deletes the request and the record it wrote. There is one
+exception. If it wrote the kubeconfig and cannot confirm the file is gone, it
+keeps the record so `list-users` still shows the certificate, and prints the
+command to delete the record once no copy of the key is left.
+
+A pending request would block the `finalize` phase of `rotate-ca`. A second
+interrupt stops the command at once with no cleanup. Then find the request,
+whose name starts with `stratum-issue-user-`, and delete it:
+
+```console
+# /usr/local/bin/stratum kubectl get csr
+# /usr/local/bin/stratum kubectl delete csr <name>
+```
 
 It refuses to run:
 
@@ -262,7 +273,7 @@ to their own account, then delete your copy.
 The certificate carries no rights of its own. Bind roles to the user name:
 
 ```console
-$ sudo /usr/local/bin/stratum kubectl create clusterrolebinding alice-view --clusterrole view --user alice
+# /usr/local/bin/stratum kubectl create clusterrolebinding alice-view --clusterrole view --user alice
 ```
 
 Bind to groups only when every member should lose the rights together.
@@ -270,7 +281,7 @@ Bind to groups only when every member should lose the rights together.
 ### Listing certificates
 
 ```console
-$ sudo /usr/local/bin/stratum certs list-users
+# /usr/local/bin/stratum certs list-users
 NAME   GROUPS  EXPIRES               STATE  RECORD                              ISSUED BY
 alice  -       2027-01-01T12:00:00Z  valid  stratum-user-cert-3f9a1c0d2b4e5f60  ops
 ```
@@ -398,9 +409,13 @@ needs its restart, for `x509`. Two cases still get `401` after `finalize`:
     $ kubectl get secrets -A --field-selector type=kubernetes.io/service-account-token
     ```
 
-- Kubeconfigs from `stratum certs issue-user` hold a certificate the old CA
-  signed. They are refused after `finalize`, and `stratum certs list-users`
-  shows them as `untrusted`. Issue each person a new one; see
+- Kubeconfigs from `stratum certs issue-user` trust only the old CA and hold a
+  certificate it signed. From `sign-new` they fail with
+  `x509: certificate signed by unknown authority`, because the API server
+  presents a certificate from the new CA. After `finalize` the API server also
+  refuses their certificate, and `stratum certs list-users` shows them as
+  `untrusted`. `issue-user` refuses while a rotation is in progress, so issue
+  each person a new one once it completes; see
   [User certificates](#user-certificates).
 
 `rotate-ca` prints a warning before it starts. `rotate-ca --cluster` prints:
