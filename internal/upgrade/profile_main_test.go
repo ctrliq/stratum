@@ -38,6 +38,13 @@ func TestMain(m *testing.M) {
 		}
 		return load(path)
 	}
+	hasBlock := restartConfigHasBGPBlock
+	restartConfigHasBGPBlock = func(path string) (bool, error) {
+		if path == cluster.DefaultConfigPath {
+			return false, nil
+		}
+		return hasBlock(path)
+	}
 	// Not created here: the lock tests' helper processes run TestMain too and
 	// are killed, so a directory made up front would outlive them. A test
 	// that writes the record makes it.

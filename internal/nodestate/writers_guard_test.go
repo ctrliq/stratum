@@ -58,7 +58,8 @@ func TestNodeYAMLWritersConverge(t *testing.T) {
 		ClusterDomain:      "cluster.internal",
 		CIS:                true,
 		SELinuxOptOut:      true,
-		VIP:                VIP{Address: "192.0.2.1", Interface: "eth0", BGP: true},
+		VIP: VIP{Address: "192.0.2.1", Interface: "lo", BGP: true, BGPPeering: BGPPeering{
+			LocalASN: 64512, HoldTime: 9, KeepaliveTime: 3, Peers: []BGPPeer{{Address: "192.0.2.254", ASN: 64500}}}},
 	}
 	if err := SaveState(base); err != nil {
 		t.Fatal(err)

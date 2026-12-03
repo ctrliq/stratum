@@ -30,6 +30,9 @@ spec:
       mtu: 9000
   vip:                        # the virtual IP (VIP) of an HA control plane; see High availability
     address: 192.168.1.10
+    # bgp:                     # optional; announce the VIP over BGP instead of ARP, per control plane
+    #   localASN: 64512
+    #   peers: [{address: 192.168.2.1, asn: 64500}]
 ```
 
 `stratum up` reads the file at the default path, or the one you pass with

@@ -813,6 +813,9 @@ func renderWith(name string, st *nodestate.NodeState, p profile.Profile) (*corev
 		if st.VIP.Address == "" {
 			return nil, fmt.Errorf("kube-vip: node state has no VIP")
 		}
+		if err := st.VIP.CheckRouterID(st.NodeIP); err != nil {
+			return nil, fmt.Errorf("kube-vip: %w", err)
+		}
 		c = corev1.Container{
 			Name:  "kube-vip",
 			Image: version.KubeVipImage,
