@@ -408,6 +408,31 @@ func TestIssueDeletesTheRequestWhenInterrupted(t *testing.T) {
 	}
 }
 
+func TestIssueStopsWhenInterruptedWhileRecording(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	f.cs.PrependReactor("create", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		cancel()
+		return false, nil, nil
+	})
+	r := f.req("alice")
+	_, err := Issue(ctx, f.d, r)
+	if !errors.Is(err, context.Canceled) ||
+		!strings.Contains(err.Error(), "no kubeconfig was written (its record was deleted) (the request was deleted)") {
+		t.Fatalf("interrupted Issue = %v, want it stopped with the record and the request deleted", err)
+	}
+	if _, err := os.Lstat(r.Out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("kubeconfig written: %v", err)
+	}
+	cms, err := f.cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).List(t.Context(), metav1.ListOptions{LabelSelector: RecordLabel})
+	if err != nil || len(cms.Items) != 0 {
+		t.Errorf("records = %+v, %v; want none", cms.Items, err)
+	}
+	if n := len(f.csrs(t)); n != 0 {
+		t.Errorf("%d certificate requests left, want none", n)
+	}
+}
+
 func TestIssueDeletesARequestWhoseCreateAnswerWasLost(t *testing.T) {
 	csrs := certificatesv1.SchemeGroupVersion.WithResource("certificatesigningrequests")
 	for _, tc := range []struct {

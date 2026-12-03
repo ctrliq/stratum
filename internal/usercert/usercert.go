@@ -231,6 +231,10 @@ func Issue(ctx context.Context, d Deps, r Request) (*Issued, error) {
 	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	err = writeRecord(recordCtx, d, record, certPEM, r.IssuedBy)
 	cancelRecord()
+	if err == nil {
+		// An interrupt during the create stops here, before any key reaches disk.
+		err = ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("record certificate %s: %w; no kubeconfig was written%s%s",
 			serial(cert), err, dropRecord(d.Client, record), abandon(d.Client, name, uid))
