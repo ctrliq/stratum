@@ -229,7 +229,9 @@ A build of Stratum can add a release guard: a check a node must pass before it
 is released. Stratum itself adds none. `release` runs the guard first. If the
 guard refuses the node, `release` fails with the guard's reason and changes
 nothing. If the guard cannot check the node, for example because it cannot
-read what it judges on, `release` refuses in the same way.
+read what it judges on, `release` refuses in the same way. The guard reads
+through the kubeconfig `release` acts through, so the role of the person who
+runs it must be able to read what the guard judges on.
 
 `--force` releases the node past the guard and records the override on the
 Node. `stratum.ciq.com/release-forced` holds who forced the release and when,
