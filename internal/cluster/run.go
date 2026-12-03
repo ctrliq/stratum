@@ -242,6 +242,12 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 	if err := refuseForeignRuntimeClassFiles(); err != nil {
 		return err
 	}
+	if err := refuseOrphaningTheDefaultDeny(cfg); err != nil {
+		return err
+	}
+	if err := refuseForeignNetworkPolicyFiles(); err != nil {
+		return err
+	}
 	// Cilium's apiserver address is left as a sentinel: the operator fills it
 	// in at apply time from the cluster's control planes, so every control
 	// plane stages the same bytes and a leader change re-applies nothing
