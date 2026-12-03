@@ -19,6 +19,7 @@ required for what it does, or upstream's choice for an add-on Stratum installs.
 | Identity | Right | Why it is there |
 |---|---|---|
 | `super-admin.conf` (`CN=super-admin`, group `system:masters`) | Every right; RBAC never applies | Stratum's own identity: the operator runs with it, so every manifest it applies goes through it, and so does every HelmChart in a privileged namespace, by default `kube-system`. A HelmChart in any other namespace is installed as the user who requested it, under that user's RBAC; see [HelmChart installs run as the requester](../cluster-admin/hardening.md#helmchart-installs-run-as-the-requester). The start-up bindings, certificate rotation, snapshot restore and upgrades use it too. It must work when RBAC is broken. Root-only, on control planes only. See [admin.conf and super-admin.conf](../cluster-admin/hardening.md#adminconf-and-super-adminconf). |
+| `front-proxy-client.key`, and `front-proxy-ca.key`, which can sign another | Can act as any user or group, `system:masters` included | The API server trusts the `X-Remote-User` and `X-Remote-Group` headers of a client that holds this certificate. That is how it passes a caller's identity to an extension API server. Root-only, on control planes only. See [The front-proxy client key](../cluster-admin/hardening.md#the-front-proxy-client-key). |
 | `admin.conf` (group `stratum:cluster-admins`) | `cluster-admin` | The node administrator's kubeconfig. Revocable for every control plane at once by deleting one binding. |
 | `stratum-dashboard/stratum-dashboard-admin` | `cluster-admin` | The dashboard's admin sign-in, with its token stored in a Secret that does not expire: anyone who can read Secrets in `stratum-dashboard` holds cluster-admin. It exists only with `tokenSecrets: true`, the default. With `tokenSecrets: false` Stratum ships neither sign-in account, and people sign in with short-lived tokens of their own ServiceAccounts. |
 | `kube-system/cilium-operator` | `get`, `list`, `watch` on Secrets in every namespace; create and delete DaemonSets in `kube-system` | Upstream Cilium's ClusterRole and its `cilium-operator-ztunnel` Role. The Secrets read reaches the dashboard's admin token, where one exists, and the operator's requester-signing key (`kube-system/stratum-operator-requester-hmac`), which signs the requester of every HelmChart. A DaemonSet in `kube-system` can run a privileged pod on every node, control planes included. |
@@ -63,7 +64,7 @@ Each control plane holds these client certificates under
 | `Certificate apiserver-kubelet-client` | The API server's client to kubelets. |
 | `Certificate apiserver-etcd-client` | The API server's client to etcd, under etcd's own CA. See [etcd's trust domain](../cluster-admin/hardening.md#etcds-trust-domain). |
 | `Certificate etcd` | etcd's peer and serving certificate. |
-| `Certificate front-proxy-client` | The API server's client to extension API servers. See [The front-proxy client key](../cluster-admin/hardening.md#the-front-proxy-client-key). |
+| `Certificate front-proxy-client` | The API server's client to extension API servers. Listed under [Broad rights](#broad-rights). See [The front-proxy client key](../cluster-admin/hardening.md#the-front-proxy-client-key). |
 
 ## Other identities
 
