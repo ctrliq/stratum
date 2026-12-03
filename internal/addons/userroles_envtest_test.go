@@ -36,12 +36,13 @@ import (
 	"github.com/ctrliq/stratum/internal/k8sutil"
 )
 
-// person is someone signed in with a client certificate, or for whom proxy,
-// an access proxy's agent, acts, and the role their binding gives them.
+// person is someone signed in with a client certificate, or someone an access
+// proxy's agent acts for, and the role their binding gives them. agent names
+// that agent, or is empty.
 type person struct {
 	name  string
 	role  string
-	proxy string
+	agent string
 	cfg   *rest.Config
 	cs    kubernetes.Interface
 }
@@ -464,7 +465,7 @@ func actingFor(t *testing.T, agent person, role, user string, groups ...string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return person{name: user, role: role, proxy: agent.name, cfg: cfg, cs: cs}
+	return person{name: user, role: role, agent: agent.name, cfg: cfg, cs: cs}
 }
 
 // createBinding creates the ClusterRoleBinding name of role to subject.
@@ -623,7 +624,7 @@ func runRoleChecks(t *testing.T, p person, checks []roleCheck) {
 				t.Logf("%s: allowed", p.name)
 			case c.allowed:
 				t.Errorf("%s was refused: %v", p.name, err)
-			case refusedByRBAC(err, p.name) || (p.proxy != "" && refusedByRBAC(err, p.proxy)) || refusedByNodeMaintenance(err):
+			case refusedByRBAC(err, p.name) || (p.agent != "" && refusedByRBAC(err, p.agent)) || refusedByNodeMaintenance(err):
 				t.Logf("%s: refused: %v", p.name, err)
 			default:
 				t.Errorf("%s was not refused by RBAC or the node-maintenance policy: %v", p.name, err)
