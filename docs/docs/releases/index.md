@@ -69,8 +69,9 @@ block, so `stratum rollback` refuses to roll a control plane back while its
 config has one: remove `spec.vip.bgp` first. See
 [Announce the VIP over BGP](../cluster-admin/high-availability.md#announce-the-vip-over-bgp).
 
-Every cluster now carries a minimal `CiliumNetworkPolicy` for each of its own
-services: CoreDNS, the `local-path` provisioner and the dashboard. They only
+With the operator on, a cluster now carries a minimal `CiliumNetworkPolicy`
+for each of its own services that it runs: CoreDNS, the `local-path`
+provisioner and the dashboard. They only
 add allows, so on their own they change no traffic. A new key,
 `spec.networkPolicy.defaultDeny.namespaces`, denies traffic to and from the
 pods in the namespaces it lists, apart from traffic within the namespace, DNS,

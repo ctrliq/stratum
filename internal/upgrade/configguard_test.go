@@ -344,6 +344,12 @@ func TestRollbackRefusesAControlPlaneWithANetworkPolicy(t *testing.T) {
 			[]string{"which has spec.networkPolicy,", "Remove spec.networkPolicy from the file", "nothing is denied between the namespaces"}},
 		{"an empty network policy block", "spec:\n  networkPolicy: {}\n",
 			[]string{"which has spec.networkPolicy,", "Remove spec.networkPolicy from the file"}},
+		// This build loads a null block as none, but an earlier one refuses
+		// the key whatever its value.
+		{"a null network policy", "spec:\n  networkPolicy: null\n",
+			[]string{"which has spec.networkPolicy,", "Remove spec.networkPolicy from the file"}},
+		{"a bare network policy key", "spec:\n  networkPolicy:\n",
+			[]string{"which has spec.networkPolicy,", "Remove spec.networkPolicy from the file"}},
 		{"both keys", "spec:\n  vip:\n    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      peers: [{address: 10.0.0.1, asn: 64500}]\n" +
 			"  networkPolicy:\n    defaultDeny:\n      namespaces: [tenant-a]\n",
 			[]string{"which has a spec.vip.bgp block and spec.networkPolicy,", "Remove spec.vip.bgp and spec.networkPolicy from the file",

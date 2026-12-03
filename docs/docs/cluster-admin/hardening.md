@@ -96,8 +96,9 @@ the host, so keep these pods in a namespace of their own:
 
 ## Network policy
 
-Every cluster carries a minimal Cilium network policy for each of its own
-services: CoreDNS, the `local-path` provisioner and the dashboard. On their
+With the operator on, a cluster carries a minimal Cilium network policy for
+each of its own services that it runs: CoreDNS, the `local-path` provisioner
+and the dashboard. On their
 own they deny nothing. To deny traffic between namespaces, list them under
 `spec.networkPolicy.defaultDeny.namespaces`. Pods on the host network are
 outside these policies. See

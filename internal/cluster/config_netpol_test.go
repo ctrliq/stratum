@@ -56,7 +56,7 @@ func TestLoadConfigValidatesNetworkPolicy(t *testing.T) {
 func manyNamespaces(n int) string {
 	names := make([]string, n)
 	for i := range names {
-		names[i] = "tenant-" + strings.Repeat("a", 1) + string(rune('a'+i%26)) + string(rune('a'+i/26))
+		names[i] = "tenant-a" + string(rune('a'+i%26)) + string(rune('a'+i/26))
 	}
 	return strings.Join(names, ", ")
 }
@@ -216,5 +216,36 @@ func TestWriteBundlesRefusesANetworkPolicyFileItDidNotStage(t *testing.T) {
 	}
 	if err := writeBundles(&ClusterConfig{}, &NodeState{Role: "controller", NodeIP: "10.0.0.11"}); err != nil {
 		t.Errorf("a directory with no manifest in it was refused: %v", err)
+	}
+}
+
+// A spec.networkPolicy key counts whatever its value, null included, since a
+// build that predates it refuses the key itself.
+func TestHasNetworkPolicyKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc string
+		want      bool
+	}{
+		{"block", "spec:\n  networkPolicy:\n    defaultDeny:\n      namespaces: [tenant-a]\n", true},
+		{"empty block", "spec:\n  networkPolicy: {}\n", true},
+		{"null", "spec:\n  networkPolicy: null\n", true},
+		{"bare", "spec:\n  networkPolicy:\n", true},
+		{"other case", "Spec:\n  NetworkPolicy: {}\n", true},
+		{"absent", "spec:\n  vip:\n    address: 10.0.0.20\n", false},
+		{"elsewhere", "spec:\n  network:\n    networkPolicy: x\n", false},
+		{"empty file", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := HasNetworkPolicyKey(path); err != nil || got != tc.want {
+				t.Errorf("HasNetworkPolicyKey = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+	if got, err := HasNetworkPolicyKey(filepath.Join(t.TempDir(), "absent.yaml")); err != nil || got {
+		t.Errorf("a missing file: %v, %v; want false, nil", got, err)
 	}
 }

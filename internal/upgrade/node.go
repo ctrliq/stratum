@@ -373,7 +373,15 @@ var restartConfigNewKeys = func(path string) ([]newConfigKey, error) {
 		keys = append(keys, newConfigKey{"spec.vip.bgp", "a spec.vip.bgp block",
 			"until spec.vip.bgp is added back the VIP is announced over ARP, which reaches only controllers on one L2 segment"})
 	}
-	if cfg.Spec.NetworkPolicy != nil {
+	// The document, not the loaded config: `networkPolicy: null` loads as no
+	// block here, and an earlier build refuses the key all the same.
+	hasNetworkPolicy := cfg.Spec.NetworkPolicy != nil
+	if !hasNetworkPolicy {
+		if hasNetworkPolicy, err = cluster.HasNetworkPolicyKey(path); err != nil {
+			return nil, err
+		}
+	}
+	if hasNetworkPolicy {
 		keys = append(keys, newConfigKey{"spec.networkPolicy", "spec.networkPolicy",
 			"until spec.networkPolicy is added back nothing is denied between the namespaces it listed"})
 	}

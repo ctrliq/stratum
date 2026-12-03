@@ -349,14 +349,17 @@ across the operator's periodic re-apply, `stratum up` restarts and upgrades.
 
 ## Network policy
 
-Cilium enforces network policy. Every cluster carries a minimal policy for
-each of its own services, and `spec.networkPolicy.defaultDeny` denies traffic
+Cilium enforces network policy. With the operator on, a cluster carries a
+minimal policy for each of its own services that it runs, and `spec.networkPolicy.defaultDeny` denies traffic
 between the namespaces you list. The operator applies all of these as
 `CiliumNetworkPolicy` and `CiliumClusterwideNetworkPolicy` objects.
 
 ### Policies for the cluster's own services
 
-Every cluster gets these, with no configuration:
+The operator applies these with no configuration, one for each service the
+cluster runs: the `local-path` policy only while `spec.storage.default` is
+`local-path`, and the dashboard's only while the dashboard is on. With
+`spec.operator: false` there are none.
 
 | Policy | Namespace | Allows in | Allows out |
 |---|---|---|---|

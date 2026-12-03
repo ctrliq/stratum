@@ -131,13 +131,9 @@ func TestRenderWritesEachFileInOrder(t *testing.T) {
 	want := []string{
 		"10-base-coredns.yaml", "10-base-dashboard.yaml", "10-base-local-path.yaml", "90-default-deny.yaml",
 	}
-	got := fileNames(mustRender(t, everything()))
-	if !slices.Equal(got, want) {
+	// Files are applied in name order, and the deny's file must land last.
+	if got := fileNames(mustRender(t, everything())); !slices.Equal(got, want) {
 		t.Fatalf("files = %v, want %v", got, want)
-	}
-	// Files are applied in name order, and the deny must land last.
-	if got[len(got)-1] != "90-default-deny.yaml" {
-		t.Errorf("the default deny is applied before %s", got[len(got)-1])
 	}
 }
 
@@ -379,16 +375,18 @@ func TestTheDefaultDenySelectsExactlyTheListedNamespaces(t *testing.T) {
 	s := everything()
 	// Render does not trust the order or the uniqueness of what it is given.
 	s.DefaultDeny = []string{"tenant-b", "tenant-later", "tenant-a", "tenant-b"}
+	// The deny is selected by name, so that its enableDefaultDeny is checked
+	// below rather than being what picked it; and it alone may deny.
 	var deny []decoded
 	for _, p := range policiesIn(t, mustRender(t, s)) {
-		// Every other policy sets enableDefaultDeny false: this one alone
-		// denies.
-		if p.Spec.EnableDefaultDeny == nil {
+		if p.Metadata.Name == "stratum-default-deny" {
 			deny = append(deny, p)
+		} else if dd := p.Spec.EnableDefaultDeny; dd == nil || dd.Ingress || dd.Egress {
+			t.Errorf("%s %s denies by default (enableDefaultDeny %+v); only stratum-default-deny may", p.Kind, p.Metadata.Name, dd)
 		}
 	}
-	if len(deny) != 1 || deny[0].file != fileDefaultDeny || deny[0].Kind != kindCCNP || deny[0].Metadata.Name != "stratum-default-deny" {
-		t.Fatalf("policies that deny = %+v, want stratum-default-deny alone in %s", deny, fileDefaultDeny)
+	if len(deny) != 1 || deny[0].file != fileDefaultDeny || deny[0].Kind != kindCCNP {
+		t.Fatalf("stratum-default-deny = %+v, want one %s in %s", deny, kindCCNP, fileDefaultDeny)
 	}
 	p := deny[0]
 	want := selector{MatchExpressions: []expression{{
@@ -655,6 +653,19 @@ func TestReadStateReportsWhatItCouldNotRead(t *testing.T) {
 			t.Errorf("with %s %s failing, readState = %+v, %v; want the error and no state to render from", tc.verb, tc.resource, got, err)
 		}
 	}
+
+	// The deny in the cluster is what keeps each allow until the deny has let
+	// its namespace go. A failed read of it must hold the stack, not read as
+	// "no deny", which would drop the allows with the deny.
+	dyn = dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		ccnpResource: "CiliumClusterwideNetworkPolicyList",
+		crdResource:  "CustomResourceDefinitionList",
+	}, readyCRDs()...)
+	dyn.PrependReactor("get", "ciliumclusterwidenetworkpolicies", fail)
+	got, err := readState(ctx, dyn, fake.NewClientset(settings("tenant-a")))
+	if err == nil || !strings.Contains(err.Error(), "boom") || !reflect.DeepEqual(got, State{}) {
+		t.Errorf("with the deny's read failing, readState = %+v, %v; want the error and no state to render from", got, err)
+	}
 }
 
 // namesIn is the kind and name of every policy in files, in file order.
@@ -714,6 +725,9 @@ func TestReadStateReadsTheAppliedDeny(t *testing.T) {
 		"metadata":   map[string]any{"name": defaultDeny},
 		"spec": map[string]any{"endpointSelector": map[string]any{"matchExpressions": []any{
 			map[string]any{"key": namespaceKey, "operator": "In", "values": []any{"tenant-b", "tenant-a"}},
+			// Only the namespace In expression names covered namespaces.
+			map[string]any{"key": namespaceKey, "operator": "NotIn", "values": []any{"not-covered"}},
+			map[string]any{"key": "k8s:app", "operator": "In", "values": []any{"not-a-namespace"}},
 		}}},
 	}}
 	scheme := runtime.NewScheme()
