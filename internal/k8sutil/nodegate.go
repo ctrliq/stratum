@@ -105,36 +105,56 @@ type ReleaseResult struct {
 // decides. It removes the record of a forced release, which this release
 // supersedes. Every other taint and annotation, and a cordon, is left as it was.
 func ReleaseNode(ctx context.Context, cs kubernetes.Interface, name, who string, force bool, now time.Time) (ReleaseResult, error) {
-	return releaseNode(ctx, cs, name, "", who, force, "", now)
+	return releaseNode(ctx, cs, name, nil, who, force, "", now)
 }
 
-// ReleaseNodeWithUID is ReleaseNode for a caller that has already decided
-// about the Node with this UID, as a release guard has: a Node read under the
-// name with another UID, on the first read as on a retry, is refused with
-// ErrNodeReplaced, since nothing was decided about it.
-func ReleaseNodeWithUID(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, who string, force bool, now time.Time) (ReleaseResult, error) {
-	return releaseNode(ctx, cs, name, uid, who, force, "", now)
+// ReleaseBaseline is the Node a release was decided about, as a release
+// guard decides: its UID and its hold record when the caller read it.
+type ReleaseBaseline struct {
+	UID  types.UID
+	held [2]string
+}
+
+// ReadReleaseBaseline reads the Node a release is about to be decided about.
+func ReadReleaseBaseline(ctx context.Context, cs kubernetes.Interface, name string) (ReleaseBaseline, error) {
+	n, err := cs.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return ReleaseBaseline{}, err
+	}
+	return ReleaseBaseline{UID: n.UID, held: [2]string{n.Annotations[HeldAnnotation], n.Annotations[HeldReasonAnnotation]}}, nil
+}
+
+// ReleaseNodeSince is ReleaseNode for a caller that decided about the Node
+// as base read it: that read stands in for the release's own first read, so
+// a Node with another UID is refused with ErrNodeReplaced, and a hold placed
+// since with ErrHeldMeanwhile, on the first update as on a retry.
+func ReleaseNodeSince(ctx context.Context, cs kubernetes.Interface, name string, base ReleaseBaseline, who string, force bool, now time.Time) (ReleaseResult, error) {
+	return releaseNode(ctx, cs, name, &base, who, force, "", now)
 }
 
 // ForceReleaseNode is ReleaseNode with force for a node a release guard did
 // not allow: in the same update it records who overrode the guard and when in
 // stratum.ciq.com/release-forced, and guardReason, what the guard said, in
-// stratum.ciq.com/release-forced-reason. uid is the Node the guard was asked
-// about, pinned as ReleaseNodeWithUID pins it.
-func ForceReleaseNode(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, who, guardReason string, now time.Time) (ReleaseResult, error) {
+// stratum.ciq.com/release-forced-reason. base is the Node as it was when the
+// guard was asked about it, held to as ReleaseNodeSince holds to it.
+func ForceReleaseNode(ctx context.Context, cs kubernetes.Interface, name string, base ReleaseBaseline, who, guardReason string, now time.Time) (ReleaseResult, error) {
 	guardReason = strings.TrimSpace(guardReason)
 	if guardReason == "" {
 		return ReleaseResult{}, errors.New("a forced release must record what the release guard said")
 	}
-	return releaseNode(ctx, cs, name, uid, who, true, guardReason, now)
+	return releaseNode(ctx, cs, name, &base, who, true, guardReason, now)
 }
 
-func releaseNode(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, who string, force bool, guardReason string, now time.Time) (ReleaseResult, error) {
+func releaseNode(ctx context.Context, cs kubernetes.Interface, name string, base *ReleaseBaseline, who string, force bool, guardReason string, now time.Time) (ReleaseResult, error) {
 	if err := ValidateNodeGateActor(who); err != nil {
 		return ReleaseResult{}, err
 	}
 	var removed, read bool
 	var held [2]string
+	var uid types.UID
+	if base != nil {
+		uid, held, read = base.UID, base.held, true
+	}
 	n, err := updateNodeOnConflict(ctx, cs, name, uid, func(n *corev1.Node) error {
 		rec := [2]string{n.Annotations[HeldAnnotation], n.Annotations[HeldReasonAnnotation]}
 		if !read {

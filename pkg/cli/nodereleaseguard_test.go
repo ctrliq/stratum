@@ -289,3 +289,39 @@ func TestNodeReleaseOfAMissingNodeAsksNoGuard(t *testing.T) {
 		t.Errorf("release of a missing node = %v, guard called = %v; want NotFound and no guard call", err, called)
 	}
 }
+
+// A hold placed while the guard decides is newer than the node the guard
+// decided about: the release refuses to undo it, forced or not.
+func TestNodeReleaseRefusesAHoldPlacedWhileTheGuardDecides(t *testing.T) {
+	for name, c := range map[string]struct {
+		refusal string
+		args    []string
+	}{
+		"allowed": {"", nil},
+		"forced":  {"not certified", []string{"--force"}},
+	} {
+		var cs *fake.Clientset
+		guard := func(ctx context.Context, _ NodeReleaseContext) (string, error) {
+			if err := k8sutil.HoldNode(ctx, cs, "gpu1", "bob", "fan failure", nodeGateNow()); err != nil {
+				t.Fatal(err)
+			}
+			return c.refusal, nil
+		}
+		cs, _ = stubNodeGate(t)
+		old := nodeGateConfig
+		t.Cleanup(func() { nodeGateConfig = old })
+		nodeGateConfig = func() (*rest.Config, error) { return &rest.Config{Host: guardedHost}, nil }
+
+		root := NewRootCommand(WithNodeReleaseGuard(guard))
+		root.SetOut(new(bytes.Buffer))
+		root.SetErr(new(bytes.Buffer))
+		root.SetArgs(append([]string{"node", "release", "gpu1", "--by", "alice"}, c.args...))
+		if err := root.ExecuteContext(context.Background()); !errors.Is(err, k8sutil.ErrHeldMeanwhile) {
+			t.Errorf("%s: release = %v, want ErrHeldMeanwhile", name, err)
+		}
+		n := guardedNode(t, cs)
+		if !held(n) || n.Annotations[k8sutil.HeldReasonAnnotation] != "fan failure" || n.Annotations[k8sutil.ReleaseForcedAnnotation] != "" {
+			t.Errorf("%s: the hold placed meanwhile was undone: %+v", name, n)
+		}
+	}
+}
