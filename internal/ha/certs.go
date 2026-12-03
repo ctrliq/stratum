@@ -31,6 +31,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/clientcmd"
@@ -1104,24 +1105,7 @@ func GrantCertsReader(ctx context.Context, cs kubernetes.Interface) error {
 	// admission policy above admits only the two names, stratum's lease
 	// duration, and a holder that names the token, over nothing another run
 	// holds.
-	role := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: "stratum:certs-reader", Namespace: "kube-system"},
-		Rules: []rbacv1.PolicyRule{
-			{
-				APIGroups: []string{""}, Resources: []string{"secrets"},
-				ResourceNames: []string{certsSecret}, Verbs: []string{"get"},
-			},
-			{
-				APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
-				ResourceNames: slices.Clone(maintenanceLeaseNames),
-				Verbs:         []string{"delete", "get", "update"},
-			},
-			{
-				APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
-				Verbs: []string{"create"},
-			},
-		},
-	}
+	role := wantCertsReaderRole()
 	if _, err := cs.RbacV1().Roles("kube-system").Create(ctx, role, metav1.CreateOptions{}); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return err
@@ -1167,6 +1151,32 @@ func NarrowCertsReaderBinding(ctx context.Context, cs kubernetes.Interface) erro
 		return err
 	}
 	return nil
+}
+
+func wantCertsReaderRole() *rbacv1.Role {
+	return &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "stratum:certs-reader", Namespace: "kube-system"},
+		Rules: []rbacv1.PolicyRule{
+			{
+				APIGroups: []string{""}, Resources: []string{"secrets"},
+				ResourceNames: []string{certsSecret}, Verbs: []string{"get"},
+			},
+			{
+				APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
+				ResourceNames: slices.Clone(maintenanceLeaseNames),
+				Verbs:         []string{"delete", "get", "update"},
+			},
+			{
+				APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
+				Verbs: []string{"create"},
+			},
+		},
+	}
+}
+
+// RBAC is every Role and binding this package writes, as it writes them.
+func RBAC() []runtime.Object {
+	return []runtime.Object{wantCertsReaderRole(), wantCertsReaderBinding()}
 }
 
 func wantCertsReaderBinding() *rbacv1.RoleBinding {
