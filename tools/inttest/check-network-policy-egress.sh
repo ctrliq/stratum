@@ -202,11 +202,26 @@ expect_refused "the name rule leaves $OTHER refused to by-name" by-name "http://
 expect_refused "the name rule leaves $ADDR_HOST refused to by-name by address" by-name "http://$ADDR_HOST:8080/"
 expect_refused "the name rule opens nothing for by-address" by-address "http://$NAMED:8080/"
 
+# Cilium enforces a Kubernetes NetworkPolicy too, so the export must hold one.
+# This one selects no pod, so it changes no traffic.
+on cp1 "$K apply -f -" >/dev/null <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: native-selects-nothing
+  namespace: egress
+spec:
+  podSelector:
+    matchLabels:
+      app: none
+  policyTypes: [Ingress]
+EOF
+
 # The export the docs give, as an operator runs it.
-on cp1 "cd /tmp && $K get ciliumclusterwidenetworkpolicies,ciliumnetworkpolicies -A -o yaml > network-policies.yaml"
+on cp1 "cd /tmp && $K get ciliumclusterwidenetworkpolicies,ciliumnetworkpolicies,networkpolicies -A -o yaml > network-policies.yaml"
 exported=$(on cp1 "cat /tmp/network-policies.yaml")
 for p in stratum-default-deny stratum-allow-same-namespace-egress stratum-coredns stratum-local-path-provisioner \
-  stratum-dashboard allow-by-address allow-by-name; do
+  stratum-dashboard allow-by-address allow-by-name native-selects-nothing; do
   if grep -Eq "^ +name: $p\$" <<<"$exported"; then
     pass "the export holds $p"
   else

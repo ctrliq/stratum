@@ -548,10 +548,14 @@ spec:
         protocol: TCP
 ```
 
-Each policy opens only the destination it names, for the pods it selects.
-Every other address and name stays denied. A rule by address does not match
-the cluster's own nodes. To allow a node, use `toEntities` with `host` or
-`remote-node`. See Cilium's
+Each policy opens only what it names, for the pods it selects. A rule by
+address opens that address. A rule by DNS name opens the addresses the name
+resolves to, because Cilium checks addresses, not names. So once a pod has
+looked the name up, it can reach those addresses by the address itself, or by
+another name that resolves to them, such as another site behind the same CDN.
+
+A rule by address does not match the cluster's own nodes. To allow a node, use
+`toEntities` with `host` or `remote-node`. See Cilium's
 [DNS-based policy](https://docs.cilium.io/en/stable/security/policy/language/#dns-based)
 documentation for the patterns `toFQDNs` accepts.
 
@@ -598,12 +602,14 @@ To hand the policies to a reviewer, or to keep them as a record, write every
 policy on the cluster to one file:
 
 ```console
-$ kubectl get ciliumclusterwidenetworkpolicies,ciliumnetworkpolicies -A -o yaml > network-policies.yaml
+$ kubectl get ciliumclusterwidenetworkpolicies,ciliumnetworkpolicies,networkpolicies -A -o yaml > network-policies.yaml
 ```
 
 The file holds `stratum-default-deny`, each
 `stratum-allow-same-namespace-<namespace>`, the policies for the cluster's own
-services, and every policy you created.
+services, and every policy that you or a chart created. Cilium enforces all
+three kinds the command lists: `CiliumClusterwideNetworkPolicy`,
+`CiliumNetworkPolicy` and the Kubernetes `NetworkPolicy`.
 
 ### See dropped traffic
 
