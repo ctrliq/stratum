@@ -673,6 +673,20 @@ var (
 		}
 	}()
 
+	// ensureControlPlaneLabelPolicy lets only an admin change a Node's
+	// control-plane label.
+	ensureControlPlaneLabelPolicy = func(ctx context.Context) error {
+		cs, err := k8sutil.AdminClientset()
+		if err != nil {
+			return err
+		}
+		p, b, err := k8sutil.DecodeValidatingAdmissionPolicy(k8sutil.ControlPlaneLabelPolicy, addons.RenderControlPlaneLabelPolicy())
+		if err != nil {
+			return err
+		}
+		return k8sutil.EnsureValidatingAdmissionPolicy(ctx, cs, p, b)
+	}
+
 	// ensureClusterAdminsBinding gives admin.conf's group cluster-admin, once
 	// per cluster, holder being this controller's node name.
 	ensureClusterAdminsBinding = func(ctx context.Context, holder string) error {
@@ -1125,6 +1139,8 @@ func postStart(g *runGroup, cfg *ClusterConfig, st *NodeState) {
 		func(ctx context.Context) error { return ensureClusterAdminsBinding(ctx, st.Hostname) }))
 	g.add("user certificate lifetime policy", reconcileTask("cap the lifetime of user client certificates", clusterAdminsRetry, clusterAdminsResync,
 		func(ctx context.Context) error { return ensureUserCertPolicy(ctx) }))
+	g.add("control-plane label policy", reconcileTask("let only an admin change the control-plane label", clusterAdminsRetry, clusterAdminsResync,
+		func(ctx context.Context) error { return ensureControlPlaneLabelPolicy(ctx) }))
 	g.add("kubelet API admin binding", bindingTask("bind the apiserver's kubelet client to system:kubelet-api-admin",
 		func(ctx context.Context) error { return ensureKubeletAPIAdminBinding(ctx) }))
 	if st.VIP.Address != "" {
