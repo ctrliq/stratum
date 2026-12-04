@@ -1026,7 +1026,7 @@ func checkJoinedTaints(ctx context.Context, st *NodeState) {
 		}
 		fmt.Fprintf(os.Stderr, "stratum: WARN: node %[1]s registered without its declared taints %[2]s: the kubelet applies them only when it creates "+
 			"the Node, and this join registered onto a Node that was already there. The operator holds a node whose join was approved by hand "+
-			"behind "+k8sutil.UnverifiedTaint+"=true:NoSchedule, within half a minute of the approval, and adds no other taint. "+
+			"behind "+k8sutil.UnverifiedTaint+"=true:NoSchedule, shortly after the approval, and adds no other taint. "+
 			"For a taint the Node still lacks then, from a control plane, "+
 			fix+", or delete the Node with `stratum kubectl delete node %[1]s` and restart "+
 			"this worker so it registers again with them\n", st.Hostname, strings.Join(missing, ", "))

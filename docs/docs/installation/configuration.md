@@ -317,9 +317,10 @@ operator holds the node as `stratum node hold` does. It adds
 `stratum.ciq.com/held-reason`. A node that already carries the taint with the
 value `true` is left as it is, with who held it and the reason they gave.
 
-The operator reads certificate requests every 30 seconds, so the hold can land
-up to half a minute after the approval, and the node can register in that time.
-To leave no gap, hold the node yourself before you approve the request.
+The operator that leads looks for approved requests every 20 seconds, so the
+hold can land that long after the approval, or later while leadership moves to
+another control plane, and the node can register in that time. To leave no
+gap, hold the node yourself before you approve the request.
 
 The hold keeps new pods off the node. Pods bound to the Node before the
 reinstall are still bound to it, and the reinstalled kubelet can start them
@@ -331,10 +332,12 @@ Release the node once you have verified it:
 # /usr/local/bin/stratum node release gpu-worker-1
 ```
 
-The operator holds a node once for each approved request, whichever control
-plane's operator reads the request first, so a node you release stays released. It holds only a node whose Node existed before the request was
-made, and only for a request it did not approve itself: a worker joining under a
-new name is not held. With `spec.operator: false` on every control plane,
+The operator holds a node once for each approved request, so a node you release
+stays released. Only the control plane whose operator leads places the hold,
+and the hold is recorded in the cluster, so a change of leader does not repeat
+it. The operator holds only a node whose Node existed before the request was
+made, and only for a request it did not approve itself: a worker joining under
+a new name is not held. With `spec.operator: false` on every control plane,
 nothing holds a rejoined node; hold it yourself.
 
 ## RuntimeClasses

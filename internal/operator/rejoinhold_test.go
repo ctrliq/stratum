@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	certv1 "k8s.io/api/certificates/v1"
@@ -62,6 +63,13 @@ func rejoinRecord(t *testing.T, cs *fake.Clientset, node string) string {
 	return cm.Data[rejoinHeldKey]
 }
 
+// operatorPasses runs what a leading operator runs between two ticks: the CSR
+// approver every control plane runs, and the leader's rejoin hold.
+func operatorPasses(cs *fake.Clientset, now time.Time) {
+	reconcileNodeClientCSRs(context.Background(), cs, now)
+	reconcileRejoinHolds(context.Background(), cs, now)
+}
+
 // A person approving a bootstrap CSR for a name that is registered is a
 // reinstalled node rejoining: it is held once, and a release is not undone
 // while the CSR is still there.
@@ -70,7 +78,7 @@ func TestApprovedRejoinHoldsTheNodeOnce(t *testing.T) {
 	cs := fake.NewSimpleClientset(nodeCreatedAt("w1", now.Add(-24*time.Hour)), joinToken("abc123", now.Add(time.Hour)),
 		rejoinCSR(t, "rejoin", "w1", now.Add(-time.Minute), "KubectlApprove"))
 
-	reconcileNodeClientCSRs(context.Background(), cs, now)
+	operatorPasses(cs, now)
 
 	held, n := heldNode(t, cs, "w1")
 	if !held {
@@ -89,9 +97,54 @@ func TestApprovedRejoinHoldsTheNodeOnce(t *testing.T) {
 	if _, err := k8sutil.ReleaseNode(context.Background(), cs, "w1", "alice", false, now); err != nil {
 		t.Fatal(err)
 	}
-	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
+	operatorPasses(cs, now.Add(30*time.Second))
 	if held, _ := heldNode(t, cs, "w1"); held {
 		t.Error("a released node was held again for the same CSR")
+	}
+}
+
+// The CSR approver runs on every control plane, so it places no hold: a
+// standby's pass over an approved rejoin leaves the node and its claim as
+// they are, and the leader's step holds.
+func TestRejoinHoldIsPlacedByTheLeaderStepNotTheCSRPass(t *testing.T) {
+	now := time.Now()
+	cs := fake.NewSimpleClientset(nodeCreatedAt("w1", now.Add(-24*time.Hour)), joinToken("abc123", now.Add(time.Hour)),
+		rejoinCSR(t, "rejoin", "w1", now.Add(-time.Minute), "KubectlApprove"))
+
+	reconcileNodeClientCSRs(context.Background(), cs, now)
+	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
+	if held, n := heldNode(t, cs, "w1"); held {
+		t.Fatalf("the CSR pass held the node: %v", n.Spec.Taints)
+	}
+	if got := rejoinRecord(t, cs, "w1"); got != "" {
+		t.Fatalf("the CSR pass recorded a hold for %q", got)
+	}
+
+	reconcileRejoinHolds(context.Background(), cs, now.Add(40*time.Second))
+	if held, _ := heldNode(t, cs, "w1"); !held {
+		t.Error("the leader's step did not hold the node")
+	}
+}
+
+// The hold is wired into the leader's loop, with the cleanup step Run binds:
+// the first pass of a new leader holds an approved rejoin.
+func TestLeaderLoopHoldsAnApprovedRejoin(t *testing.T) {
+	now := time.Now()
+	cs := rejoinCluster(t, now)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		loopDone := make(chan struct{})
+		go func() {
+			defer close(loopDone)
+			runLeaderLoop(ctx, testInterval, false, true, func(context.Context) {}, nil, nil, cleanupStepFor(cs))
+		}()
+		synctest.Wait()
+		cancel()
+		<-loopDone
+	})
+	if held, _ := heldNode(t, cs, "w1"); !held {
+		t.Error("the leader loop's first pass did not hold the rejoined node")
 	}
 }
 
@@ -109,7 +162,7 @@ func TestOnlyAnApprovedRejoinIsHeld(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cs := fake.NewSimpleClientset(nodeCreatedAt("w1", now.Add(-24*time.Hour)), joinToken("abc123", now.Add(time.Hour)), csr)
-			reconcileNodeClientCSRs(context.Background(), cs, now)
+			operatorPasses(cs, now)
 			if held, n := heldNode(t, cs, "w1"); held {
 				t.Errorf("the node was held: taints %v, reason %q", n.Spec.Taints, n.Annotations[k8sutil.HeldReasonAnnotation])
 			}
@@ -133,14 +186,17 @@ func TestRejoinHoldRecordsEveryLiveCSR(t *testing.T) {
 		rejoinCSR(t, "first", "w1", now.Add(-2*time.Minute), "KubectlApprove"),
 		rejoinCSR(t, "second", "w1", now.Add(-time.Minute), "KubectlApprove"))
 
-	reconcileNodeClientCSRs(context.Background(), cs, now)
+	operatorPasses(cs, now)
 	if got := strings.Fields(rejoinRecord(t, cs, "w1")); len(got) != 2 {
 		t.Fatalf("claim records %v, want both CSRs", got)
+	}
+	if _, n := heldNode(t, cs, "w1"); !strings.Contains(n.Annotations[k8sutil.HeldReasonAnnotation], "CSR first") {
+		t.Errorf("held reason = %q, want the first CSR's hold left as it was by the second", n.Annotations[k8sutil.HeldReasonAnnotation])
 	}
 	if _, err := k8sutil.ReleaseNode(context.Background(), cs, "w1", "alice", false, now); err != nil {
 		t.Fatal(err)
 	}
-	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
+	operatorPasses(cs, now.Add(30*time.Second))
 	if held, _ := heldNode(t, cs, "w1"); held {
 		t.Fatal("a released node was held again by a CSR it was already held for")
 	}
@@ -152,7 +208,7 @@ func TestRejoinHoldRecordsEveryLiveCSR(t *testing.T) {
 		rejoinCSR(t, "third", "w1", now.Add(time.Minute), "KubectlApprove"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	reconcileNodeClientCSRs(context.Background(), cs, now.Add(2*time.Minute))
+	operatorPasses(cs, now.Add(2*time.Minute))
 	if held, _ := heldNode(t, cs, "w1"); !held {
 		t.Error("a later rejoin of the same name was not held")
 	}
@@ -174,7 +230,7 @@ func TestRejoinHoldIsRetriedUntilItLands(t *testing.T) {
 		return false, nil, nil
 	})
 
-	reconcileNodeClientCSRs(context.Background(), cs, now)
+	operatorPasses(cs, now)
 	if held, _ := heldNode(t, cs, "w1"); held {
 		t.Fatal("the node was held although its update failed")
 	}
@@ -183,7 +239,7 @@ func TestRejoinHoldIsRetriedUntilItLands(t *testing.T) {
 	}
 
 	fail = false
-	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
+	operatorPasses(cs, now.Add(30*time.Second))
 	if held, _ := heldNode(t, cs, "w1"); !held {
 		t.Error("the next pass did not hold the node")
 	}
@@ -203,95 +259,82 @@ func rejoinCluster(t *testing.T, now time.Time, objs ...runtime.Object) *fake.Cl
 	return cs
 }
 
-// asInstance runs f as another operator instance's process would.
-func asInstance(t *testing.T, instance string, f func()) {
-	t.Helper()
-	old := rejoinHoldInstance
-	rejoinHoldInstance = instance
-	defer func() { rejoinHoldInstance = old }()
-	f()
-}
-
-// The CSR loop runs on every control plane. A pass that listed the claims
-// before another instance held and recorded the node reads the claim again
-// before it holds, so it does not undo a release made in between.
-func TestRejoinHoldIsNotRepeatedByAnOverlappingPass(t *testing.T) {
+// A hold survives a change of leader. The leader that placed it stopped
+// before it wrote the record; the next leader finds the node held, records
+// the approval, and leaves the hold as it was placed. Once recorded, a
+// release is not undone by any later leader's pass.
+func TestRejoinHoldPlacedByOneLeaderIsRecordedNotRepeatedByTheNext(t *testing.T) {
 	now := time.Now()
 	cs := rejoinCluster(t, now)
 	ctx := context.Background()
-	csr, err := cs.CertificatesV1().CertificateSigningRequests().Get(ctx, "rejoin", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
+	stopped := true
+	cs.PrependReactor("update", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if stopped {
+			return true, nil, context.Canceled
+		}
+		return false, nil, nil
+	})
+
+	reconcileRejoinHolds(ctx, cs, now)
+	held, first := heldNode(t, cs, "w1")
+	if !held {
+		t.Fatal("the first leader did not hold the node")
 	}
-	slow, err := newNodeClientPass(ctx, cs, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(slow.rejoinHeld["w1"]) != 0 {
-		t.Fatalf("the slow pass already lists a hold: %v", slow.rejoinHeld)
+	if got := rejoinRecord(t, cs, "w1"); got != "" {
+		t.Fatalf("claim records %q although the record was never written", got)
 	}
 
-	asInstance(t, "other", func() { reconcileNodeClientCSRs(ctx, cs, now) })
-	if held, _ := heldNode(t, cs, "w1"); !held {
-		t.Fatal("the other instance did not hold the node")
+	stopped = false
+	reconcileRejoinHolds(ctx, cs, now.Add(20*time.Second))
+	held, second := heldNode(t, cs, "w1")
+	if !held || second.Annotations[k8sutil.HeldAnnotation] != first.Annotations[k8sutil.HeldAnnotation] {
+		t.Errorf("held %t, stamped %q, want the first leader's hold %q left as it was",
+			held, second.Annotations[k8sutil.HeldAnnotation], first.Annotations[k8sutil.HeldAnnotation])
 	}
+	if got := rejoinRecord(t, cs, "w1"); got != "uid-rejoin" {
+		t.Fatalf("claim records %q, want the next leader to record the hold it found", got)
+	}
+
 	if _, err := k8sutil.ReleaseNode(ctx, cs, "w1", "alice", false, now); err != nil {
 		t.Fatal(err)
 	}
-
-	slow.holdRejoined(ctx, csr, "w1")
-
-	held, n := heldNode(t, cs, "w1")
-	if held {
-		t.Errorf("a pass that began before the other instance's record held the released node again: %v", n.Spec.Taints)
-	}
-	if !strings.HasPrefix(n.Annotations[k8sutil.VerifiedAnnotation], "alice@") {
-		t.Errorf("verified annotation = %q, want the release's", n.Annotations[k8sutil.VerifiedAnnotation])
-	}
-}
-
-// A pass that still carries a CSR deleted since it listed them does not hold
-// for it: another instance held for it, a release followed, and its record
-// was pruned with the CSR when a later one was recorded.
-func TestRejoinHoldIsNotPlacedForACSRDeletedSinceThePassListedIt(t *testing.T) {
-	now := time.Now()
-	cs := rejoinCluster(t, now)
-	ctx := context.Background()
-	csrs := cs.CertificatesV1().CertificateSigningRequests()
-	first, err := csrs.Get(ctx, "rejoin", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	slow, err := newNodeClientPass(ctx, cs, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	asInstance(t, "other", func() { reconcileNodeClientCSRs(ctx, cs, now) })
-	if err := csrs.Delete(ctx, "rejoin", metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := csrs.Create(ctx, rejoinCSR(t, "rejoin2", "w1", now.Add(-30*time.Second), "KubectlApprove"), metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	asInstance(t, "other", func() { reconcileNodeClientCSRs(ctx, cs, now) })
-	if got := rejoinRecord(t, cs, "w1"); got != "uid-rejoin2" {
-		t.Fatalf("claim records %q, want only the later CSR", got)
-	}
-	if _, err := k8sutil.ReleaseNode(ctx, cs, "w1", "alice", false, now); err != nil {
-		t.Fatal(err)
-	}
-
-	slow.holdRejoined(ctx, first, "w1")
-
+	reconcileRejoinHolds(ctx, cs, now.Add(40*time.Second))
 	if held, n := heldNode(t, cs, "w1"); held || !strings.HasPrefix(n.Annotations[k8sutil.VerifiedAnnotation], "alice@") {
-		t.Errorf("a pass holding a deleted CSR held the released node again: taints %v, verified %q", n.Spec.Taints, n.Annotations[k8sutil.VerifiedAnnotation])
+		t.Errorf("a later leader's pass held the released node again: taints %v, verified %q", n.Spec.Taints, n.Annotations[k8sutil.VerifiedAnnotation])
 	}
 }
 
-// A Node deleted and registered again after the pass listed the Nodes is not
-// the one the CSR rejoined, and is not held in its place: neither one made
-// after the CSR, nor one the hold's own read no longer finds.
+// The CSR approver claims every registered name, but on its own tick. A
+// leader's step that runs before it makes the claim itself, as the approver
+// would, so the hold neither waits for that pass nor goes unrecorded.
+func TestRejoinHoldDoesNotWaitForTheCSRPassToClaimTheName(t *testing.T) {
+	now := time.Now()
+	node := nodeCreatedAt("w1", now.Add(-24*time.Hour))
+	cs := fake.NewSimpleClientset(node, joinToken("abc123", now.Add(time.Hour)),
+		rejoinCSR(t, "rejoin", "w1", now.Add(-time.Minute), "KubectlApprove"))
+
+	reconcileRejoinHolds(context.Background(), cs, now)
+
+	if held, _ := heldNode(t, cs, "w1"); !held {
+		t.Fatal("the node was not held before the CSR pass had claimed its name")
+	}
+	cm, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).Get(context.Background(), nodeClientClaimName("w1"), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cm.Data[rejoinHeldKey] != "uid-rejoin" || cm.Data["csrUID"] != registeredNodeOwner(node) {
+		t.Errorf("claim owner %q records %q, want the registered Node's claim with the hold recorded", cm.Data["csrUID"], cm.Data[rejoinHeldKey])
+	}
+	// The approver's next pass reads that claim as its own.
+	reconcileNodeClientCSRs(context.Background(), cs, now.Add(10*time.Second))
+	if got := rejoinRecord(t, cs, "w1"); got != "uid-rejoin" {
+		t.Errorf("claim records %q after the CSR pass, want the hold's record kept", got)
+	}
+}
+
+// A Node deleted and registered again is not the one the CSR rejoined, and is
+// not held in its place: neither one made after the CSR, nor one registered
+// between the hold's read and its write.
 func TestRejoinHoldIsNotPlacedOnAReplacementNode(t *testing.T) {
 	now := time.Now()
 	nodes := corev1.SchemeGroupVersion.WithResource("nodes")
@@ -303,15 +346,6 @@ func TestRejoinHoldIsNotPlacedOnAReplacementNode(t *testing.T) {
 		"registered between the hold's read and its write":   {created: now.Add(-23 * time.Hour), atUpdate: true},
 	} {
 		cs := rejoinCluster(t, now)
-		ctx := context.Background()
-		csr, err := cs.CertificatesV1().CertificateSigningRequests().Get(ctx, "rejoin", metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		slow, err := newNodeClientPass(ctx, cs, now)
-		if err != nil {
-			t.Fatal(err)
-		}
 		replace := func() {
 			if err := cs.Tracker().Delete(nodes, "", "w1"); err != nil {
 				t.Fatal(err)
@@ -336,7 +370,7 @@ func TestRejoinHoldIsNotPlacedOnAReplacementNode(t *testing.T) {
 			replace()
 		}
 
-		slow.holdRejoined(ctx, csr, "w1")
+		reconcileRejoinHolds(context.Background(), cs, now)
 
 		if held, n := heldNode(t, cs, "w1"); held || n.UID != "node-w1-second" {
 			t.Errorf("%s: the replacement node %s was held: %v", name, n.UID, n.Spec.Taints)
@@ -347,63 +381,11 @@ func TestRejoinHoldIsNotPlacedOnAReplacementNode(t *testing.T) {
 	}
 }
 
-// One instance places a hold: a hold another instance began is left to it,
-// and taken over only once that instance can no longer place it.
-func TestRejoinHoldIsLeftToTheInstanceThatBeganIt(t *testing.T) {
-	now := time.Now()
-	cs := rejoinCluster(t, now)
-	began, err := beginRejoinHold(context.Background(), cs, "w1", "uid-rejoin", "other", now)
-	if err != nil || !began {
-		t.Fatalf("beginRejoinHold = %t, %v", began, err)
-	}
-
-	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
-	if held, _ := heldNode(t, cs, "w1"); held {
-		t.Fatal("a second instance held the node while the first's hold was in progress")
-	}
-
-	reconcileNodeClientCSRs(context.Background(), cs, now.Add(rejoinHoldTakeover+time.Second))
-	if held, _ := heldNode(t, cs, "w1"); !held {
-		t.Error("a hold its instance never finished was not taken over")
-	}
-	cm, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).Get(context.Background(), nodeClientClaimName("w1"), metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cm.Data[rejoinHeldKey] != "uid-rejoin" || cm.Data[rejoinHoldingKey] != "" {
-		t.Errorf("claim records held %q and in progress %q, want the hold recorded and ended", cm.Data[rejoinHeldKey], cm.Data[rejoinHoldingKey])
-	}
-}
-
-// Of two instances that both read the claim without the hold, the one whose
-// write loses does not hold; a later pass of its own reads the claim again.
-func TestRejoinHoldIsNotPlacedByTheInstanceThatLosesTheClaim(t *testing.T) {
-	now := time.Now()
-	cs := rejoinCluster(t, now)
-	lose := true
-	cs.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		if lose {
-			return true, nil, apierrors.NewConflict(a.GetResource().GroupResource(), nodeClientClaimName("w1"), errors.New("changed"))
-		}
-		return false, nil, nil
-	})
-
-	reconcileNodeClientCSRs(context.Background(), cs, now)
-	if held, _ := heldNode(t, cs, "w1"); held {
-		t.Fatal("the instance whose claim write lost held the node")
-	}
-
-	lose = false
-	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
-	if held, _ := heldNode(t, cs, "w1"); !held {
-		t.Error("the next pass did not hold the node")
-	}
-}
-
-// A hold another instance recorded after this pass listed the CSRs is of a
-// CSR this pass never saw. Recording this pass's own hold must keep it, or
-// that approval reads as unhandled and its released node is held again.
-func TestRejoinHoldRecordKeepsAnotherInstancesLaterRecord(t *testing.T) {
+// A record written after this pass read the claim, by a leader that has since
+// been replaced, is of a CSR this pass never saw. Recording this pass's own
+// hold must keep it, or that approval reads as unhandled and its released
+// node is held again.
+func TestRejoinHoldRecordKeepsALaterRecord(t *testing.T) {
 	now := time.Now()
 	cs := rejoinCluster(t, now)
 	recorded := false
@@ -431,17 +413,17 @@ func TestRejoinHoldRecordKeepsAnotherInstancesLaterRecord(t *testing.T) {
 		return false, nil, nil
 	})
 
-	reconcileNodeClientCSRs(context.Background(), cs, now)
+	reconcileRejoinHolds(context.Background(), cs, now)
 
 	if got := rejoinRecord(t, cs, "w1"); got != "uid-later uid-rejoin" {
-		t.Fatalf("claim records %q, want the other instance's record kept beside this pass's", got)
+		t.Fatalf("claim records %q, want the other record kept beside this pass's", got)
 	}
 	if _, err := k8sutil.ReleaseNode(context.Background(), cs, "w1", "alice", false, now); err != nil {
 		t.Fatal(err)
 	}
-	reconcileNodeClientCSRs(context.Background(), cs, now.Add(30*time.Second))
+	operatorPasses(cs, now.Add(30*time.Second))
 	if held, _ := heldNode(t, cs, "w1"); held {
-		t.Error("the released node was held again for a CSR another instance had recorded")
+		t.Error("the released node was held again for a CSR already recorded")
 	}
 }
 
@@ -472,7 +454,7 @@ func TestRejoinHoldLeavesAnExistingHoldAsItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reconcileNodeClientCSRs(context.Background(), cs, now)
+	reconcileRejoinHolds(context.Background(), cs, now)
 
 	held, n := heldNode(t, cs, "w1")
 	if !held || !strings.HasPrefix(n.Annotations[k8sutil.HeldAnnotation], "alice@") || n.Annotations[k8sutil.HeldReasonAnnotation] != "replacing a failed GPU" {

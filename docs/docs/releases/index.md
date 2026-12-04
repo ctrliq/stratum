@@ -59,8 +59,8 @@ approve it; when you do, the operator adds
 `stratum.ciq.com/unverified=true:NoSchedule` to the node, so it takes no new
 workloads until you run `stratum node release`. Before, such a node registered
 without its join's taints and only warned. A worker joining under a new name is
-not held. During an upgrade, only an upgraded control plane's operator holds a
-rejoined node. See
+not held. During an upgrade, a rejoined node is held once the operator
+that leads is an upgraded one. See
 [A reinstalled worker is held when it rejoins](../installation/configuration.md#a-reinstalled-worker-is-held-when-it-rejoins).
 
 A build of Stratum can give a worker join default taints, which a join that

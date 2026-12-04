@@ -45,9 +45,6 @@ const (
 // a CSR made while its node was registered, was a person's.
 const nodeClientApproveReason = "StratumNodeClientApprove"
 
-// rejoinHoldActor is who a rejoin hold is recorded as.
-const rejoinHoldActor = "stratum-operator"
-
 func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, now time.Time) {
 	ctx, cancel := context.WithTimeout(parent, nodeClientPassTimeout)
 	defer cancel()
@@ -83,7 +80,6 @@ func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, no
 				return
 			}
 			p.claims[name]++
-			p.holdRejoined(ctx, csr, name)
 			continue
 		}
 		undecided = append(undecided, csr)
@@ -117,20 +113,15 @@ func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, no
 	}
 }
 
-// nodeClientPass is what one approval pass reads once: the registered Nodes
-// and when each was created, the persistent name claims and the rejoin holds
-// they record, and each join token's verdict. instance names this operator
-// process on a rejoin hold it begins.
+// nodeClientPass is what one approval pass reads once: the registered Nodes,
+// the persistent name claims, and each join token's verdict.
 type nodeClientPass struct {
-	cs          kubernetes.Interface
-	now         time.Time
-	claims      map[string]int
-	registered  map[string]bool
-	nodeCreated map[string]metav1.Time
-	owners      map[string]string
-	rejoinHeld  map[string][]string
-	instance    string
-	tokens      map[string]tokenVerdict
+	cs         kubernetes.Interface
+	now        time.Time
+	claims     map[string]int
+	registered map[string]bool
+	owners     map[string]string
+	tokens     map[string]tokenVerdict
 }
 
 type tokenVerdict struct {
@@ -145,17 +136,15 @@ func newNodeClientPass(ctx context.Context, cs kubernetes.Interface, now time.Ti
 	if err != nil {
 		return nil, fmt.Errorf("list nodes: %w", err)
 	}
-	owners, rejoinHeld, err := nodeClientClaims(ctx, cs)
+	owners, err := nodeClientClaims(ctx, cs)
 	if err != nil {
 		return nil, fmt.Errorf("list node-name claims: %w", err)
 	}
 	p := &nodeClientPass{cs: cs, now: now, claims: map[string]int{}, registered: map[string]bool{},
-		nodeCreated: map[string]metav1.Time{}, owners: owners, rejoinHeld: rejoinHeld, instance: rejoinHoldInstance,
-		tokens: map[string]tokenVerdict{}}
+		owners: owners, tokens: map[string]tokenVerdict{}}
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
 		p.registered[n.Name] = true
-		p.nodeCreated[n.Name] = n.CreationTimestamp
 		if _, ok := owners[n.Name]; ok {
 			continue
 		}
@@ -179,80 +168,6 @@ func (p *nodeClientPass) holdApproved(ctx context.Context, csr *certv1.Certifica
 	}
 	p.owners[name] = string(csr.UID)
 	return nil
-}
-
-// holdRejoined holds the node of a bootstrap CSR a person approved for a name
-// that was already registered: a reinstalled machine rejoining, whose kubelet
-// registers onto the Node that is there without its join's taints. The hold
-// is the startup taint `stratum node hold` adds, so `stratum node release`
-// lifts it. A CSR made before its Node was created is the join that
-// registered it, not a rejoin.
-//
-// The claim records the CSR once its node is held, so a node released while
-// the CSR still exists is not held again, and it names the one instance that
-// may place the hold (beginRejoinHold), so another instance's pass that began
-// before the record does not hold a node released since. A node that already
-// carries the hold is left as it is, with the reason its holder gave. A hold
-// placed but never recorded, by an instance that stopped or could not write,
-// is recorded by the pass that takes it over while the node is still held;
-// only if the node was released before that pass is it held a second time.
-func (p *nodeClientPass) holdRejoined(ctx context.Context, csr *certv1.CertificateSigningRequest, name string) {
-	created, registered := p.nodeCreated[name]
-	if !registered || !created.Before(&csr.CreationTimestamp) || csr.UID == "" || approvedByOperator(csr) ||
-		slices.Contains(p.rejoinHeld[name], string(csr.UID)) {
-		return
-	}
-	mine, err := beginRejoinHold(ctx, p.cs, name, string(csr.UID), p.instance, p.now)
-	if err != nil {
-		log.Printf("stratum-operator: take the hold of rejoined node %s (CSR %s): %v", name, csr.Name, err)
-		return
-	}
-	if !mine {
-		return
-	}
-	// The pass listed the CSR and the Nodes before it took the claim. A CSR
-	// deleted since, or another made under its name, is no longer this
-	// rejoin, and its record may have been pruned with it; a Node registered
-	// since the CSR was made is that CSR's own join, not the one it rejoined.
-	if live, err := p.cs.CertificatesV1().CertificateSigningRequests().Get(ctx, csr.Name, metav1.GetOptions{}); err != nil || live.UID != csr.UID {
-		if err != nil && !apierrors.IsNotFound(err) {
-			log.Printf("stratum-operator: read CSR %s again before holding rejoined node %s: %v", csr.Name, name, err)
-		}
-		return
-	}
-	n, err := p.cs.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		log.Printf("stratum-operator: read rejoined node %s (CSR %s): %v", name, csr.Name, err)
-		return
-	}
-	if !n.CreationTimestamp.Before(&csr.CreationTimestamp) {
-		return
-	}
-	hold := corev1.Taint{Key: k8sutil.UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}
-	if slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool { return hold.MatchTaint(&t) && t.Value == hold.Value }) {
-		log.Printf("stratum-operator: node %s is already held behind %s, so the approval of CSR %s for its registered name changes nothing on it",
-			name, k8sutil.UnverifiedTaint, csr.Name)
-	} else {
-		reason := "rejoined under a registered node name: bootstrap CSR " + csr.Name + " was approved by hand"
-		if err := k8sutil.HoldNodeWithUID(ctx, p.cs, name, n.UID, rejoinHoldActor, reason, p.now); err != nil {
-			log.Printf("stratum-operator: hold rejoined node %s (CSR %s): %v", name, csr.Name, err)
-			return
-		}
-		log.Printf("stratum-operator: held node %s behind %s: CSR %s for its registered name was approved by hand; "+
-			"release it with `stratum node release %s` once it is verified", name, k8sutil.UnverifiedTaint, csr.Name, name)
-	}
-	if err := recordRejoinHold(ctx, p.cs, name, string(csr.UID)); err != nil {
-		log.Printf("stratum-operator: record that node %s was held for CSR %s: %v; the next pass records it", name, csr.Name, err)
-		return
-	}
-	p.rejoinHeld[name] = append(p.rejoinHeld[name], string(csr.UID))
-}
-
-// approvedByOperator reports whether the CSR's approval is this operator's.
-func approvedByOperator(csr *certv1.CertificateSigningRequest) bool {
-	return slices.ContainsFunc(csr.Status.Conditions, func(c certv1.CertificateSigningRequestCondition) bool {
-		return c.Type == certv1.CertificateApproved && c.Reason == nodeClientApproveReason
-	})
 }
 
 // recordNodeClientPending writes the node a pending CSR asks for and why it

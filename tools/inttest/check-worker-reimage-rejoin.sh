@@ -128,8 +128,8 @@ if tainted; then fail "release left the taint: $(taints)"; else pass "release re
 pod_on_cp2() { [[ $(on cp1 "$K get pod held -o jsonpath='{.spec.nodeName} {.status.phase}'" 2>/dev/null) == "cp2 Running" ]]; }
 wait_for "the pinned pod to run on the released worker" 180 pod_on_cp2 ||
   fail "held: $(on cp1 "$K get pod held -o wide" 2>&1); scheduler: $(unschedulable); taints: $(taints)"
-# The approved CSR outlives the release, and the operator reads it again every
-# 30 seconds: two passes go by before the node is read again.
+# The approved CSR outlives the release, and the leading operator reads it
+# again every 20 seconds: three passes go by before the node is read again.
 approved=$(on cp1 "$K get csr $csr -o jsonpath='{.status.conditions[*].type}'" 2>/dev/null) || unreadable "CSR $csr"
 assert_contains "the approved CSR is still there after the release" "Approved" "$approved"
 sleep 75
