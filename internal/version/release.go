@@ -1,6 +1,7 @@
 package version
 
 import (
+	"math"
 	"regexp"
 	"strconv"
 )
@@ -48,7 +49,7 @@ func (r Release) Compare(o Release) int {
 	// A candidate sorts below its release, which has no candidate number.
 	rc := func(n int) int {
 		if n == 0 {
-			return int(^uint(0) >> 1)
+			return math.MaxInt
 		}
 		return n
 	}
