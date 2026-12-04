@@ -330,3 +330,76 @@ func TestReleaseNodeReportsACordon(t *testing.T) {
 		t.Errorf("release of a cordoned node = %+v, want the taint removed, the cordon reported and kept", res)
 	}
 }
+
+// HoldNodeUnlessHeld holds the Node its caller read and no other, and leaves
+// a hold that is already there as it was placed.
+func TestHoldNodeUnlessHeld(t *testing.T) {
+	ctx := context.Background()
+	fresh := gateNode([]corev1.Taint{foreignTaint}, map[string]string{VerifiedAnnotation: "alice@then"})
+	fresh.UID = "first"
+	cs := fake.NewClientset(fresh)
+
+	if placed, err := HoldNodeUnlessHeld(ctx, cs, "gpu1", "second", "op", "rejoined", gateTime); placed || !errors.Is(err, ErrNodeReplaced) {
+		t.Fatalf("hold of a Node with another UID = %t, %v, want ErrNodeReplaced", placed, err)
+	}
+	if n := getNode(t, cs); hasUnverifiedTaint(n) || n.Annotations[VerifiedAnnotation] != "alice@then" {
+		t.Fatalf("a refused hold changed the Node: %+v %v", n.Spec.Taints, n.Annotations)
+	}
+
+	placed, err := HoldNodeUnlessHeld(ctx, cs, "gpu1", "first", "op", "rejoined", gateTime)
+	if err != nil || !placed {
+		t.Fatalf("hold = %t, %v, want it placed", placed, err)
+	}
+	if n := getNode(t, cs); !hasUnverifiedTaint(n) || n.Annotations[HeldAnnotation] != "op@2026-10-31T16:00:00Z" || n.Annotations[VerifiedAnnotation] != "" {
+		t.Fatalf("after the hold: %+v %v", n.Spec.Taints, n.Annotations)
+	}
+
+	placed, err = HoldNodeUnlessHeld(ctx, cs, "gpu1", "first", "other", "again", gateTime.Add(time.Hour))
+	if err != nil || placed {
+		t.Fatalf("hold of a held node = %t, %v, want it left alone without an error", placed, err)
+	}
+	if n := getNode(t, cs); n.Annotations[HeldAnnotation] != "op@2026-10-31T16:00:00Z" || n.Annotations[HeldReasonAnnotation] != "rejoined" {
+		t.Errorf("a held node's record was replaced: %v", n.Annotations)
+	}
+}
+
+// A burn-in gate's taint, under the key with another value, is not a hold:
+// the node is held, as HoldNode holds it.
+func TestHoldNodeUnlessHeldHoldsANodeTaintedWithAnotherValue(t *testing.T) {
+	cs := fake.NewClientset(gateNode([]corev1.Taint{{Key: UnverifiedTaint, Value: "burn-in", Effect: corev1.TaintEffectNoSchedule}}, nil))
+	placed, err := HoldNodeUnlessHeld(context.Background(), cs, "gpu1", "", "op", "rejoined", gateTime)
+	if err != nil || !placed {
+		t.Fatalf("hold = %t, %v, want it placed", placed, err)
+	}
+	if n := getNode(t, cs); len(n.Spec.Taints) != 1 || n.Spec.Taints[0].Value != "true" {
+		t.Errorf("taints = %+v, want the one taint with the value true", n.Spec.Taints)
+	}
+}
+
+// A hold someone places after the caller read the Node, which the caller's
+// update then conflicts with, is kept: the retry reads it and leaves it.
+func TestHoldNodeUnlessHeldKeepsAHoldPlacedDuringARetry(t *testing.T) {
+	cs := fake.NewClientset(gateNode(nil, nil))
+	raced := false
+	cs.PrependReactor("update", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if raced {
+			return false, nil, nil
+		}
+		raced = true
+		// Through the tracker: the clientset is locked while a reactor runs.
+		held := gateNode([]corev1.Taint{{Key: UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}},
+			map[string]string{HeldAnnotation: "alice@now", HeldReasonAnnotation: "replacing a failed GPU"})
+		if err := cs.Tracker().Update(corev1.SchemeGroupVersion.WithResource("nodes"), held, ""); err != nil {
+			t.Error(err)
+		}
+		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, "gpu1", errors.New("the object has been modified"))
+	})
+
+	placed, err := HoldNodeUnlessHeld(context.Background(), cs, "gpu1", "", "op", "rejoined", gateTime)
+	if err != nil || placed {
+		t.Fatalf("hold = %t, %v, want the other hold left alone", placed, err)
+	}
+	if n := getNode(t, cs); n.Annotations[HeldAnnotation] != "alice@now" || n.Annotations[HeldReasonAnnotation] != "replacing a failed GPU" {
+		t.Errorf("the hold placed during the retry was replaced: %v", n.Annotations)
+	}
+}

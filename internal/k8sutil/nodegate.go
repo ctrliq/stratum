@@ -134,23 +134,38 @@ func ReleaseNode(ctx context.Context, cs kubernetes.Interface, name, who string,
 // read, retried on a conflict. NoSchedule leaves running pods where they are.
 // Every other taint and annotation is left as it was.
 func HoldNode(ctx context.Context, cs kubernetes.Interface, name, who, reason string, now time.Time) error {
-	return HoldNodeWithUID(ctx, cs, name, "", who, reason, now)
+	_, err := holdNode(ctx, cs, name, "", false, who, reason, now)
+	return err
 }
 
-// HoldNodeWithUID is HoldNode for the Node the caller decided on: it refuses
-// with ErrNodeReplaced when the Node under the name is not the one with uid,
-// so a Node registered under the name since the caller read it is not held in
-// its place. An empty uid holds whichever Node carries the name.
-func HoldNodeWithUID(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, who, reason string, now time.Time) error {
+// HoldNodeUnlessHeld is HoldNode for the Node the caller decided on, for a
+// caller that must not replace a hold someone else placed. It refuses with
+// ErrNodeReplaced when the Node under the name is not the one with uid, so a
+// Node registered under the name since the caller read it is not held in its
+// place. A node that already carries the taint with the value true is left as
+// it is, with who held it and why, and placed is false; that is decided on
+// the read each update is made from, so a hold placed since the caller read
+// the Node is kept too.
+func HoldNodeUnlessHeld(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, who, reason string, now time.Time) (placed bool, err error) {
+	return holdNode(ctx, cs, name, uid, true, who, reason, now)
+}
+
+// errAlreadyHeld ends holdNode's update of a node it is to leave as it is.
+var errAlreadyHeld = errors.New("already held")
+
+func holdNode(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, unlessHeld bool, who, reason string, now time.Time) (bool, error) {
 	if err := ValidateNodeGateActor(who); err != nil {
-		return err
+		return false, err
 	}
 	if err := ValidateHoldReason(reason); err != nil {
-		return err
+		return false, err
 	}
 	_, err := updateNodeWithUIDOnConflict(ctx, cs, name, uid, func(n *corev1.Node) error {
 		hold := corev1.Taint{Key: UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}
 		if i := slices.IndexFunc(n.Spec.Taints, func(t corev1.Taint) bool { return hold.MatchTaint(&t) }); i >= 0 {
+			if unlessHeld && n.Spec.Taints[i].Value == hold.Value {
+				return errAlreadyHeld
+			}
 			n.Spec.Taints[i].Value = hold.Value
 		} else {
 			n.Spec.Taints = append(n.Spec.Taints, hold)
@@ -163,7 +178,10 @@ func HoldNodeWithUID(ctx context.Context, cs kubernetes.Interface, name string, 
 		n.Annotations[HeldReasonAnnotation] = strings.TrimSpace(reason)
 		return nil
 	})
-	return err
+	if errors.Is(err, errAlreadyHeld) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // updateNodeOnConflict reads the node, applies mutate, and updates it with the
