@@ -711,10 +711,14 @@ the same name refuse every other credential any change to it. Nobody else can
 add, change or remove the label, on a Node or through the Node's status. That
 includes a node's own credential, the user `system:node:<name>` its kubelet
 signs in as, and the ServiceAccount of a pod that may patch Nodes, such as
-cilium-operator's. A worker holds the credential of every pod that runs on it,
-so the policy is what keeps a worker whose credentials are stolen from drawing
-control-plane workloads to itself. Select a workload that must run only on
-control planes by this label.
+cilium-operator's. A worker holds the credential of every pod that runs on it.
+The policy refuses each of those credentials that lacks the permission it
+checks, so a worker whose credentials are stolen cannot use them to draw
+control-plane workloads to itself. A pod that can read an administrator's token
+is the exception: cilium-operator can read the dashboard's admin token, where
+one exists, and that token passes the policy.
+[Broad rights](../appendices/rbac-matrix.md#broad-rights) lists every such
+identity. Select a workload that must run only on control planes by this label.
 
 An administrator, bound to `cluster-admin` or in `system:masters`, holds the
 permission the policy checks, `label-control-plane` on `nodes.stratum.ciq.com`,
