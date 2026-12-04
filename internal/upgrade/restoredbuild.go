@@ -185,5 +185,5 @@ var restartConfigKeys = func(path string) ([]cluster.ConfigKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cluster.ConfigKeysIn(cfg, path)
+	return cluster.ConfigKeysIn(cfg), nil
 }

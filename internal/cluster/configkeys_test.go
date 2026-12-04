@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -172,14 +174,14 @@ func TestConfigKeysCoverEveryNewKey(t *testing.T) {
 	}
 }
 
-// TestConfigKeysTableIsWellFormed: every entry names its key, can tell whether
-// a config sets it and says what removing it costs, and each Since is a
+// TestConfigKeysTableIsWellFormed: every entry names its key and says what
+// removing it costs, and each Since is a
 // release tag, one per release line. A mistyped tag would otherwise count for
 // nothing and refuse every rollback of a config with the key.
 func TestConfigKeysTableIsWellFormed(t *testing.T) {
 	for _, k := range ConfigKeys() {
-		if k.Key == "" || k.Present == nil || k.Without == "" {
-			t.Errorf("configKeys entry %+v needs a Key, a Present and a Without", k)
+		if k.Key == "" || k.Without == "" {
+			t.Errorf("configKeys entry %+v needs a Key and a Without", k)
 		}
 		var lines []version.Release
 		for _, s := range k.Since {
@@ -197,33 +199,73 @@ func TestConfigKeysTableIsWellFormed(t *testing.T) {
 }
 
 func TestConfigKeysIn(t *testing.T) {
-	keys := func(doc string) []string {
+	load := func(doc string) *ClusterConfig {
 		t.Helper()
-		path := writeCfg(t, doc)
-		c, err := LoadConfig(path)
+		c, err := LoadConfig(writeCfg(t, doc))
 		if err != nil {
 			t.Fatal(err)
 		}
-		set, err := ConfigKeysIn(c, path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		return c
+	}
+	keys := func(c *ClusterConfig) []string {
 		var got []string
-		for _, k := range set {
+		for _, k := range ConfigKeysIn(c) {
 			got = append(got, k.Key)
 		}
 		return got
 	}
-	if got := keys("spec:\n  vip:\n    address: 10.0.0.20\n"); len(got) != 0 {
+	if got := keys(load("spec:\n  vip:\n    address: 10.0.0.20\n")); len(got) != 0 {
 		t.Errorf("a config without the block sets %v, want no tabled key", got)
 	}
 	// `bgp: false` is the bool every release reads.
-	if got := keys("spec:\n  vip:\n    address: 10.0.0.20\n    bgp: false\n"); len(got) != 0 {
+	if got := keys(load("spec:\n  vip:\n    address: 10.0.0.20\n    bgp: false\n")); len(got) != 0 {
 		t.Errorf("a config with bgp: false sets %v, want no tabled key", got)
 	}
 	block := "spec:\n  vip:\n    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      peers: [{address: 10.0.0.1, asn: 64500}]\n"
-	if got := keys(block); !slices.Equal(got, []string{"spec.vip.bgp"}) {
+	if got := keys(load(block)); !slices.Equal(got, []string{"spec.vip.bgp"}) {
 		t.Errorf("a config with a spec.vip.bgp block sets %v, want spec.vip.bgp", got)
+	}
+	// A key with no Present counts whatever its value: this build loads a
+	// null or bare spec.networkPolicy as no block, and a release that does
+	// not know the key refuses it all the same.
+	for _, doc := range []string{
+		"spec:\n  networkPolicy:\n    defaultDeny:\n      namespaces: [tenant-a]\n",
+		"spec:\n  networkPolicy: {}\n",
+		"spec:\n  networkPolicy: null\n",
+		"spec:\n  networkPolicy:\n",
+	} {
+		if got := keys(load(doc)); !slices.Equal(got, []string{"spec.networkPolicy"}) {
+			t.Errorf("%q sets %v, want spec.networkPolicy", doc, got)
+		}
+	}
+	if got := keys(&ClusterConfig{}); len(got) != 0 {
+		t.Errorf("a config built in code, with no file, sets %v, want no tabled key", got)
+	}
+}
+
+// TestInDocument: a key is found by its path whatever its value, in any
+// letter case, and beneath a list; a key of the same name elsewhere is not it.
+func TestInDocument(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc, key string
+		want           bool
+	}{
+		{"null", "spec:\n  networkPolicy: null\n", "spec.networkPolicy", true},
+		{"other case", "Spec:\n  NetworkPolicy: {}\n", "spec.networkPolicy", true},
+		{"beneath a list", "spec:\n  vip:\n    bgp:\n      peers:\n      - address: 10.0.0.1\n      - bfd: true\n", "spec.vip.bgp.peers.bfd", true},
+		{"absent", "spec:\n  vip:\n    address: 10.0.0.20\n", "spec.networkPolicy", false},
+		{"elsewhere", "spec:\n  network:\n    networkPolicy: x\n", "spec.networkPolicy", false},
+		{"empty file", "", "spec.networkPolicy", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var doc map[string]any
+			if err := yaml.Unmarshal([]byte(tc.doc), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if got := inDocument(doc, strings.Split(tc.key, ".")); got != tc.want {
+				t.Errorf("inDocument(%s) = %v, want %v", tc.key, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -24,13 +24,12 @@ type ConfigKey struct {
 	// that cuts the first release with the key, the first candidate included,
 	// to that release's tag.
 	Since []string
-	// Present reports whether a loaded config sets the key in a form the
-	// releases before Since refuse.
+	// Present, when set, reports whether a loaded config sets the key in a
+	// form the releases before Since refuse: for a key those releases read
+	// some values of, as they read spec.vip.bgp as a bool. Without it the key
+	// counts as set when the file has it, whatever its value, null included:
+	// a release that does not know the key refuses it as an unknown field.
 	Present func(*ClusterConfig) bool
-	// InFile, when set, also reports whether the file at path sets the key,
-	// for a key this build loads as unset when its value is null, which the
-	// releases before Since refuse all the same.
-	InFile func(path string) (bool, error)
 	// Without is what the node does once the key is removed, for the operator
 	// told to remove it.
 	Without string
@@ -54,8 +53,6 @@ var configKeys = []ConfigKey{
 	{
 		Key:     "spec.networkPolicy",
 		Since:   nil,
-		Present: func(c *ClusterConfig) bool { return c.Spec.NetworkPolicy != nil },
-		InFile:  HasNetworkPolicyKey,
 		Without: "nothing is denied between the namespaces it listed",
 	},
 }
@@ -63,23 +60,43 @@ var configKeys = []ConfigKey{
 // ConfigKeys returns the table.
 func ConfigKeys() []ConfigKey { return append([]ConfigKey(nil), configKeys...) }
 
-// ConfigKeysIn returns the keys of the table that c, loaded from the file at
-// path, sets.
-func ConfigKeysIn(c *ClusterConfig, path string) ([]ConfigKey, error) {
+// ConfigKeysIn returns the keys of the table that c sets.
+func ConfigKeysIn(c *ClusterConfig) []ConfigKey {
 	var set []ConfigKey
 	for _, k := range configKeys {
-		present := k.Present(c)
-		if !present && k.InFile != nil {
-			var err error
-			if present, err = k.InFile(path); err != nil {
-				return nil, err
-			}
+		present := inDocument(c.doc, strings.Split(k.Key, "."))
+		if k.Present != nil {
+			present = k.Present(c)
 		}
 		if present {
 			set = append(set, k)
 		}
 	}
-	return set, nil
+	return set
+}
+
+// inDocument reports whether doc has the key at path, whatever its value.
+// Keys match case-insensitively, as the strict decode does, and a list is
+// searched element by element, for a key beneath one.
+func inDocument(doc any, path []string) bool {
+	if len(path) == 0 {
+		return true
+	}
+	switch v := doc.(type) {
+	case map[string]any:
+		for k, child := range v {
+			if strings.EqualFold(k, path[0]) && inDocument(child, path[1:]) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if inDocument(child, path) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ReadBy reports whether release r reads the key. An entry of Since that is
