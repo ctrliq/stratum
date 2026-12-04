@@ -3,8 +3,9 @@
 #
 # A worker joins with the labels, taints and runtime handlers it declares, takes
 # no workloads behind its startup taint until a control plane releases it, and
-# cannot release itself. A restart that replaces or clears its labels removes
-# the ones it no longer declares from its Node, and leaves another writer's.
+# cannot release itself or mark itself a control plane. A restart that replaces
+# or clears its labels removes the ones it no longer declares from its Node, and
+# leaves another writer's.
 #
 # The startup taint is how a node that still has to pass a burn-in joins: the
 # taint goes on with the node's registration, so no pod lands there in the
@@ -85,6 +86,39 @@ assert_eq "…and it is not scheduled" "" "$held_on"
 self=$(on cp2 "$ROOT/bin/kubectl --kubeconfig $ROOT/kubeconfig/kubelet.kubeconfig taint node cp2 $TAINT:NoSchedule-" 2>&1 || true)
 assert_contains "NodeRestriction refuses the worker's own credential a taint edit" "not allowed to modify taints" "$self"
 if tainted; then pass "the worker is still tainted after its own attempt"; else fail "the worker's own credential removed its taint"; fi
+
+# --- the worker cannot mark itself a control plane ------------------------------
+# Workloads that must run only on control planes select the control-plane
+# label, so the worker's own credential must not set it, on the Node or through
+# its status: the stratum-node-control-plane-label policy refuses Stratum's
+# label, and NodeRestriction the Kubernetes role label. The API server enforces
+# the policy a moment after a control plane applies it, so the wait is a dry run
+# that leaves no label behind while the policy is not enforced yet.
+cp1_labels=$(on cp1 "$K get node cp1 -o jsonpath='{.metadata.labels}'" 2>/dev/null) || unreadable "cp1's labels"
+assert_contains "the control plane carries Stratum's control-plane label" '"stratum.ciq.com/control-plane":"true"' "$cp1_labels"
+assert_contains "…and the Kubernetes role label" '"node-role.kubernetes.io/control-plane":""' "$cp1_labels"
+KUBELET="$ROOT/bin/kubectl --kubeconfig $ROOT/kubeconfig/kubelet.kubeconfig"
+policy_refuses() {
+  local out
+  out=$(on cp2 "$KUBELET label node cp2 stratum.ciq.com/control-plane=true --dry-run=server" 2>&1 || true)
+  grep -qF stratum-node-control-plane-label <<<"$out"
+}
+wait_for "the control-plane label policy to refuse the worker" 300 policy_refuses ||
+  fail "the stratum-node-control-plane-label policy never refused the worker"
+self=$(on cp2 "$KUBELET label node cp2 stratum.ciq.com/control-plane=true" 2>&1 || true)
+assert_contains "the policy refuses the worker's own credential Stratum's control-plane label" "stratum-node-control-plane-label" "$self"
+# kubectl patch --subresource=status reads nodes/status first, which a
+# kubelet's credential may not, so the attempt PUTs the edited Node instead.
+self=$(on cp2 "$KUBELET get node cp2 -o json | sed 's|\"labels\": {|\"labels\": {\"stratum.ciq.com/control-plane\": \"true\",|' | $KUBELET replace --raw /api/v1/nodes/cp2/status -f -" 2>&1 || true)
+assert_contains "…and the same label through the Node's status" "stratum-node-control-plane-label" "$self"
+self=$(on cp2 "$KUBELET label node cp2 node-role.kubernetes.io/control-plane=" 2>&1 || true)
+assert_contains "NodeRestriction refuses the worker's own credential the role label" "is not allowed to modify labels" "$self"
+cp2_labels=$(labels) || unreadable "cp2's labels"
+if grep -qF -e '"stratum.ciq.com/control-plane"' -e '"node-role.kubernetes.io/control-plane"' <<<"$cp2_labels"; then
+  fail "the worker carries a control-plane label after its own attempts: $cp2_labels"
+else
+  pass "the worker carries no control-plane label"
+fi
 
 # --- release, and the pod runs --------------------------------------------------
 out=$(on cp1 "/dist/stratum node release cp2 --by inttest" 2>&1) || fail "stratum node release failed: $out"

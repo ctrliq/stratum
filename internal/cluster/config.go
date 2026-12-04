@@ -55,11 +55,14 @@ type ClusterConfig struct {
 	// path is the file LoadConfig read this from (even when it was missing and
 	// the config is pure defaults).
 	path string
+	// doc is that file's document as written, before defaults: which keys it
+	// sets, a null value included, for ConfigKeysIn. Nil for a missing file.
+	doc map[string]any
 }
 
 type Spec struct {
 	Network   Network    `json:"network,omitempty"`
-	VIP       VIP        `json:"vip,omitempty"`
+	VIP       VIPConfig  `json:"vip,omitempty"`
 	Storage   Storage    `json:"storage,omitempty"`
 	Operator  *bool      `json:"operator,omitempty"`  // HelmChart + manifest-deployer controller (default on)
 	Profile   string     `json:"profile,omitempty"`   // the node profile, by name; "" for none
@@ -69,6 +72,9 @@ type Spec struct {
 	SELinux   *bool      `json:"selinux,omitempty"`   // label Stratum's files for container-selinux (default on)
 	Dashboard *Dashboard `json:"dashboard,omitempty"`
 	Node      NodeSpec   `json:"node,omitempty"`
+	// NetworkPolicy is the cluster's default deny between namespaces, read by
+	// control planes only.
+	NetworkPolicy *NetworkPolicy `json:"networkPolicy,omitempty"`
 	// RuntimeClasses names the runtime handlers the cluster publishes a
 	// RuntimeClass for, read by control planes only.
 	RuntimeClasses []string `json:"runtimeClasses,omitempty"`
@@ -249,6 +255,18 @@ func (c *Cilium) CheckStack(dualStack bool) error {
 type Storage struct {
 	// Default StorageClass backend: "local-path" (default) or "none".
 	Default string `json:"default,omitempty"`
+}
+
+// validate refuses a spec.storage.default the engine does not know. Empty is
+// the unset marker defaults() replaces with local-path.
+func (s Storage) validate() error {
+	switch s.Default {
+	case "", addons.StorageLocalPath, addons.StorageNone:
+		return nil
+	}
+	return fmt.Errorf("default %q is not a storage backend: use %q or %q (earlier releases ran any value but %q "+
+		"as %q, with no default StorageClass, so %q keeps a running cluster as it is)",
+		s.Default, addons.StorageLocalPath, addons.StorageNone, addons.StorageLocalPath, addons.StorageNone, addons.StorageNone)
 }
 
 type Snapshot struct {
@@ -458,6 +476,9 @@ func parseConfigWithRead(path string, read func(string) ([]byte, error)) (*Clust
 	if err := yaml.UnmarshalStrict(b, c); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w (the config is strict — a misspelled key must fail, not silently do nothing)", path, err)
 	}
+	if err := yaml.Unmarshal(b, &c.doc); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
 	if c.Kind != "" && c.Kind != "ClusterConfig" {
 		return nil, nil, fmt.Errorf("%s: kind %q is not ClusterConfig", path, c.Kind)
 	}
@@ -465,14 +486,24 @@ func parseConfigWithRead(path string, read func(string) ([]byte, error)) (*Clust
 	// every other bad value in this file. It was a panic in defaults(), which
 	// has no error to return, so a typo crashed `stratum up` with a stack
 	// trace and crash-looped the unit.
-	if c.Spec.VIP.Address != "" && net.ParseIP(c.Spec.VIP.Address) == nil {
-		return nil, nil, fmt.Errorf("%s: spec.vip.address %q is not an IP address", path, c.Spec.VIP.Address)
+	if err := c.Spec.VIP.validate(); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.vip.%w", path, err)
 	}
 	if err := c.Spec.Network.Cilium.validate(); err != nil {
 		return nil, nil, fmt.Errorf("%s: spec.network.cilium.%w", path, err)
 	}
 	if err := c.Spec.Dashboard.validate(c.OperatorEnabled()); err != nil {
 		return nil, nil, fmt.Errorf("%s: spec.dashboard.%w", path, err)
+	}
+	if err := c.Spec.NetworkPolicy.validate(c.OperatorEnabled()); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.networkPolicy.%w", path, err)
+	}
+	// Refused here because nothing downstream would: the bundled local-path
+	// stack is staged only when the value is exactly local-path, so any other
+	// spelling leaves the cluster with no default StorageClass and, on a
+	// running cluster, has the operator remove the one it had.
+	if err := c.Spec.Storage.validate(); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.storage.%w", path, err)
 	}
 	// Refused here, as an error like every other bad value in this file,
 	// rather than passed through to the scheduled snapshot loop: its ticker
@@ -508,7 +539,7 @@ func (c *ClusterConfig) defaults() {
 	// resolveNetConfig tells "not set" from "set to the default", and the default
 	// is applied there.
 	if c.Spec.Storage.Default == "" {
-		c.Spec.Storage.Default = "local-path"
+		c.Spec.Storage.Default = addons.StorageLocalPath
 	}
 	if c.Spec.Snapshot.IntervalHours == 0 {
 		c.Spec.Snapshot.IntervalHours = version.SnapshotIntervalHours

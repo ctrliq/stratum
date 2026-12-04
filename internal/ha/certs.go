@@ -31,6 +31,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/clientcmd"
@@ -95,6 +96,16 @@ func recordedVIP() string {
 		return ""
 	}
 	return st.VIP.Address
+}
+
+// recordedVIPMode is how this control plane's node state announces the VIP,
+// "" when it recorded none or the state cannot be read.
+func recordedVIPMode() string {
+	st, err := nodestate.LoadState()
+	if err != nil {
+		return ""
+	}
+	return st.VIP.Mode()
 }
 
 // recordedProfile is the node profile this control plane's node state names,
@@ -566,6 +577,10 @@ type bundleMetadata struct {
 	// node state, "" when it recorded none: the authenticated copy of a fact
 	// a joining control plane must not take from its own config unchecked.
 	VIP string `json:"vip,omitempty"`
+	// VIPMode is how the cluster announces its VIP, "arp" or "bgp", "" with
+	// no VIP. Absent from a bundle an earlier stratum published, which
+	// leaves the joiner's own config in charge.
+	VIPMode string `json:"vipMode,omitempty"`
 	// Profile is the node profile the publishing control plane's node state
 	// names, "" for none, and nil when its node state could not be read: a
 	// joining control plane refuses a profile other than the cluster's before
@@ -636,6 +651,9 @@ type bundleGrant struct {
 	// none: the authenticated fact the join takes the cluster's API address
 	// from.
 	VIP string
+	// VIPMode is how the cluster announces that VIP, "" when the publisher
+	// did not say.
+	VIPMode string
 	// Generation is the publication's generation, 0 from a legacy flat-map
 	// bundle.
 	Generation uint64
@@ -701,6 +719,7 @@ func openGrant(sec *corev1.Secret, plaintext []byte, check func(bundleProfile) e
 		g.Published = parseEtcdEndpoints(strings.Join(md.EtcdEndpoints, ","))
 		g.CarriedKey = md.CarriesAtRestKey
 		g.VIP = md.VIP
+		g.VIPMode = md.VIPMode
 		g.Generation = md.Generation
 	}
 	return g, nil
@@ -831,10 +850,18 @@ func collectBundle(rotating bool) (map[string][]byte, error) {
 // stalled refuses the publication instead of overwriting the successor's
 // bundle with this node's snapshot.
 func UploadCerts(certKeyHex string, owner *metav1.OwnerReference, confirm func(context.Context) error) error {
-	return uploadCerts(certKeyHex, owner, false, false, confirm)
+	return uploadCerts(uploadClientset, certKeyHex, owner, false, false, confirm)
 }
 
-func uploadCerts(certKeyHex string, owner *metav1.OwnerReference, rotating, invalidateGrants bool, confirm func(context.Context) error) error {
+// UploadCertsWith is UploadCerts through cs, the credential of the person who
+// mints the grant, in place of this node's admin client.
+func UploadCertsWith(cs kubernetes.Interface, certKeyHex string, owner *metav1.OwnerReference, confirm func(context.Context) error) error {
+	return uploadCerts(func() (kubernetes.Interface, error) { return cs, nil }, certKeyHex, owner, false, false, confirm)
+}
+
+// uploadCerts calls client only after the local checks, so a node that is not
+// a control plane gets that refusal rather than a missing admin.conf.
+func uploadCerts(client func() (kubernetes.Interface, error), certKeyHex string, owner *metav1.OwnerReference, rotating, invalidateGrants bool, confirm func(context.Context) error) error {
 	if err := requireControlPlanePKI(rotating); err != nil {
 		return err
 	}
@@ -845,7 +872,7 @@ func uploadCerts(certKeyHex string, owner *metav1.OwnerReference, rotating, inva
 	if err != nil {
 		return err
 	}
-	cs, err := uploadClientset()
+	cs, err := client()
 	if err != nil {
 		return err
 	}
@@ -881,6 +908,7 @@ func uploadCerts(certKeyHex string, owner *metav1.OwnerReference, rotating, inva
 		env.Metadata.EtcdEndpoints = parseEtcdEndpoints(endpoints)
 		env.Metadata.CarriesAtRestKey = carriesKey
 		env.Metadata.VIP = recordedVIP()
+		env.Metadata.VIPMode = recordedVIPMode()
 		env.Metadata.Profile = recordedProfile()
 		b, err := json.Marshal(env)
 		if err != nil {
@@ -1077,24 +1105,7 @@ func GrantCertsReader(ctx context.Context, cs kubernetes.Interface) error {
 	// admission policy above admits only the two names, stratum's lease
 	// duration, and a holder that names the token, over nothing another run
 	// holds.
-	role := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: "stratum:certs-reader", Namespace: "kube-system"},
-		Rules: []rbacv1.PolicyRule{
-			{
-				APIGroups: []string{""}, Resources: []string{"secrets"},
-				ResourceNames: []string{certsSecret}, Verbs: []string{"get"},
-			},
-			{
-				APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
-				ResourceNames: slices.Clone(maintenanceLeaseNames),
-				Verbs:         []string{"delete", "get", "update"},
-			},
-			{
-				APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
-				Verbs: []string{"create"},
-			},
-		},
-	}
+	role := wantCertsReaderRole()
 	if _, err := cs.RbacV1().Roles("kube-system").Create(ctx, role, metav1.CreateOptions{}); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return err
@@ -1140,6 +1151,32 @@ func NarrowCertsReaderBinding(ctx context.Context, cs kubernetes.Interface) erro
 		return err
 	}
 	return nil
+}
+
+func wantCertsReaderRole() *rbacv1.Role {
+	return &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "stratum:certs-reader", Namespace: "kube-system"},
+		Rules: []rbacv1.PolicyRule{
+			{
+				APIGroups: []string{""}, Resources: []string{"secrets"},
+				ResourceNames: []string{certsSecret}, Verbs: []string{"get"},
+			},
+			{
+				APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
+				ResourceNames: slices.Clone(maintenanceLeaseNames),
+				Verbs:         []string{"delete", "get", "update"},
+			},
+			{
+				APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
+				Verbs: []string{"create"},
+			},
+		},
+	}
+}
+
+// RBAC is every Role and binding this package writes, as it writes them.
+func RBAC() []runtime.Object {
+	return []runtime.Object{wantCertsReaderRole(), wantCertsReaderBinding()}
 }
 
 func wantCertsReaderBinding() *rbacv1.RoleBinding {
@@ -1264,7 +1301,9 @@ func requireEtcdCA(files map[string][]byte) error {
 // renews the lease for its whole run, and its phase machinery pins what each
 // phase applied, so no per-write recheck here — the rotation engine owns the
 // fence and its resumability.
-func ReUploadCerts(certKeyHex string) error { return uploadCerts(certKeyHex, nil, true, true, nil) }
+func ReUploadCerts(certKeyHex string) error {
+	return uploadCerts(uploadClientset, certKeyHex, nil, true, true, nil)
+}
 
 // RekeySharedCerts replaces the shared bundle and removes all per-token
 // ciphertexts in one Secret update, so no previous certificate-key can still
@@ -1275,7 +1314,7 @@ func ReUploadCerts(certKeyHex string) error { return uploadCerts(certKeyHex, nil
 // calls between the take and the Secret write, and a lease lost while one of
 // them stalled must refuse the publication.
 func RekeySharedCerts(certKeyHex string, confirm func(context.Context) error) error {
-	return uploadCerts(certKeyHex, nil, false, true, confirm)
+	return uploadCerts(uploadClientset, certKeyHex, nil, false, true, confirm)
 }
 
 // stagedReplacements maps each old signing key in sharedCerts to the key a CA

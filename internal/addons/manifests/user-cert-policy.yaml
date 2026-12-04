@@ -1,0 +1,39 @@
+# Every field the apiserver defaults is spelled out: usercertpolicy.Ensure compares whole specs.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: stratum-user-cert-lifetime
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+      - apiGroups: ["certificates.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["certificatesigningrequests"]
+        scope: "*"
+  matchConditions:
+    - name: user-client-signer
+      expression: "object.spec.signerName == 'kubernetes.io/kube-apiserver-client'"
+  variables:
+    # usercertpolicy.Ensure writes the ConfigMap's maximum here: the apiserver can keep a stale param.
+    - name: max
+      expression: "2592000"
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{spec: Object.spec{expirationSeconds:
+          has(object.spec.expirationSeconds) && object.spec.expirationSeconds < variables.max
+          ? object.spec.expirationSeconds : variables.max}}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: stratum-user-cert-lifetime
+spec:
+  policyName: stratum-user-cert-lifetime

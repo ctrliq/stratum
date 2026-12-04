@@ -53,6 +53,136 @@ refuses rather than letting you find out afterwards.
 
 ### Changes awaiting release
 
+A worker that is reinstalled and joins again while its old Node is still
+registered is now held. Its certificate request already waited for you to
+approve it; when you do, the operator adds
+`stratum.ciq.com/unverified=true:NoSchedule` to the node, so it takes no new
+workloads until you run `stratum node release`. Before, such a node registered
+without its join's taints and only warned. A worker joining under a new name is
+not held. During an upgrade, a rejoined node is held once the operator
+that leads is an upgraded one. See
+[A reinstalled worker is held when it rejoins](../installation/configuration.md#a-reinstalled-worker-is-held-when-it-rejoins).
+
+A build of Stratum can give a worker join default taints, which a join that
+names no taint registers with; `stratum up --worker --no-default-taints` joins
+without them. Stratum itself sets none, so nothing changes for its own builds.
+See
+[Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers).
+
+On a control plane where firewalld runs, `stratum up` now prints a
+`WARN: firewalld:` line that names each interface, other than the one that
+holds the node IP, whose zone admits the API server port `6443/tcp` from any
+address. The line is a prompt to look, and the node starts either way. The
+installation docs gain firewalld zones that admit the API server and the
+other listeners on a node from the node subnet, the pod range and a
+management network only. See
+[When `stratum up` warns about the API server port](../installation/index.md#when-stratum-up-warns-about-the-api-server-port)
+and
+[Limit who can reach the API server](../installation/index.md#limit-who-can-reach-the-api-server).
+
+Every cluster has two user roles, ClusterRoles to bind to people:
+`stratum:operator-l2`, which reads most objects and can cordon, taint, drain,
+hold and release nodes, and `stratum:viewer`, which only reads. Neither can
+read Secrets, change RBAC, impersonate or exec into a pod, and the
+ValidatingAdmissionPolicy `stratum-node-maintenance` holds the node edits of
+`stratum:operator-l2` to the cordon, the hold annotations, and taints other
+than `NoExecute` and `node.kubernetes.io/out-of-service`.
+Bind the roles to a certificate's user name or group, and bind administrators
+to `cluster-admin`. See
+[User roles](../cluster-admin/hardening.md#user-roles). The operator applies
+them from the bundled stack `node-mark`.
+
+An access proxy can reach a cluster through the new ClusterRole
+`stratum:access-proxy`. Its agent acts by impersonation for the people you
+list, in the group `stratum:operators-l2` or `stratum:viewers`, and only for
+the requests `stratum:operator-l2` can make. The agent cannot act in
+`system:masters` or any other group, or for a ServiceAccount or a node. A
+listed person's own bindings apply too, so list only names that have no
+binding of their own. Under the CIS profile, the audit log names both the
+agent and the person. See
+[Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy).
+
+Only an administrator can now put `stratum.ciq.com/control-plane` on a Node,
+or change or remove it. The new ValidatingAdmissionPolicy
+`stratum-node-control-plane-label`, which every control plane puts in place,
+refuses every credential that lacks the permission `label-control-plane` on
+`nodes.stratum.ciq.com`, a node's own and that of a pod that may patch Nodes
+included. So a worker cannot use those credentials to pass itself off as a
+control plane to the workloads, upgrades and certificate rotations that select
+control planes by that label. A pod that can get an administrator's
+credential can still change the label. cilium-operator can, through the
+dashboard's admin token or a privileged DaemonSet in `kube-system`, and it can
+run on a worker. See
+[Broad rights](../appendices/rbac-matrix.md#broad-rights). To let a role of
+your own change the label, grant it that permission.
+The policy does not remove a label a node already set on itself. See
+[Control-plane labels](../cluster-admin/hardening.md#control-plane-labels) to
+check for one.
+
+`stratum node hold`, `stratum node release`, `stratum token create` and
+`stratum token list` act as the person who runs them, through `--kubeconfig`,
+else `KUBECONFIG`, else `~/.kube/config`, else the control plane's
+`admin.conf`. The API server checks the request against that person's role,
+and an API audit log, as the CIS profile writes, names them. Earlier releases
+acted through `super-admin.conf`, which RBAC does not check. Minting or listing
+tokens needs `cluster-admin`, and `stratum token create` refuses a kubeconfig
+for another cluster. `stratum token create` still runs as root on a control
+plane, so under `sudo`, name your own kubeconfig with `--kubeconfig`. Pass
+`--kubeconfig /var/lib/stratum/kubeconfig/super-admin.conf` only when RBAC
+itself is broken. See
+[Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node)
+and [Topologies](../installation/index.md#topologies).
+
+A build of Stratum can add a release guard, a check a node must pass before
+`stratum node release` releases it. Stratum itself adds none, so its own
+`release` is unchanged. Where a guard refuses a node or cannot check it,
+`release` changes nothing, and `--force` releases the node anyway and records
+who overrode the guard and what it said in the
+`stratum.ciq.com/release-forced` and `stratum.ciq.com/release-forced-reason`
+annotations. See
+[Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node).
+
+A control plane can announce the VIP over BGP with its own peering:
+`spec.vip.bgp` takes `localASN`, `peers` (address, `asn`, and optionally `port`
+and `multihop`), and optionally `routerID`, `sourceAddress`, `holdTime` and
+`keepaliveTime`. Only kube-vip's lease holder binds the VIP, on `lo`, and
+announces it as a /32. A control plane joining a cluster that announces its VIP
+differently from its own `spec.vip` is refused before any certificate is issued
+or etcd is touched.
+`bgp: true` alone, which never announced the VIP because kube-vip had no peers,
+is now refused at load, and `stratum upgrade` refuses to upgrade a control plane
+whose config still has it: remove `bgp: true` (both releases load the config
+without it), upgrade, then add the block. Without `spec.vip.bgp` nothing
+changes. An earlier release refuses a cluster config that carries the new
+block, so `stratum rollback` refuses to roll a control plane back onto one
+while its config has the block: remove `spec.vip.bgp` first. See
+[Announce the VIP over BGP](../cluster-admin/high-availability.md#announce-the-vip-over-bgp).
+
+An upgrade records the release it replaces in its backup set, and
+`stratum rollback` refuses a control plane whose config sets a key that release
+does not read, naming the key and both releases, instead of restoring a
+`stratum` that refuses the config on every start. A rollback onto a release
+that reads the key is not refused. A backup set that restores a release from
+before this one has no record, and is refused for any such key.
+
+With the operator on, a cluster now carries a minimal `CiliumNetworkPolicy`
+for each of its own services that it runs: CoreDNS, the `local-path`
+provisioner and the dashboard. They only
+add allows, so on their own they change no traffic. A new key,
+`spec.networkPolicy.defaultDeny.namespaces`, denies traffic to and from the
+pods in the namespaces it lists, apart from traffic within the namespace, DNS,
+the API server on port 6443, and traffic from the cluster's nodes, which
+carries the API server's calls and the kubelet's probes. Set it on every control plane and restart `stratum up` on each.
+Without the key nothing is denied. An earlier release refuses a cluster config
+that carries the new key, so `stratum rollback` refuses to roll a control plane
+back onto one while its config has the key: remove `spec.networkPolicy` first. A control plane rolled back to an earlier
+release deletes the policies once it leads the operator, so the default deny
+fails open after a rollback. The stack name `network-policy` is now taken:
+Stratum refuses to start while a directory of that name under the operator's
+manifests directory holds a manifest, so move your own stack to another name
+before you upgrade.
+See [Network policy](../networking-storage/index.md#network-policy).
+
 A control plane can take an encrypted *node-state bundle* beside each etcd
 snapshot: its PKI, `node.yaml`, `/etc/stratum` and its manifests, which a
 snapshot does not hold and a replacement control plane cannot start without.
@@ -258,3 +388,11 @@ every backup once across both stores, and the maintenance diagnostics — as
 one bounded read from the CLI, the Go API and MCP, and starts a node-owned
 publisher that records a summary of it every minute. See the
 [prepared release notes](backup-evidence.md).
+
+`spec.storage.default` now takes only `local-path` or `none`, and Stratum
+refuses a cluster config with any other value. Earlier releases accepted any
+value and ran every value but `local-path` as `none`, with no default
+StorageClass. `stratum upgrade` refuses a control plane whose config has such a
+value, before it changes anything: set `none` to keep the cluster as it runs,
+then upgrade. See
+[local-path is the default StorageClass](../networking-storage/index.md#local-path-is-the-default-storageclass).

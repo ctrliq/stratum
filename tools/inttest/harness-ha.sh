@@ -15,7 +15,12 @@
 #   HA_VIP      the VIP, outside docker's dynamic range on this network
 #   HA_IP_cpN   each node's fixed address
 # A check may set HA_POD_CIDR and HA_SERVICE_CIDR before ha_bring_up: cp1 takes
-# them as spec.network, and the joined nodes must inherit them.
+# them as spec.network, and the joined nodes must inherit them. It may set
+# HA_VIP_BGP to a spec.vip.bgp block (indented to sit under `vip:`), which
+# every control plane then announces the VIP with; bgp_peer_up starts the
+# router those sessions go to. And it may set HA_SPEC: further lines under
+# spec, indented as such, which every control plane's config takes, for a
+# setting each control plane must carry.
 set -euo pipefail
 
 : "${HA_PREFIX:?run through tools/inttest-run.sh}" "${HA_NODES:?}" "${HA_VIP:?}"
@@ -32,22 +37,25 @@ on() { local n=$1; shift; docker exec -i "$HA_PREFIX-$n" bash -c "$*"; }
 # `stratum up` detached. Flags are passed to the node as positional arguments,
 # never spliced into the command string, so a token cannot break the quoting.
 node_up() {
-  local n=$1 a worker='' vip='' net=''; shift
+  local n=$1 a worker='' vip='' net='' extra=''; shift
   for a in "$@"; do if [[ $a == --worker ]]; then worker=1; fi; done
   # A --worker reads only spec.network.nodeIP from its config and refuses the
   # rest: no vip, and none of the cluster-wide CIDRs either.
   if [[ -z $worker ]]; then
     vip="  vip:
     address: $HA_VIP"
+    if [[ -n ${HA_VIP_BGP:-} ]]; then vip+=$'\n'"$HA_VIP_BGP"; fi
     if [[ $n == cp1 && -n ${HA_POD_CIDR:-} ]]; then
       net=$'\n    podCIDR: '"$HA_POD_CIDR"$'\n    serviceCIDR: '"${HA_SERVICE_CIDR:-}"
     fi
+    extra=${HA_SPEC:-}
   fi
   on "$n" "mkdir -p /etc/stratum && cat > /etc/stratum/config.yaml" <<EOF
 spec:
   network:
     nodeIP: $(ip_of "$n")$net
 $vip
+$extra
 EOF
   docker exec -d "$HA_PREFIX-$n" bash -c '
     . /inttest/harness.sh; setup_cgroups
@@ -84,6 +92,63 @@ vip_holder() {
     if on "$n" "ip -o -4 addr show" 2>/dev/null | grep -q " $HA_VIP/"; then printf '%s' "$n"; return 0; fi
   done
 }
+
+# The BGP router check-vip-bgp-failover.sh announces the VIP to: FRR in a
+# container of its own on the nodes' network, at HA_PEER_IP.
+HA_PEER_IP=${HA_SUBNET:+$HA_SUBNET.5}
+HA_PEER_ASN=64500
+
+# bgp_peer_up LOCAL_ASN — start the router, peering with every node in
+# LOCAL_ASN. It forwards, so a node can reach the VIP through it, and sends
+# no ICMP redirects, so that path is not short-cut to the holder.
+# `no bgp ebgp-requires-policy` because FRR otherwise drops every eBGP route
+# it has no policy for, which is a router's job to configure, not the cluster's.
+bgp_peer_up() {
+  local asn=$1 n conf
+  conf="frr defaults traditional
+router bgp $HA_PEER_ASN
+ bgp router-id $HA_PEER_IP
+ no bgp ebgp-requires-policy
+ no bgp network import-check"
+  for n in $HA_NODES; do conf+=$'\n'" neighbor $(ip_of "$n") remote-as $asn"; done
+  docker run -d --privileged --name "$HA_PREFIX-peer" --hostname peer \
+    --network "$HA_PREFIX" --ip "$HA_PEER_IP" --platform "linux/$HA_ARCH" \
+    --entrypoint sleep "$HA_IMAGE" infinity >/dev/null
+  docker exec -i "$HA_PREFIX-peer" sh -c 'cat > /etc/frr/frr.conf' <<<"$conf"
+  docker exec "$HA_PREFIX-peer" sh -ec '
+    sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.eth0.send_redirects=0
+    mkdir -p /var/run/frr /var/log/frr && chown frr:frr /var/run/frr /var/log/frr /etc/frr/frr.conf
+    /usr/lib/frr/zebra -d
+    /usr/lib/frr/bgpd -d
+    for _ in $(seq 30); do vtysh -c "show version" >/dev/null 2>&1 && break; sleep 1; done
+    vtysh -f /etc/frr/frr.conf'
+}
+
+# bgp_route_via_peer NODE — make NODE reach the VIP the way a host in another
+# rack would: through the router, never by ARP. arp_ignore=1 stops the holder
+# answering ARP for the VIP (bound to lo), so if the VIP answers at all it is
+# because the router learned it over BGP.
+bgp_route_via_peer() {
+  on "$1" "sysctl -qw net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.accept_redirects=0 net.ipv4.conf.eth0.accept_redirects=0 &&
+    ip route replace $HA_VIP/32 via $HA_PEER_IP"
+}
+
+# bgp_nexthops — the next hops the router holds for the VIP's /32, one per
+# line, sorted: one line per control plane announcing it.
+bgp_nexthops() {
+  docker exec "$HA_PREFIX-peer" vtysh -c "show ip bgp $HA_VIP/32 json" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+hops = sorted({h["ip"] for p in d.get("paths", []) for h in p.get("nexthops", []) if h.get("ip")})
+print("\n".join(hops))
+'
+}
+
+# node_named IP — the node with that address, or nothing.
+node_named() { local n; for n in $HA_NODES; do [[ $(ip_of "$n") == "$1" ]] && { printf '%s' "$n"; return 0; }; done; }
 
 # ha_bring_up — cp1, then cp2 and cp3 joined THROUGH THE VIP, which is the
 # documented HA shape, and one that breaks when the join dials etcd on the

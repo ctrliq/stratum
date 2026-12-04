@@ -48,6 +48,7 @@ func github.com/ctrliq/stratum/pkg/cli.NodeAdminClientset() (k8s.io/client-go/ku
 func github.com/ctrliq/stratum/pkg/cli.PKIRotationCopies(name string) []string
 func github.com/ctrliq/stratum/pkg/cli.ProfileAPIServerArgs(p github.com/ctrliq/stratum/pkg/cli.Profile) ([]string, error)
 func github.com/ctrliq/stratum/pkg/cli.ReadTool(name string, description string) *github.com/modelcontextprotocol/go-sdk/mcp.Tool
+func github.com/ctrliq/stratum/pkg/cli.StampedComponents() []github.com/ctrliq/stratum/pkg/cli.Component
 func github.com/ctrliq/stratum/pkg/cli.StampedVersions() github.com/ctrliq/stratum/pkg/cli.ComponentVersions
 func github.com/ctrliq/stratum/pkg/cli.TLSCipherSuites() []string
 func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceMaxBytes(maxBytes int64) github.com/ctrliq/stratum/pkg/cli.BackupEvidenceOption
@@ -56,6 +57,8 @@ func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceMaxTime(maxTime time.Du
 func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceNode(node string) github.com/ctrliq/stratum/pkg/cli.BackupEvidenceOption
 func github.com/ctrliq/stratum/pkg/cli.WithClusterStacks(stacks ...github.com/ctrliq/stratum/pkg/cli.ClusterStack) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithComponentVersions(v github.com/ctrliq/stratum/pkg/cli.ComponentVersions) github.com/ctrliq/stratum/pkg/cli.Option
+func github.com/ctrliq/stratum/pkg/cli.WithDefaultJoinTaints(taints ...string) github.com/ctrliq/stratum/pkg/cli.Option
+func github.com/ctrliq/stratum/pkg/cli.WithNodeReleaseGuard(g github.com/ctrliq/stratum/pkg/cli.NodeReleaseGuard) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithProfiles(ps ...github.com/ctrliq/stratum/pkg/cli.Profile) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithStacks(f github.com/ctrliq/stratum/pkg/cli.StackFunc) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithToolSets(sets ...github.com/ctrliq/stratum/pkg/cli.ToolSet) github.com/ctrliq/stratum/pkg/cli.Option
@@ -80,12 +83,15 @@ type github.com/ctrliq/stratum/pkg/cli.BackupRemoteCatalog struct{Copies []githu
 type github.com/ctrliq/stratum/pkg/cli.ClusterStack struct{Name string; Render func(context.Context, github.com/ctrliq/stratum/pkg/cli.ClusterStackContext) (map[string][]byte, error); Observe func(context.Context, github.com/ctrliq/stratum/pkg/cli.ClusterStackContext, github.com/ctrliq/stratum/pkg/cli.ClusterStackOutcome)}
 type github.com/ctrliq/stratum/pkg/cli.ClusterStackContext struct{Config *k8s.io/client-go/rest.Config}
 type github.com/ctrliq/stratum/pkg/cli.ClusterStackOutcome struct{Files []string; Held bool; Err error; Pruned bool}
+type github.com/ctrliq/stratum/pkg/cli.Component struct{Name string; Version string}
 type github.com/ctrliq/stratum/pkg/cli.ComponentVersions struct{Containerd string; Runc string; KubeVip string; Cilium string; CoreDNS string; Konnectivity string}
 type github.com/ctrliq/stratum/pkg/cli.ErrExitCode struct{Code int}
 type github.com/ctrliq/stratum/pkg/cli.ErrUsage struct{<private>}
 type github.com/ctrliq/stratum/pkg/cli.NodeEnv struct{Out io.Writer; Clientset k8s.io/client-go/kubernetes.Interface}
 type github.com/ctrliq/stratum/pkg/cli.NodeLayout struct{ConfDir string; DataDir string; PKIDir string; KubeconfigDir string; K8sConfigDir string; StaticPodDir string; KubeletConfig string; AdminConf string; SuperAdminConf string; BinDir string; ContainerdConfig string; ContainerdConfinedSinceStamp string; SELinuxLabelStamp string; EtcdDataDir string}
 type github.com/ctrliq/stratum/pkg/cli.NodeOperation[In any] func(ctx context.Context, env github.com/ctrliq/stratum/pkg/cli.NodeEnv, in In) (github.com/ctrliq/stratum/pkg/cli.NodeResult, error)
+type github.com/ctrliq/stratum/pkg/cli.NodeReleaseContext struct{Node string; UID k8s.io/apimachinery/pkg/types.UID; Config *k8s.io/client-go/rest.Config}
+type github.com/ctrliq/stratum/pkg/cli.NodeReleaseGuard func(context.Context, github.com/ctrliq/stratum/pkg/cli.NodeReleaseContext) (refusal string, err error)
 type github.com/ctrliq/stratum/pkg/cli.NodeResult struct{Next string; Warnings []string}
 type github.com/ctrliq/stratum/pkg/cli.Option func(*github.com/ctrliq/stratum/pkg/cli.rootConfig)
 type github.com/ctrliq/stratum/pkg/cli.Profile struct{Name string; APIServerFlags []github.com/ctrliq/stratum/pkg/cli.ProfileFlag; KubeletSettings []github.com/ctrliq/stratum/pkg/cli.ProfileSetting; ConfigFiles []github.com/ctrliq/stratum/pkg/cli.ProfileFile; SharedSecrets []github.com/ctrliq/stratum/pkg/cli.ProfileSecret; Sysctls []string; RequiresOperator bool; RequiresSELinux bool; KubeletServerTLSBootstrap bool; DisableNodeShell bool}
