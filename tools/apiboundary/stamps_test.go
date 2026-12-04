@@ -152,7 +152,7 @@ func TestLinkStampsReachTheRunningBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "-s", "-f", "Makefile", "-f", printFlags,
-		"guard-link-flags", "HOST_ARCH="+runtime.GOARCH, "VERSION=guard-release", "BUILD_ID=guard-build",
+		"guard-link-flags", "HOST_ARCH="+runtime.GOARCH, "VERSION=guard-release", "RELEASE_BUILD=yes", "BUILD_ID=guard-build",
 		"kubernetes_version=1.91.1", "etcd_version=3.91.2", "containerd_version=2.91.3", "runc_version=1.91.4")
 	cmd.Dir = moduleRoot
 	flags, err := cmd.CombinedOutput()
@@ -200,6 +200,13 @@ func TestLinkStampsReachTheRunningBinary(t *testing.T) {
 		if got := components[name]; got != want {
 			t.Errorf("%s version = %q, want link stamp %q", name, got, want)
 		}
+	}
+	// The release-build stamp reaches it too: without it the binary would not
+	// answer for the release it is, and a rollback onto it would be refused.
+	cmd = exec.CommandContext(ctx, binary, "version", "--engine")
+	out, err = cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "guard-release" {
+		t.Errorf("engine release = %q, error %v; want guard-release", out, err)
 	}
 	cmd = exec.CommandContext(ctx, binary, "version", "--build")
 	out, err = cmd.CombinedOutput()

@@ -7,7 +7,9 @@
 # pods), an induced gate failure auto-rolling the whole node back — also when
 # the failing run is the resume of a killed one — and `stratum rollback`
 # recovering a node whose kubelet is crash-looping, then sticking across a
-# supervisor restart.
+# supervisor restart. Also that the upgrade records in its backup set the
+# engine release of the stratum it backed up, and that the rollback is refused
+# while the config sets a key no release reads, and goes through without it.
 #
 # The "newer" upgrade binary is manufactured from /dist/stratum itself: a
 # same-length patch of the stamped K8sVersion in the ELF (which also bumps the
@@ -294,6 +296,67 @@ wait_for "containerd restarted by the supervisor after the upgrade" 120 containe
 assert_eq "the restarted CRI serves the installed containerd" "$DISK_CONTAINERD" "$(cri_version)"
 wait_for "node Ready after the containerd restart" 300 sh -c "$K get node $node --no-headers | grep -vq NotReady"
 pass "(a) containerd is the installed version and restartable after the upgrade"
+
+# --- (g) the backup set records the build it restores; rollback checks the config --
+# The upgrade asks the stratum it backed up, with `version --engine`, which
+# engine release it is, and records the answer in the set. The backup is the
+# packaged /dist/stratum, so the record must be that binary's own answer: the
+# release tag from a release build, the stamp marked "+unreleased" from any
+# other, which is what a build of an untagged commit is.
+ENGINE=$(/dist/stratum version --engine)
+[[ -n $ENGINE ]] || { fail "/dist/stratum does not answer version --engine"; done_testing; exit 1; }
+BAK=$(find "$(dirname "$STRATUM")" -maxdepth 1 -name "$(basename "$STRATUM").bak-*" | sort | tail -1)
+[[ -n $BAK ]] || { fail "the upgrade left no stratum backup"; done_testing; exit 1; }
+SET=${BAK##*.bak-}
+assert_eq "the backup is the packaged stratum" "$OLD_STRATUM_SHA" "$(sha "$BAK")"
+assert_eq "the backup answers as the packaged stratum does" "$ENGINE" "$("$BAK" version --engine)"
+RECORD=$ROOT/upgrade/build-bak-$SET
+if [[ -f $RECORD ]]; then
+  assert_eq "backup set $SET records the build it restores" "$ENGINE" \
+    "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["engineVersion"])' "$RECORD")"
+  assert_eq "the record is root-only" 600 "$(stat -c %a "$RECORD")"
+else
+  fail "backup set $SET has no record of the build it restores ($RECORD)"
+fi
+
+# The config is strict, so a control plane is not rolled back onto a stratum
+# that does not read a key its config sets: it would never start again.
+# spec.vip.bgp is the one such key and no release reads it yet, so the rollback
+# is refused whatever the set restores, before anything is restored. The block
+# is the smallest one that loads: a local ASN and one peer, no VIP address.
+# This cluster started with no --config, so it restarts on the default path,
+# which nothing reads again until the supervisor is next started: the file is
+# gone before the rollback below hands over.
+CONFIG=/etc/stratum/config.yaml
+if [[ -e $CONFIG ]]; then fail "$CONFIG already exists; this check expects a cluster started without one"; done_testing; exit 1; fi
+mkdir -p "$(dirname "$CONFIG")"
+printf 'spec:\n  vip:\n    bgp:\n      localASN: 64512\n      peers: [{address: 192.0.2.1, asn: 64500}]\n' >"$CONFIG"
+INSTALLED_SHA=$(sha "$STRATUM")
+UPGRADED_KUBELET_SHA=$(sha "$ROOT/bin/kubelet")
+UPGRADED_SUM=$(manifests_sum)
+if out=$("$STRATUM" rollback --soak 5 2>&1); then
+  rm -f "$CONFIG"
+  echo "$out" | tail -20
+  fail "rollback went ahead with a spec.vip.bgp block in the config"
+  done_testing; exit 1
+fi
+rm -f "$CONFIG"
+assert_contains "the refusal names the config" "--config $CONFIG" "$out"
+assert_contains "the refusal names the key and what reads it" "sets spec.vip.bgp (read by no release yet)" "$out"
+case $ENGINE in
+  *+unreleased) assert_contains "the refusal names the recorded build, which is not a release" \
+    "records the build this rollback restores as \"$ENGINE\", which is not a release version" "$out" ;;
+  *) assert_contains "the refusal names the release it would restore" \
+    "the build this rollback restores, $ENGINE, does not read that" "$out" ;;
+esac
+assert_contains "the refusal names the fix" "Remove spec.vip.bgp from the file" "$out"
+assert_contains "the refusal changed nothing" "nothing was changed" "$out"
+assert_eq "refused rollback left the installed stratum" "$INSTALLED_SHA" "$(sha "$STRATUM")"
+assert_eq "refused rollback left the kubelet" "$UPGRADED_KUBELET_SHA" "$(sha "$ROOT/bin/kubelet")"
+assert_eq "refused rollback left the manifests" "$UPGRADED_SUM" "$(manifests_sum)"
+if supervisor_on_installed; then pass "refused rollback left the supervisor running"; else fail "the supervisor is gone after a refused rollback"; fi
+pass "(g) the set records $ENGINE; a rollback with spec.vip.bgp in the config is refused untouched"
+# Without the key the same rollback goes through: (d) below runs it.
 
 # --- (d) stratum rollback of a crash-looping kubelet, sticking across a restart --
 # The node an interrupted upgrade leaves behind can have a kubelet

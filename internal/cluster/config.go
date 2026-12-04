@@ -55,6 +55,9 @@ type ClusterConfig struct {
 	// path is the file LoadConfig read this from (even when it was missing and
 	// the config is pure defaults).
 	path string
+	// doc is that file's document as written, before defaults: which keys it
+	// sets, a null value included, for ConfigKeysIn. Nil for a missing file.
+	doc map[string]any
 }
 
 type Spec struct {
@@ -460,6 +463,9 @@ func parseConfigWithRead(path string, read func(string) ([]byte, error)) (*Clust
 	}
 	if err := yaml.UnmarshalStrict(b, c); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w (the config is strict — a misspelled key must fail, not silently do nothing)", path, err)
+	}
+	if err := yaml.Unmarshal(b, &c.doc); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if c.Kind != "" && c.Kind != "ClusterConfig" {
 		return nil, nil, fmt.Errorf("%s: kind %q is not ClusterConfig", path, c.Kind)

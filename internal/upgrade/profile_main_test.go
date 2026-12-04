@@ -21,7 +21,9 @@ import (
 // names that no longer exists would refuse every controller upgrade a test
 // drives. A test of the guard swaps in the command lines it wants. Its load of
 // each restart --config still reads the files tests name, but not this host's
-// default config, which a test cannot put a value in. Likewise a
+// default config, which a test cannot put a value in. An installed stratum is
+// a stand-in file here, never a binary to run and ask for its version; a test
+// of the record says what it would answer. Likewise a
 // dry run's supervisor handoff preview asks systemd about this host's own
 // stratum unit; here no systemd runs the supervisor, unless a test says so.
 // And the record of a supervisor the handoff cannot replace is kept out of
@@ -38,13 +40,14 @@ func TestMain(m *testing.M) {
 		}
 		return load(path)
 	}
-	newKeys := restartConfigNewKeys
-	restartConfigNewKeys = func(path string) ([]newConfigKey, error) {
+	keys := restartConfigKeys
+	restartConfigKeys = func(path string) ([]cluster.ConfigKey, error) {
 		if path == cluster.DefaultConfigPath {
 			return nil, nil
 		}
-		return newKeys(path)
+		return keys(path)
 	}
+	engineVersionOf = func(string) string { return "" }
 	// Not created here: the lock tests' helper processes run TestMain too and
 	// are killed, so a directory made up front would outlive them. A test
 	// that writes the record makes it.
