@@ -40,6 +40,11 @@ const (
 	nodeClientRequestedAnnotation = "stratum.ciq.com/requested-node"
 )
 
+// nodeClientApproveReason is the reason on an approval this operator gave. It
+// approves only an unregistered name, so an approval with another reason, of
+// a CSR made while its node was registered, was a person's.
+const nodeClientApproveReason = "StratumNodeClientApprove"
+
 func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, now time.Time) {
 	ctx, cancel := context.WithTimeout(parent, nodeClientPassTimeout)
 	defer cancel()
@@ -96,7 +101,7 @@ func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, no
 		}
 		switch verdict {
 		case approve:
-			decideCSR(ctx, cs, csr, certv1.CertificateApproved, "StratumNodeClientApprove",
+			decideCSR(ctx, cs, csr, certv1.CertificateApproved, nodeClientApproveReason,
 				"bootstrap node-client CSR for an unregistered node name, validated by stratum-operator")
 			log.Printf("stratum-operator: approved node-client CSR %s: %s -> node %s", csr.Name, csr.Spec.Username, name)
 		case deny:

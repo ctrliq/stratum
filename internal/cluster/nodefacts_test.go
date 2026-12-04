@@ -163,6 +163,74 @@ func TestWorkerJoinSavesItsNodeFacts(t *testing.T) {
 	}
 }
 
+// A build's default taints apply only to a join that names no taint, from its
+// flags or its file; a join that names one registers with exactly its own.
+func TestJoinNodeSpecDefaultTaints(t *testing.T) {
+	const hold, own = "stratum.ciq.com/unverified=true:NoSchedule", "dedicated=ml:NoSchedule"
+	for name, tc := range map[string]struct {
+		file, flags NodeSpec
+		defaults    []string
+		want        []string
+	}{
+		"no defaults":         {},
+		"defaults":            {defaults: []string{hold}, want: []string{hold}},
+		"a flag taint":        {flags: NodeSpec{Taints: []string{own}}, defaults: []string{hold}, want: []string{own}},
+		"a file taint":        {file: NodeSpec{Taints: []string{own}}, defaults: []string{hold}, want: []string{own}},
+		"labels alone":        {flags: NodeSpec{Labels: map[string]string{"zone": "a"}}, defaults: []string{hold}, want: []string{hold}},
+		"no taints, no build": {flags: NodeSpec{Labels: map[string]string{"zone": "a"}}},
+	} {
+		got, err := JoinNodeSpec(tc.file, tc.flags, tc.defaults)
+		if err != nil || !reflect.DeepEqual(got.Taints, tc.want) {
+			t.Errorf("%s: JoinNodeSpec taints = %v, %v; want %v", name, got.Taints, err, tc.want)
+		}
+	}
+	defaults := []string{hold}
+	got, _ := JoinNodeSpec(NodeSpec{}, NodeSpec{}, defaults)
+	got.Taints[0] = "changed"
+	if defaults[0] != hold {
+		t.Error("the join's taints share the build's default slice")
+	}
+	if _, err := JoinNodeSpec(NodeSpec{}, NodeSpec{}, []string{"dedicated"}); err == nil {
+		t.Error("JoinNodeSpec accepted a default taint with no effect")
+	}
+	if err := ValidateDefaultJoinTaints([]string{"dedicated"}); err == nil || !strings.Contains(err.Error(), "default join taints") {
+		t.Errorf("ValidateDefaultJoinTaints = %v, want the default join taints refused", err)
+	}
+	if err := ValidateDefaultJoinTaints(nil); err != nil {
+		t.Errorf("ValidateDefaultJoinTaints(nil) = %v", err)
+	}
+}
+
+// A join that names no taint saves the build's default taints as it saves an
+// operator's, with the check that its Node carries them; a join that names one
+// saves only its own.
+func TestWorkerJoinSavesTheDefaultTaints(t *testing.T) {
+	const hold = "stratum.ciq.com/unverified=true:NoSchedule"
+	for name, tc := range map[string]struct {
+		node NodeSpec
+		want []string
+	}{
+		"none named": {want: []string{hold}},
+		"one named":  {node: NodeSpec{Taints: []string{"dedicated=ml:NoSchedule"}}, want: []string{"dedicated=ml:NoSchedule"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			redirectJoinDirs(t)
+			stubJoinHost(t, "gpu-1", "10.80.0.5", []byte("-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n"))
+			recordTrust(t)
+			if _, err := PrepareWorker(context.Background(), WorkerOptions{
+				Server: "https://cp:6443", Token: "abcdef.0123456789abcdef", CAHash: "sha256:aa",
+				Node: tc.node, DefaultTaints: []string{hold},
+			}); err != nil {
+				t.Fatalf("PrepareWorker = %v", err)
+			}
+			st := mustLoadState(t)
+			if !reflect.DeepEqual(st.NodeTaints, tc.want) || !st.NodeTaintsCheckPending {
+				t.Errorf("saved taints %v (check pending %t), want %v with the check pending", st.NodeTaints, st.NodeTaintsCheckPending, tc.want)
+			}
+		})
+	}
+}
+
 // A join refuses a bad or uninstalled spec.node before it touches the host:
 // the host-preparation and directory seams fail the test if reached.
 func TestWorkerJoinRefusesBadNodeFactsBeforeTheHost(t *testing.T) {

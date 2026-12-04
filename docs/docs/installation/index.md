@@ -584,7 +584,10 @@ sudo /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token
 The operator denies a request whose join token has expired or been deleted.
 Rejoin that machine with a new token. To reuse the name of a rebuilt machine, or
 to approve requests on a cluster without the operator, see
-[Reusing a node name](configuration.md#reusing-a-node-name).
+[Reusing a node name](configuration.md#reusing-a-node-name). A rebuilt machine
+whose old Node is still registered is held once you approve its request, and
+takes no new workloads until you release it; see
+[A reinstalled worker is held when it rejoins](configuration.md#a-reinstalled-worker-is-held-when-it-rejoins).
 
 ## If `stratum up` fails
 
