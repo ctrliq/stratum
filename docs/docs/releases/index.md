@@ -75,6 +75,18 @@ binding of their own. Under the CIS profile, the audit log names both the
 agent and the person. See
 [Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy).
 
+Only an administrator can now put `stratum.ciq.com/control-plane` on a Node,
+or change or remove it. The new ValidatingAdmissionPolicy
+`stratum-node-control-plane-label`, which every control plane puts in place,
+refuses every other credential, a node's own and that of a pod that may patch Nodes
+included. So a worker cannot pass itself off as a control plane to the
+workloads, upgrades and certificate rotations that select control planes by
+that label. To let a role of your own change the label, grant it the
+permission `label-control-plane` on `nodes.stratum.ciq.com`.
+The policy does not remove a label a node already set on itself. See
+[Control-plane labels](../cluster-admin/hardening.md#control-plane-labels) to
+check for one.
+
 `stratum node hold`, `stratum node release`, `stratum token create` and
 `stratum token list` act as the person who runs them, through `--kubeconfig`,
 else `KUBECONFIG`, else `~/.kube/config`, else the control plane's

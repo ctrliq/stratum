@@ -40,6 +40,9 @@ import (
 // --cluster` orders control planes first by the label, and tracks which nodes
 // are done by the annotation.
 const (
+	// ControlPlaneLabel marks a control plane for stratum and for workloads
+	// that must run only on one. Only an admin can change it: the
+	// ControlPlaneLabelPolicy admission policy refuses everyone else.
 	ControlPlaneLabel = "stratum.ciq.com/control-plane"
 	// KubernetesControlPlaneLabel is the role label Kubernetes tooling reads,
 	// with the empty value kubeadm gives it. kubectl shows it as the node's
@@ -103,6 +106,12 @@ const UninstalledAnnotation = "stratum.ciq.com/uninstalled"
 // (internal/addons/manifests/node-mark-policy.yaml). The operator acts on a
 // mark only while both are in place.
 const NodeMarkPolicy = "stratum-node-uninstall-mark"
+
+// ControlPlaneLabelPolicy names the ValidatingAdmissionPolicy, and its
+// binding, that let only an admin change ControlPlaneLabel
+// (internal/addons/manifests/control-plane-label-policy.yaml). Every control
+// plane's supervisor puts them in place.
+const ControlPlaneLabelPolicy = "stratum-node-control-plane-label"
 
 // JoinFencePolicy names the ValidatingAdmissionPolicy, and its binding, that
 // hold a control-plane join token to its own maintenance fence

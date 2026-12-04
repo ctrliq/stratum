@@ -1,0 +1,56 @@
+# Only an admin may mark a Node a control plane. `stratum up` labels each
+# control plane stratum.ciq.com/control-plane=true with admin.conf, and the
+# operator, cluster upgrades, CA rotation and workloads that must run only on
+# control planes trust that label. NodeRestriction keeps only a node's own
+# credential off labels under kubernetes.io and k8s.io, and a worker holds more
+# than its own credential: the token of every pod that runs on it, such as
+# cilium-operator's, which may patch Nodes. So nobody may add, change or remove
+# the label, on a Node or through its status (the API server keeps a label
+# change sent to nodes/status), unless they hold the marker permission
+# label-control-plane on nodes.stratum.ciq.com, as an admin's wildcard does.
+#
+# Every control plane's supervisor puts this policy in place and restores it,
+# with the operator on or off, since `stratum certs rotate-ca --cluster` and
+# `stratum upgrade --cluster` trust the label either way. The supervisor
+# rewrites a spec that differs from this one, so every field the apiserver
+# defaults is spelled out.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stratum-node-control-plane-label
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["nodes", "nodes/status"]
+        scope: "*"
+  variables:
+    - name: key
+      expression: "'stratum.ciq.com/control-plane'"
+    - name: label
+      expression: "object.metadata.?labels.orValue({})[?variables.key]"
+    - name: oldLabel
+      expression: >-
+        oldObject == null ? optional.none() : oldObject.metadata.?labels.orValue({})[?variables.key]
+  validations:
+    - expression: >-
+        variables.label == variables.oldLabel ||
+        authorizer.group('stratum.ciq.com').resource('nodes').check('label-control-plane').allowed()
+      reason: Forbidden
+      message: >-
+        only an admin may add, change or remove the stratum.ciq.com/control-plane label on a Node;
+        a role of your own needs the permission label-control-plane on nodes.stratum.ciq.com
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stratum-node-control-plane-label
+spec:
+  policyName: stratum-node-control-plane-label
+  validationActions: [Deny]
