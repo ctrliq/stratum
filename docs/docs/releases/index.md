@@ -79,9 +79,17 @@ than `NoExecute` and `node.kubernetes.io/out-of-service`.
 Bind the roles to a certificate's user name or group, and bind administrators
 to `cluster-admin`. See
 [User roles](../cluster-admin/hardening.md#user-roles). The operator applies
-them from a new bundled stack, `user-roles`: a control plane whose
-`/var/lib/stratum/manifests/user-roles/` holds files Stratum did not stage
-refuses to start, naming them, until they move to a directory of their own.
+them from the bundled stack `node-mark`.
+
+An access proxy can reach a cluster through the new ClusterRole
+`stratum:access-proxy`. Its agent acts by impersonation for the people you
+list, in the group `stratum:operators-l2` or `stratum:viewers`, and only for
+the requests `stratum:operator-l2` can make. The agent cannot act in
+`system:masters` or any other group, or for a ServiceAccount or a node. A
+listed person's own bindings apply too, so list only names that have no
+binding of their own. Under the CIS profile, the audit log names both the
+agent and the person. See
+[Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy).
 
 `stratum node hold`, `stratum node release`, `stratum token create` and
 `stratum token list` act as the person who runs them, through `--kubeconfig`,
@@ -112,6 +120,24 @@ changes. An earlier release refuses a cluster config that carries the new
 block, so `stratum rollback` refuses to roll a control plane back while its
 config has one: remove `spec.vip.bgp` first. See
 [Announce the VIP over BGP](../cluster-admin/high-availability.md#announce-the-vip-over-bgp).
+
+With the operator on, a cluster now carries a minimal `CiliumNetworkPolicy`
+for each of its own services that it runs: CoreDNS, the `local-path`
+provisioner and the dashboard. They only
+add allows, so on their own they change no traffic. A new key,
+`spec.networkPolicy.defaultDeny.namespaces`, denies traffic to and from the
+pods in the namespaces it lists, apart from traffic within the namespace, DNS,
+the API server on port 6443, and traffic from the cluster's nodes, which
+carries the API server's calls and the kubelet's probes. Set it on every control plane and restart `stratum up` on each.
+Without the key nothing is denied. An earlier release refuses a cluster config
+that carries the new key, so `stratum rollback` refuses a control plane while
+its config has it: remove `spec.networkPolicy` first. A control plane rolled back to an earlier
+release deletes the policies once it leads the operator, so the default deny
+fails open after a rollback. The stack name `network-policy` is now taken:
+Stratum refuses to start while a directory of that name under the operator's
+manifests directory holds a manifest, so move your own stack to another name
+before you upgrade.
+See [Network policy](../networking-storage/index.md#network-policy).
 
 A control plane can take an encrypted *node-state bundle* beside each etcd
 snapshot: its PKI, `node.yaml`, `/etc/stratum` and its manifests, which a

@@ -70,6 +70,7 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `dashboard.tlsSecretName` | none: a certificate from the dashboard CA | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.enableNodeShell` | `true`; a profile can make it `false` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.tokenSecrets` | `true` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
+| `networkPolicy.defaultDeny.namespaces` | none: no default deny; 1 to 64 namespaces; read on control planes | [Network policy](../networking-storage/index.md#network-policy) |
 | `node.labels` | none | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
 | `node.runtimeHandlers` | none: pods run under runc | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
 | `node.taints` | none | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
@@ -82,6 +83,9 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `snapshots.s3` | none | [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
 
 ## Kubernetes objects and labels
+
+For the rights each ServiceAccount, Role and binding grants, see
+[Identities and RBAC](rbac-matrix.md).
 
 | Name | Kind | See |
 |---|---|---|
@@ -98,8 +102,10 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `stratum-join-maintenance-fence` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding | [The join token's maintenance fence](../cluster-admin/hardening.md#the-join-tokens-maintenance-fence) |
 | `stratum-upgrade-<node>` | Job, in `kube-system` | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum.ciq.com/upgrade=<node>` | Job label | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
-| `stratum:operator-l2`, `stratum:viewer` | ClusterRole, from the stack `user-roles` | [User roles](../cluster-admin/hardening.md#user-roles) |
-| `stratum-node-maintenance` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, from the stack `user-roles` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum:operator-l2`, `stratum:viewer` | ClusterRole, from the stack `node-mark` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum-node-maintenance` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, from the stack `node-mark` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum:access-proxy` | ClusterRole, from the stack `node-mark` | [Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy) |
+| `stratum:operators-l2`, `stratum:viewers` | groups an access proxy's agent can act in | [Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy) |
 | `stratum.ciq.com/stack=<stack>` | label on objects applied from a manifest stack | [Deploying manifests](../cluster-admin/index.md#deploying-manifests) |
 | `<handler>`, one per `spec.runtimeClasses` name | RuntimeClass | [RuntimeClasses](../installation/configuration.md#runtimeclasses) |
 | `stratum-dashboard` | Namespace, Deployment and Service | [The dashboard](../cluster-admin/index.md#the-dashboard) |
