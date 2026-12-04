@@ -234,7 +234,10 @@ guard refuses the node, `release` fails with the guard's reason and changes
 nothing. If the guard cannot check the node, for example because it cannot
 read what it judges on, `release` refuses in the same way. The guard reads
 through the kubeconfig `release` acts through, so the role of the person who
-runs it must be able to read what the guard judges on.
+runs it must be able to read what the guard judges on. When the API server
+refuses the guard that read, or does not accept the kubeconfig's credentials,
+`release` names the kubeconfig it acted through and does not suggest `--force`:
+run it again with `--kubeconfig` for a user whose role can read it.
 
 `--force` releases the node past the guard and records the override on the
 Node. `stratum.ciq.com/release-forced` holds who forced the release and when,
