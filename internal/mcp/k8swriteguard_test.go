@@ -130,8 +130,8 @@ func TestPodSpecGuardsReachEveryEmbeddedPodSpec(t *testing.T) {
 func TestClaimTemplatesCannotReachNodePathVolumes(t *testing.T) {
 	refusal := "this server will not apply a pod spec that mounts %s: %s " +
 		"PersistentVolume %q, whose %s source is a path on the node, so mounting it " +
-		"reaches the node's own filesystem. This is a fixed policy, not a permission " +
-		"that can be granted by a flag"
+		"reaches the node's own filesystem. A node path is mounted only under a directory " +
+		"the server's operator listed with --allow-pv-path, and this one is under none"
 	templateWhat := fmt.Sprintf("the claims the set's pods will mount from volumeClaimTemplates entry %q", "data")
 	ephemeralWhat := fmt.Sprintf("the claim the pod will mount from ephemeral volume %q", "scratch")
 	// A template's set produces many claims, an ephemeral volume names one: the
@@ -362,7 +362,7 @@ func TestClaimTemplatesCannotReachNodePathVolumes(t *testing.T) {
 				})
 			}
 
-			err := checkClaimedVolumes(context.Background(), cs, tc.obj, "default")
+			err := WritePolicy{}.checkClaimedVolumes(context.Background(), cs, tc.obj, "default")
 			switch {
 			case tc.want != "":
 				if err == nil || err.Error() != tc.want {
@@ -395,8 +395,8 @@ func TestClaimTemplatesCannotReachNodePathVolumes(t *testing.T) {
 func TestClaimTemplatesCannotReuseAClaimBoundToANodePathVolume(t *testing.T) {
 	refusal := "this server will not apply a pod spec that mounts claim %q: it is " +
 		"bound to PersistentVolume %q, whose %s source is a path on the node, so mounting it " +
-		"reaches the node's own filesystem. This is a fixed policy, not a permission " +
-		"that can be granted by a flag"
+		"reaches the node's own filesystem. A node path is mounted only under a directory " +
+		"the server's operator listed with --allow-pv-path, and this one is under none"
 	statefulSet := func(name string) map[string]any {
 		return map[string]any{
 			"apiVersion": "apps/v1", "kind": "StatefulSet",
@@ -555,8 +555,8 @@ func TestClaimTemplatesCannotReuseAClaimBoundToANodePathVolume(t *testing.T) {
 			obj:    statefulSet("web"),
 			want: "this server will not apply a pod spec that mounts claim \"data-web-0\": it can " +
 				"bind to PersistentVolume \"pv-node\", whose hostPath source is a path on the node, so mounting " +
-				"it reaches the node's own filesystem. This is a fixed policy, not a permission that can be " +
-				"granted by a flag",
+				"it reaches the node's own filesystem. A node path is mounted only under a directory " +
+				"the server's operator listed with --allow-pv-path, and this one is under none",
 		},
 		{
 			// Binding writes the PV's claimRef (with the claim's uid) before the
@@ -568,8 +568,8 @@ func TestClaimTemplatesCannotReuseAClaimBoundToANodePathVolume(t *testing.T) {
 			obj:    statefulSet("web"),
 			want: "this server will not apply a pod spec that mounts claim \"data-web-0\": it can " +
 				"bind to PersistentVolume \"pv-node\", whose hostPath source is a path on the node, so mounting " +
-				"it reaches the node's own filesystem. This is a fixed policy, not a permission that can be " +
-				"granted by a flag",
+				"it reaches the node's own filesystem. A node path is mounted only under a directory " +
+				"the server's operator listed with --allow-pv-path, and this one is under none",
 		},
 		{
 			// A named Pod's ephemeral claim can only be <pod>-<volume>.
@@ -755,8 +755,8 @@ func TestClaimTemplatesCannotReuseAClaimBoundToANodePathVolume(t *testing.T) {
 			obj:    podMounting("data"),
 			want: "this server will not apply a pod spec that mounts claim \"data\": it can " +
 				"bind to PersistentVolume \"pvc-10\", whose hostPath source is a path on the node, so mounting " +
-				"it reaches the node's own filesystem. This is a fixed policy, not a permission that can be " +
-				"granted by a flag",
+				"it reaches the node's own filesystem. A node path is mounted only under a directory " +
+				"the server's operator listed with --allow-pv-path, and this one is under none",
 		},
 		{
 			// The pod mounts whatever the pending claim binds, so its own class
@@ -767,8 +767,8 @@ func TestClaimTemplatesCannotReuseAClaimBoundToANodePathVolume(t *testing.T) {
 			obj:    podMounting("data"),
 			want: "this server will not apply a pod spec that mounts claim \"data\": it can " +
 				"bind to PersistentVolume \"pv-node\", whose hostPath source is a path on the node, so mounting " +
-				"it reaches the node's own filesystem. This is a fixed policy, not a permission that can be " +
-				"granted by a flag",
+				"it reaches the node's own filesystem. A node path is mounted only under a directory " +
+				"the server's operator listed with --allow-pv-path, and this one is under none",
 		},
 		{
 			name:   "a pod mounting a pending claim whose class matches no node-path PV is applied",
@@ -806,7 +806,7 @@ func TestClaimTemplatesCannotReuseAClaimBoundToANodePathVolume(t *testing.T) {
 				})
 			}
 
-			err := checkClaimedVolumes(context.Background(), cs, tc.obj, "default")
+			err := WritePolicy{}.checkClaimedVolumes(context.Background(), cs, tc.obj, "default")
 			switch {
 			case tc.want != "":
 				if err == nil || err.Error() != tc.want {

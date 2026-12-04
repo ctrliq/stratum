@@ -78,6 +78,10 @@ type Registrar struct {
 	credentials map[string]string
 
 	nodeConn *kube.Connector
+
+	// pvPaths is the operator's --allow-pv-path list, validated, which
+	// registerAll hands to the catalog's write policy.
+	pvPaths []string
 }
 
 // newRegistrar returns a Registrar admitting the tiers the operator enabled.
