@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ske-inttest: previous=v1.37.1-stratum.0-rc.1
+# ske-inttest: previous=v1.36.5-stratum.0-rc.1
 #
 # A node upgraded from a published engine release to this build, then rolled
 # back to that release with `stratum rollback`: the release's operator must
