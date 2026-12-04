@@ -69,6 +69,17 @@ without them. Stratum itself sets none, so nothing changes for its own builds.
 See
 [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers).
 
+On a control plane where firewalld runs, `stratum up` now prints a
+`WARN: firewalld:` line that names each interface, other than the one that
+holds the node IP, whose zone admits the API server port `6443/tcp` from any
+address. The line is a prompt to look, and the node starts either way. The
+installation docs gain firewalld zones that admit the API server and the
+other listeners on a node from the node subnet, the pod range and a
+management network only. See
+[When `stratum up` warns about the API server port](../installation/index.md#when-stratum-up-warns-about-the-api-server-port)
+and
+[Limit who can reach the API server](../installation/index.md#limit-who-can-reach-the-api-server).
+
 Every cluster has two user roles, ClusterRoles to bind to people:
 `stratum:operator-l2`, which reads most objects and can cordon, taint, drain,
 hold and release nodes, and `stratum:viewer`, which only reads. Neither can

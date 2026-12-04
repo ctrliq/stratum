@@ -172,6 +172,8 @@ token's RBAC allows.
    routes to you. To limit who can reach it, filter `30443/tcp` in a network
    firewall or security group in front of the nodes, or set `nodePort: 0` and
    use a port-forward (below). If you changed `nodePort`, that is the port.
+   [NodePorts are not closed by firewalld](../installation/index.md#nodeports-are-not-closed-by-firewalld)
+   has the reason.
 
     If another Service already holds the port, the operator serves the
     dashboard on a ClusterIP only and logs why, and the dashboard Service
