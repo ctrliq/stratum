@@ -520,11 +520,9 @@ The first five rows are the [ports between nodes](#ports-between-nodes), and
 the `stratum` zone of the tested configuration admits them from the node
 subnet. Nothing in Stratum connects to the Cilium metrics ports. They serve
 Prometheus metrics over plain HTTP with no authentication, to any address
-that can reach them: `9963/tcp` on the node that runs the cilium-operator pod
-and `9964/tcp` on every node. `9962/tcp`, the agent's, is served on every node
-once agent metrics are enabled in the bundled Cilium; until then nothing
-listens on it, and opening it admits nothing. A collector that runs as a pod reaches all three from
-the pod range and needs no rule here.
+that can reach them: `9962/tcp` and `9964/tcp` on every node, and `9963/tcp`
+on the node that runs the cilium-operator pod. A collector that runs as a pod
+reaches all three from the pod range and needs no rule here.
 
 These are listeners in the host's network namespace: the Cilium pods run with
 `hostNetwork: true`, and the API server, kubelet and operator are host
