@@ -580,8 +580,9 @@ has no API server, so leave `6443/tcp` out of step 2 there.
     ```
 
     Look at the default zone too, and at each zone with an `interfaces` line.
-    Such a zone admits 6443 when its `ports` list `6443/tcp`, when its
-    `services` list `kube-apiserver`, `kube-control-plane` or
+    Such a zone admits 6443 when its `ports` list `6443/tcp` or a range that
+    holds it, when its `protocols` list `tcp`, which opens every TCP port,
+    when its `services` list `kube-apiserver`, `kube-control-plane` or
     `kube-control-plane-secure`, or when its target is `ACCEPT`. Remove what
     you find, and any of the other ports in the table above, for example:
 
@@ -589,6 +590,8 @@ has no API server, so leave `6443/tcp` out of step 2 there.
     # firewall-cmd --permanent --zone=public --remove-port=6443/tcp
 
     # firewall-cmd --permanent --zone=public --remove-service=kube-apiserver
+
+    # firewall-cmd --permanent --zone=public --remove-protocol=tcp
     ```
 
     Removing a port does not close a zone whose target is `ACCEPT`, which
