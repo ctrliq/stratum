@@ -86,7 +86,7 @@ has claimed, and a serving certificate only for addresses the node owns. A
 client certificate request it does not approve stays pending; see
 [Topologies](../installation/index.md#topologies) for how to read and resolve one.
 
-To add a worker, see [Add a worker](../quick-start/index.md#5-add-a-worker). To
+To add a worker, see [Add a worker](../quick-start/index.md#6-add-a-worker). To
 add control-plane nodes, see
 [Growing to three controllers](../cluster-admin/high-availability.md#growing-to-three-controllers).
 

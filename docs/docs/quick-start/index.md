@@ -3,7 +3,8 @@
 This page brings up a single-node cluster from the `stratum` binary, then adds a
 worker. The first node runs both the control plane and your workloads, and it
 needs no access to a container registry. You need a Linux host and root access
-to it.
+to it. For a production or multi-node install, see
+[Installation](../installation/index.md) instead.
 
 ## Prerequisites
 
@@ -15,12 +16,15 @@ to it.
   digits and `-`, starting and ending with a letter or digit. See
   [Hostname](../installation/index.md#hostname).
 - About 2 GB of free disk space for the binary and its unpacked payload.
-- On an SELinux host, such as Rocky Linux, Red Hat Enterprise Linux (RHEL) or
-  Rocky Linux from CIQ (RLC), the SELinux policy packages. `stratum up` needs
-  them when SELinux is enforcing. See [SELinux](../installation/index.md#selinux).
+- On Rocky Linux, Red Hat Enterprise Linux (RHEL) or Rocky Linux from CIQ
+  (RLC), the SELinux policy packages and the tools `stratum uninstall` uses.
+  Install them before the first `stratum up`, whatever the SELinux mode.
+  Without them, `stratum up` refuses a host where SELinux is enforcing, and on
+  a permissive host it only prints a warning and runs without its SELinux
+  labels. See [Required packages](../installation/index.md#required-packages).
 
     ```console
-    # dnf install container-selinux policycoreutils-python-utils libselinux-utils
+    $ sudo dnf install selinux-policy-targeted container-selinux policycoreutils-python-utils libselinux-utils iproute-tc iptables bpftool
     ```
 
 - On a host where firewalld is running, as it is by default on RLC, RHEL and
@@ -29,26 +33,51 @@ to it.
   controller's firewall admits it. See
   [Host firewall](../installation/index.md#host-firewall).
 
-## 1. Put the binary on the node
+## 1. Download the binary
 
-Copy the `stratum` file to the node, then install it and check that it runs:
+Download Stratum from the [CIQ Portal](https://portal.ciq.com): sign in, open
+Stratum, and follow its download page. You need two files: the binary and its
+checksum file.
+
+Pick the binary for the node's architecture. Run `uname -m` on the node:
+`x86_64` means `amd64`, and `aarch64` means `arm64`. The binary is named for
+it, for example `stratum-linux-amd64`.
+
+Run the Portal's download commands one at a time, and check that each one
+finishes without an error. A download that fails, for example with `401` or
+`403`, can leave an empty file behind, and the checksum check then fails on
+that file. If that happens, wait a few minutes and download again.
+
+Check the binary against its checksum file. On an arm64 node, use
+`stratum-linux-arm64`:
 
 ```console
-# install -m 0755 stratum /usr/local/bin/stratum
-
-$ stratum version
+$ sha256sum -c stratum-linux-amd64.sha256
 ```
 
-A command shown after a `#` prompt runs as root, in a root shell or with
-`sudo`. These docs call `stratum` by its full path, `/usr/local/bin/stratum`,
-because `sudo` may not search `/usr/local/bin`. On stock Rocky Linux, for
-example, sudo's `secure_path` leaves it out, so `sudo stratum` fails with
-`command not found`.
+It prints `stratum-linux-amd64: OK`.
 
-## 2. Start a node
+## 2. Put the binary on the node
+
+Install the binary as `/usr/local/bin/stratum`, then check that it runs:
 
 ```console
-# /usr/local/bin/stratum up
+$ sudo install -m 0755 stratum-linux-amd64 /usr/local/bin/stratum
+
+$ sudo /usr/local/bin/stratum version
+```
+
+Stratum runs as root, so this page runs it with `sudo` and by its full path,
+`/usr/local/bin/stratum`. Type the full path even where `stratum` alone works
+for you: `sudo` may not search `/usr/local/bin`. On stock Rocky Linux, for
+example, sudo's `secure_path` leaves it out, so `sudo stratum` fails with
+`command not found`. If you installed the binary somewhere else, use that path
+in each command on this page.
+
+## 3. Start a node
+
+```console
+$ sudo /usr/local/bin/stratum up
 ```
 
 `stratum up` unpacks the payload, creates the cluster's certificates, imports
@@ -57,25 +86,33 @@ the control plane, and applies Cilium, CoreDNS and the `local-path`
 StorageClass. The node registers as schedulable, so it runs workloads as well as
 the control plane.
 
-`stratum up` stays in the foreground as the node's supervisor. Run the commands
-in the next steps from a second terminal. When the node has registered,
-`stratum up` prints
+`stratum up` stays in the foreground as the node's supervisor, and it does not
+return to the prompt. Run the commands in the next steps from a second
+terminal. When the node has registered, `stratum up` prints
 `stratum: node <name> registered after <time>; labeling it control-plane and stamping its version`.
+Until then it is still working, even when it prints nothing for a while. If it
+seems stuck, see
+[If `stratum up` seems stuck](../installation/index.md#if-stratum-up-seems-stuck).
+
+While `stratum up` runs in your terminal, `systemctl status stratum` shows the
+service as inactive. That is expected: the node is running, just not under
+systemd.
 
 `stratum up` also installs and enables `stratum.service`, so the node starts
 again after a reboot. See
 [Reboot persistence](../installation/index.md#reboot-persistence).
 
 !!! tip "Hand the node to systemd"
-    To run the node under systemd instead of in your terminal, stop
-    `stratum up` with Ctrl-C, then run `sudo systemctl start stratum`.
+    Ctrl-C stops `stratum up`, and with it the node and its workloads. To run
+    the node under systemd instead of in your terminal, press Ctrl-C, then run
+    `sudo systemctl start stratum`.
 
-## 3. Use the cluster
+## 4. Use the cluster
 
 ```console
-# /usr/local/bin/stratum kubectl get nodes
+$ sudo /usr/local/bin/stratum kubectl get nodes
 
-# /usr/local/bin/stratum kubectl get pods -A
+$ sudo /usr/local/bin/stratum kubectl get pods -A
 ```
 
 `stratum kubectl` is the bundled kubectl. On a controller it uses
@@ -85,7 +122,7 @@ For a client on another machine, copy that file.
 The node reaches `Ready` once Cilium is up. CoreDNS and the `local-path`
 StorageClass follow.
 
-## 4. Open the dashboard
+## 5. Open the dashboard
 
 The cluster runs a dashboard on port `30443` of every node. Once the node has
 registered, `stratum up` prints the dashboard's address and the command for a
@@ -93,7 +130,7 @@ sign-in token, on lines that begin `stratum: dashboard`. Print the token, then
 open `https://<node address>:30443` and paste it:
 
 ```console
-# /usr/local/bin/stratum kubectl -n stratum-dashboard get secret stratum-dashboard-admin-token \
+$ sudo /usr/local/bin/stratum kubectl -n stratum-dashboard get secret stratum-dashboard-admin-token \
   -o jsonpath='{.data.token}' | base64 -d; echo
 ```
 
@@ -102,22 +139,22 @@ certificate authority (CA). See
 [Connect to the dashboard](../cluster-admin/index.md#connect-to-the-dashboard)
 for that, the firewall port, and the other ways to connect.
 
-## 5. Add a worker
+## 6. Add a worker
 
 1. On the controller, mint a join token:
 
     ```console
-    # /usr/local/bin/stratum token create
+    $ sudo /usr/local/bin/stratum token create
     ```
 
     It prints a complete join command, including the CA pin: the hash that lets
     the new node check that it reached your cluster.
 
-2. On the new node, install the binary as in step 1, then run the printed
-   command. It has this form:
+2. On the new node, download and install the binary as in steps 1 and 2,
+   then run the printed command. It has this form:
 
     ```console
-    # /usr/local/bin/stratum up --worker --server https://<controller>:6443 \
+    $ sudo /usr/local/bin/stratum up --worker --server https://<controller>:6443 \
       --token <token> \
       --discovery-token-ca-cert-hash sha256:<pin>
     ```
@@ -129,7 +166,7 @@ for that, the firewall port, and the other ways to connect.
 3. On the controller, check that the worker reaches `Ready`:
 
     ```console
-    # /usr/local/bin/stratum kubectl get nodes
+    $ sudo /usr/local/bin/stratum kubectl get nodes
     ```
 
 If the join fails with `connect: no route to host` for `<controller>:6443`,
@@ -168,11 +205,13 @@ controller is `Ready`.
 
 ## Next
 
-- [Installation](../installation/index.md): topologies, configuration and the
-  artifact
+- [Stratum PRO](../pro/index.md): what the commercial edition adds, and how to
+  try it
 - [High Availability](../cluster-admin/high-availability.md): three controllers
   and a virtual IP
 - [Hardening](../cluster-admin/hardening.md): the security controls every
   cluster runs
 - [The dashboard](../cluster-admin/index.md#the-dashboard): connecting, tokens
   and configuration
+- [Installation](../installation/index.md): for a production install, the
+  topologies, configuration and the artifact

@@ -5,6 +5,7 @@ cluster of nodes and workers. It covers what each host needs first, including
 the host firewall, and how to remove Stratum again. You need root on every node
 and the `stratum` artifact. Settings beyond a first install, such as the node IP,
 the systemd unit and SELinux labelling, are on [Configuration](configuration.md).
+To try Stratum on one node first, see [Quick Start](../quick-start/index.md).
 
 ## The artifact
 
@@ -22,6 +23,13 @@ install needs no registry, no image list to pre-pull and no registry
 credentials. An SELinux host also needs its distribution's SELinux policy
 packages, from its own mirror; see [Required packages](#required-packages).
 
+Download the artifact from the [CIQ Portal](https://portal.ciq.com), with its
+checksum file. There is one file per architecture, named for it, such as
+`stratum-linux-amd64` or `stratum-linux-arm64`. Check it with `sha256sum -c`,
+then install it as `/usr/local/bin/stratum`; the
+[Quick Start](../quick-start/index.md#1-download-the-binary)
+shows the commands.
+
 `stratum which` reports what a staged tree contains. `stratum stage --root <dir>`
 unpacks the payload without starting anything.
 
@@ -34,14 +42,17 @@ unpacks the payload without starting anything.
 | Architecture | amd64 or arm64, both built natively |
 | Network | none required for install; node IP autodetection needs a default route or a single global IPv4 address, see [Node IP](configuration.md#node-ip) |
 | Firewall | firewalld may be running; see [Host firewall](#host-firewall) |
-| Packages | on an SELinux host, the SELinux policy packages; for `stratum uninstall`, `tc`, `iptables` and `bpftool`; see [Required packages](#required-packages) |
+| Packages | on Rocky Linux, RHEL and RLC, the SELinux policy packages; for `stratum uninstall`, `tc`, `iptables` and `bpftool`; see [Required packages](#required-packages) |
 | Hostname | a valid Kubernetes node name once lowercased; see [Hostname](#hostname) |
 
 ### Required packages
 
-On a host where SELinux is enabled, Stratum needs these packages from the
-distribution's AppStream and BaseOS repositories:
+On Rocky Linux, RHEL and RLC, install these packages before the first
+`stratum up`, whatever the SELinux mode. They come from the distribution's
+AppStream and BaseOS repositories:
 
+* `selinux-policy-targeted`, the SELinux policy itself. A minimal install may
+  not have it.
 * `container-selinux`, which defines the SELinux types for a container runtime
   and its files.
 * `policycoreutils-python-utils`, which provides `semanage`.
@@ -49,7 +60,7 @@ distribution's AppStream and BaseOS repositories:
   requires it, so it is installed wherever SELinux is.
 
 ```console
-# dnf install container-selinux policycoreutils-python-utils libselinux-utils
+# dnf install selinux-policy-targeted container-selinux policycoreutils-python-utils libselinux-utils
 ```
 
 When SELinux is enforcing, `stratum up` refuses a new node without these
@@ -888,6 +899,35 @@ to approve requests on a cluster without the operator, see
 whose old Node is still registered is held once you approve its request, and
 takes no new workloads until you release it; see
 [A reinstalled worker is held when it rejoins](configuration.md#a-reinstalled-worker-is-held-when-it-rejoins).
+
+## If `stratum up` seems stuck
+
+`stratum up` stays in the foreground and never returns to the prompt. It is
+done when it prints
+`stratum: node <name> registered after <time>; labeling it control-plane and stamping its version`.
+Before that line, it can print nothing for a while and still be working.
+
+- **To see progress,** follow the component logs from a second terminal:
+
+    ```console
+    # tail -f /var/lib/stratum/log/kubelet.log
+    ```
+
+- **`systemctl status stratum` shows inactive.** That is expected while
+  `stratum up` runs in your terminal. The service runs the node only after a
+  reboot, or after you start it.
+- **Two messages look like failures but are not.** A `connection refused`
+  warning for `127.0.0.1:6443` is normal while the API server starts. On a
+  later run, etcd snapshot logs may print to the terminal as JSON lines.
+- **A warning that SELinux packages are missing** means the node is running
+  without its SELinux labels. Install the
+  [required packages](#required-packages), then run
+  `sudo systemctl restart stratum`.
+- **Ctrl-C stops the node** and everything running on it. To get your
+  terminal back and keep the node running, press Ctrl-C, then run
+  `sudo systemctl start stratum`.
+
+If `stratum up` stops with an error, see the next section.
 
 ## If `stratum up` fails
 
