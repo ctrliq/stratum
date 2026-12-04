@@ -66,22 +66,32 @@ func callerKubeconfigName(kubeconfig string) string {
 }
 
 // callerRefused adds to the API server's refusal the kubeconfig the command
-// acted through and how to act with a role that may: role names who can, and
-// root reaches super-admin.conf only when RBAC itself is broken. A credential
-// the API server does not accept, such as an expired certificate, is not a
-// matter of role, so it gets its own remedy. Any other error passes through
-// as it came.
+// acted through and how to act with a role that may, as callerRemedy words
+// it. Any other error passes through as it came.
 func callerRefused(err error, kubeconfig, role string) error {
-	if apierrors.IsUnauthorized(err) {
-		return fmt.Errorf("%w; the API server did not accept the credentials in %s: renew an expired "+
-			"certificate, or pass --kubeconfig with credentials this cluster accepts", err, callerKubeconfigName(kubeconfig))
+	if remedy := callerRemedy(err, kubeconfig, role); remedy != "" {
+		return fmt.Errorf("%w; %s", err, remedy)
 	}
-	if !apierrors.IsForbidden(err) {
-		return err
+	return err
+}
+
+// callerRemedy is what to do about err when it is the API server refusing
+// the person who ran the command, and "" for any other error: role names who
+// can, and root reaches super-admin.conf only when RBAC itself is broken. A
+// credential the API server does not accept, such as an expired certificate,
+// is not a matter of role, so it gets its own remedy. It finds the refusal
+// through any wrapping that keeps the error's type.
+func callerRemedy(err error, kubeconfig, role string) string {
+	switch {
+	case apierrors.IsUnauthorized(err):
+		return fmt.Sprintf("the API server did not accept the credentials in %s: renew an expired "+
+			"certificate, or pass --kubeconfig with credentials this cluster accepts", callerKubeconfigName(kubeconfig))
+	case apierrors.IsForbidden(err):
+		return fmt.Sprintf("it acted through %s: pass --kubeconfig for %s, "+
+			"or, if RBAC itself is broken, run it as root on a control plane with --kubeconfig %s",
+			callerKubeconfigName(kubeconfig), role, version.SuperAdminConf())
 	}
-	return fmt.Errorf("%w; it acted through %s: pass --kubeconfig for %s, "+
-		"or, if RBAC itself is broken, run it as root on a control plane with --kubeconfig %s",
-		err, callerKubeconfigName(kubeconfig), role, version.SuperAdminConf())
+	return ""
 }
 
 // callerKubeconfigUsage is the help of the --kubeconfig flag callerKubeconfig

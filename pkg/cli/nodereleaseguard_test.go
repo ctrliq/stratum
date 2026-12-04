@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -143,6 +145,70 @@ func TestNodeReleaseGuardErrorFailsClosed(t *testing.T) {
 	}
 }
 
+// A guard the API server refused its read is a matter of the caller's
+// kubeconfig, not of the node: the release names the kubeconfig it acted
+// through and who can read, and does not offer --force as the way out.
+func TestNodeReleaseGuardRefusedByTheAPIServer(t *testing.T) {
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Group: "example.com", Resource: "certifications"}, "",
+		errors.New(`User "alice" cannot list resource "certifications"`))
+	const acted, role = "it acted through ", "a user whose role also reads what the release guard checks"
+	for name, c := range map[string]struct {
+		guards []NodeReleaseGuard
+		want   []string
+	}{
+		"forbidden": {
+			[]NodeReleaseGuard{guardSaying("", forbidden)},
+			[]string{"could not check the node", `cannot list resource "certifications"`, acted, role, "super-admin.conf"},
+		},
+		"forbidden, wrapped": {
+			[]NodeReleaseGuard{guardSaying("", fmt.Errorf("list certifications: %w", forbidden))},
+			[]string{"list certifications: ", acted, role},
+		},
+		"forbidden beside a refusal": {
+			[]NodeReleaseGuard{guardSaying("not certified", nil), guardSaying("", forbidden)},
+			[]string{"not certified", acted, role},
+		},
+		"unauthorized": {
+			[]NodeReleaseGuard{guardSaying("", apierrors.NewUnauthorized("Unauthorized"))},
+			[]string{"did not accept the credentials in ", "renew an expired certificate"},
+		},
+	} {
+		var opts []Option
+		for _, g := range c.guards {
+			opts = append(opts, WithNodeReleaseGuard(g))
+		}
+		out, cs, _, err := runGuardedRelease(t, opts, "release", "gpu1", "--by", "alice", "--kubeconfig", "/home/alice/alice.conf")
+		if !errors.Is(err, errNodeReleaseGuarded) {
+			t.Fatalf("%s: release = %v, want it refused\n%s", name, err, out)
+		}
+		for _, want := range append(c.want, "nothing was changed", "/home/alice/alice.conf") {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: refusal = %q, want %q in it", name, err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "--force") {
+			t.Errorf("%s: refusal = %q, which offers --force for a read the API server refused", name, err)
+		}
+		if n := strings.Count(err.Error(), "pass --kubeconfig"); n != 1 {
+			t.Errorf("%s: refusal = %q, which gives the kubeconfig remedy %d times", name, err, n)
+		}
+		if n := guardedNode(t, cs); !held(n) || len(n.Annotations) != 0 {
+			t.Errorf("%s: a release whose guard was refused changed the node: %+v", name, n)
+		}
+	}
+}
+
+// A guard that flattens the API server's refusal into text leaves the
+// release nothing to tell it by, so it is answered as any other failure.
+func TestNodeReleaseGuardRefusalFlattenedToTextOffersForce(t *testing.T) {
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "certifications"}, "", errors.New("no"))
+	guard := guardSaying("", fmt.Errorf("list certifications: %v", forbidden))
+	_, _, _, err := runGuardedRelease(t, []Option{WithNodeReleaseGuard(guard)}, "release", "gpu1", "--by", "alice")
+	if !errors.Is(err, errNodeReleaseGuarded) || !strings.Contains(err.Error(), "--force") || strings.Contains(err.Error(), "--kubeconfig") {
+		t.Errorf("release = %v, want the --force remedy and no kubeconfig one", err)
+	}
+}
+
 // --force releases past a refusal, and past a guard that could not decide,
 // and records who forced it, when, and what the guard said.
 func TestNodeReleaseForcePastTheGuardIsRecorded(t *testing.T) {
@@ -150,8 +216,9 @@ func TestNodeReleaseForcePastTheGuardIsRecorded(t *testing.T) {
 		guard  NodeReleaseGuard
 		reason string
 	}{
-		"a refusal": {guardSaying(" gpu1 has no passed hardware certification\n", nil), "gpu1 has no passed hardware certification"},
-		"an error":  {guardSaying("", errors.New("connection refused")), "the release guard could not check the node: connection refused"},
+		"a refusal":                     {guardSaying(" gpu1 has no passed hardware certification\n", nil), "gpu1 has no passed hardware certification"},
+		"an error":                      {guardSaying("", errors.New("connection refused")), "the release guard could not check the node: connection refused"},
+		"a read the API server refused": {guardSaying("", apierrors.NewUnauthorized("token expired")), "the release guard could not check the node: token expired"},
 	} {
 		out, cs, _, err := runGuardedRelease(t, []Option{WithNodeReleaseGuard(c.guard)}, "release", "gpu1", "--by", "alice", "--force")
 		if err != nil {
