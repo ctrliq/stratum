@@ -464,3 +464,35 @@ func TestRejoinHoldLeavesAnExistingHoldAsItIs(t *testing.T) {
 		t.Errorf("claim records %q, want the approval recorded as handled", got)
 	}
 }
+
+// A hold a person places after the step read the Node is kept too: the step's
+// own update conflicts with it, reads it, and leaves it as it was placed.
+func TestRejoinHoldLeavesAHoldPlacedWhileItWasHolding(t *testing.T) {
+	now := time.Now()
+	cs := rejoinCluster(t, now)
+	raced := false
+	cs.PrependReactor("update", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if raced {
+			return false, nil, nil
+		}
+		raced = true
+		// Through the tracker: the clientset is locked while a reactor runs.
+		held := nodeCreatedAt("w1", now.Add(-24*time.Hour))
+		held.Spec.Taints = []corev1.Taint{{Key: k8sutil.UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}}
+		held.Annotations = map[string]string{k8sutil.HeldAnnotation: "alice@now", k8sutil.HeldReasonAnnotation: "replacing a failed GPU"}
+		if err := cs.Tracker().Update(corev1.SchemeGroupVersion.WithResource("nodes"), held, ""); err != nil {
+			t.Error(err)
+		}
+		return true, nil, apierrors.NewConflict(corev1.Resource("nodes"), "w1", errors.New("the object has been modified"))
+	})
+
+	reconcileRejoinHolds(context.Background(), cs, now)
+
+	held, n := heldNode(t, cs, "w1")
+	if !held || n.Annotations[k8sutil.HeldAnnotation] != "alice@now" || n.Annotations[k8sutil.HeldReasonAnnotation] != "replacing a failed GPU" {
+		t.Errorf("held %t by %q for %q, want alice's hold left as it was", held, n.Annotations[k8sutil.HeldAnnotation], n.Annotations[k8sutil.HeldReasonAnnotation])
+	}
+	if got := rejoinRecord(t, cs, "w1"); got != "uid-rejoin" {
+		t.Errorf("claim records %q, want the approval recorded as handled", got)
+	}
+}
