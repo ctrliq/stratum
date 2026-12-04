@@ -71,6 +71,7 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `snapshots.nodeState.recipients` | none: no node-state bundle is taken; at most 16 | [Back up node state with every snapshot](../cluster-admin/snapshot-restore.md#back-up-node-state-with-every-snapshot) |
 | `snapshots.retain` | `5` | [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
 | `snapshots.s3` | none | [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
+| `storage.default` | `local-path`; `none` for no provisioner and no StorageClass | [local-path is the default StorageClass](../networking-storage/index.md#local-path-is-the-default-storageclass) |
 
 ## Kubernetes objects and labels
 
