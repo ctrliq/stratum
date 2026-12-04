@@ -3,6 +3,7 @@ package backupevidence
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,14 +107,21 @@ func TestNodeIdentityLookupSharesEvidenceDeadline(t *testing.T) {
 	noSnapshotConf(t)
 	original := readerNodeUID
 	t.Cleanup(func() { readerNodeUID = original })
-	cancelled := false
+	// A deadline long enough that the lookup is always reached: a short one
+	// can expire during the catalog reads, which skips the lookup.
+	const maxTime = time.Minute
+	var deadline time.Time
+	var hasDeadline bool
 	readerNodeUID = func(ctx context.Context, _ string) (string, error) {
-		<-ctx.Done()
-		cancelled = true
-		return "", ctx.Err()
+		deadline, hasDeadline = ctx.Deadline()
+		return "", context.DeadlineExceeded
 	}
-	result := Evidence(context.Background(), EvidenceOptions{Node: "cp-1", MaxTime: 10 * time.Millisecond})
-	if !cancelled || result.Complete {
-		t.Fatalf("node identity lookup ignored read deadline: %+v", result)
+	result := Evidence(context.Background(), EvidenceOptions{Node: "cp-1", MaxTime: maxTime})
+	latest := time.Now().Add(maxTime)
+	if !hasDeadline || deadline.After(latest) {
+		t.Fatalf("node identity lookup ignored read deadline: has deadline %v, deadline %v, want by %v", hasDeadline, deadline, latest)
+	}
+	if !slices.Contains(result.Local.Warnings, warningNodeUIDUnknown) {
+		t.Fatalf("a failed lookup left no warning: %+v", result.Local.Warnings)
 	}
 }
