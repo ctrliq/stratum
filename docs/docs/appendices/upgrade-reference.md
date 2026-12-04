@@ -132,9 +132,12 @@ check.
   `node-role.kubernetes.io/control-plane`, so a control plane that came up on
   a release that set only the first gets the second at its next start. The
   role label is not a taint: a control plane still runs workloads unless you
-  [taint it](../installation/index.md#topologies). If no Node has
-  `stratum.ciq.com/control-plane=true`, the upgrade reads the etcd member list
-  to tell control planes from workers, and refuses if it cannot read it.
+  [taint it](../installation/index.md#topologies). A worker cannot give itself
+  either label with its own credential; see
+  [Control-plane labels](../cluster-admin/hardening.md#control-plane-labels). If
+  no Node has `stratum.ciq.com/control-plane=true`, the upgrade reads the etcd
+  member list to tell control planes from workers, and refuses if it cannot
+  read it.
 
 ## How the rollout proceeds
 

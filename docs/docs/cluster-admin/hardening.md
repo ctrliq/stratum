@@ -486,6 +486,69 @@ Do not delete a Lease held by another maintenance run. If its renewal time is
 in the future, check that run's clock and confirm it has stopped before
 clearing its fence.
 
+## Control-plane labels
+
+Each control plane labels its own Node with two labels when it starts, using
+`super-admin.conf`:
+
+- `stratum.ciq.com/control-plane=true`. Stratum finds the control planes by
+  this label. `stratum upgrade --cluster` upgrades them first,
+  `stratum certs rotate-ca --cluster` and
+  `stratum certs migrate-etcd-ca --cluster` treat them as control planes, and
+  on a cluster with no VIP the operator gives Cilium their addresses as the
+  API server's.
+- `node-role.kubernetes.io/control-plane`, with an empty value. `kubectl get
+  nodes` shows it as the node's role, and charts select control planes by it.
+
+Only an administrator can change `stratum.ciq.com/control-plane`. The
+ValidatingAdmissionPolicy `stratum-node-control-plane-label` and its binding of
+the same name refuse every other credential any change to it. Nobody else can
+add, change or remove the label, on a Node or through the Node's status. That
+includes a node's own credential, the user `system:node:<name>` its kubelet
+signs in as, and the ServiceAccount of a pod that may patch Nodes, such as
+cilium-operator's. A worker holds the credential of every pod that runs on it.
+The policy refuses each of those credentials that lacks the permission it
+checks. A pod that holds an administrator's credential, or can get one, passes
+the policy. cilium-operator can get one in two ways. It can read the
+dashboard's admin token, where one exists. It can also create a DaemonSet in
+`kube-system` that runs a privileged pod on a control plane, which can read
+`super-admin.conf`. cilium-operator can run on a worker, so a worker that runs
+it can still set the label with its stolen credentials.
+[Broad rights](../appendices/rbac-matrix.md#broad-rights) lists every identity
+like it. Select a workload that must run only on control planes by this label.
+
+An administrator passes the policy. `cluster-admin` holds the permission the
+policy checks, `label-control-plane` on `nodes.stratum.ciq.com`, through its
+wildcards, and `system:masters` passes every authorization check. An
+administrator sets and removes the label with
+`stratum kubectl label node`. To let a role of your own change the label, grant
+it that permission.
+
+The role label has a weaker guard. The API server's NodeRestriction admission
+plugin refuses a node's own credential every label under `kubernetes.io` and
+`k8s.io` except the few the kubelet sets, so a node cannot set the role label
+on itself. NodeRestriction checks no other credential, so a pod that may patch
+Nodes can set the role label on any Node.
+
+Every control plane creates the policy and its binding when it starts, with
+the operator on or off. It checks them every minute, and restores them if they
+were changed or deleted.
+
+The policy refuses only new changes. On a cluster upgraded from an earlier
+release, a node can already carry `stratum.ciq.com/control-plane=true` that it
+set on itself. List the nodes that carry the label, and compare them with your
+control planes:
+
+```console
+# /usr/local/bin/stratum kubectl get nodes -l stratum.ciq.com/control-plane=true
+```
+
+Remove the label from each node that is not a control plane:
+
+```console
+# /usr/local/bin/stratum kubectl label node <node> stratum.ciq.com/control-plane-
+```
+
 ## kube-scheduler's files
 
 kube-scheduler reads only its own kubeconfig,

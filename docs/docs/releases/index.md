@@ -77,7 +77,25 @@ to `cluster-admin`. See
 [User roles](../cluster-admin/hardening.md#user-roles). The operator applies
 them from the bundled stack `node-mark`.
 
-`stratum token create` and `stratum token list` act as the person who runs them, through `--kubeconfig`,
+Only an administrator can now put `stratum.ciq.com/control-plane` on a Node,
+or change or remove it. The new ValidatingAdmissionPolicy
+`stratum-node-control-plane-label`, which every control plane puts in place,
+refuses every credential that lacks the permission `label-control-plane` on
+`nodes.stratum.ciq.com`, a node's own and that of a pod that may patch Nodes
+included. So a worker cannot use those credentials to pass itself off as a
+control plane to the workloads, upgrades and certificate rotations that select
+control planes by that label. A pod that can get an administrator's
+credential can still change the label. cilium-operator can, through the
+dashboard's admin token or a privileged DaemonSet in `kube-system`, and it can
+run on a worker. See
+[Broad rights](../appendices/rbac-matrix.md#broad-rights). To let a role of
+your own change the label, grant it that permission.
+The policy does not remove a label a node already set on itself. See
+[Control-plane labels](../cluster-admin/hardening.md#control-plane-labels) to
+check for one.
+
+`stratum token create` and `stratum token list` act as the person who runs
+them, through `--kubeconfig`,
 else `KUBECONFIG`, else `~/.kube/config`, else the control plane's
 `admin.conf`. The API server checks the request against that person's role,
 and an API audit log, as the CIS profile writes, names them. Earlier releases
