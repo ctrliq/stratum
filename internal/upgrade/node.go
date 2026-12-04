@@ -213,7 +213,7 @@ func runningSupervisorArgv() ([]string, string, error) {
 
 // restartConfigMissing refuses to upgrade a control plane whose handover would
 // restart `stratum up` on a --config the upgraded build refuses: a file that
-// no longer exists, or an empty value. The handover stops every component and
+// no longer exists, an empty value, or a file that build refuses to load. The handover stops every component and
 // then restarts `stratum up` — a supervisor re-execs itself with the --config
 // it was started with (cluster.UpArgv), one that predates that is restarted
 // through the unit, and systemd restarts the unit after either — so the
@@ -231,14 +231,16 @@ func runningSupervisorArgv() ([]string, string, error) {
 // or name an earlier start's file, and builds before it was added never wrote
 // it.
 //
-// The default path may be absent, so it is never refused. Refused for --check
+// The default path may be absent, so its absence is never refused, but a
+// default file that is there is loaded like any other. Refused for --check
 // and --dry-run as well: a --check that answered would have the orchestrator
 // drain a node it then cannot upgrade.
 //
-// RollbackNode hands over the same way and is not guarded: in a supported
-// rollout the build a rollback restores predates this one, and every build
-// before it starts on a missing --config rather than refusing it. Once a
-// rollback can restore a build that also refuses, it needs the same check.
+// RollbackNode hands over the same way and is not guarded for a missing
+// --config: in a supported rollout the build a rollback restores predates this
+// one, and every build before it starts on a missing --config rather than
+// refusing it. It is guarded for the keys the restored build does not read and
+// so refuses at load: see rollbackConfigKeys.
 func restartConfigMissing(st *nodestate.NodeState) error {
 	if st.Role != "controller" {
 		return nil
@@ -281,25 +283,47 @@ func restartConfigMissing(st *nodestate.NodeState) error {
 		sources = append(sources, source{st.ConfigPath, "/", "the node state"})
 	}
 	for _, s := range sources {
-		if s.path == "" {
-			continue
+		// No --config, or an empty one a re-exec maps to it, is the default; a
+		// relative path is one an older build was given and passed on.
+		path := resolveRestartConfig(s.path, s.dir)
+		if path != cluster.DefaultConfigPath {
+			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("stratum upgrade: this control plane restarts with --config %s (from %s), which no longer "+
+					"exists, and the upgraded build refuses to start on a missing --config. Restore the file, or point the "+
+					"node at the intended one: %s", path, s.what, restartConfigHint)
+			}
 		}
-		// A relative path is one an older build was given and passed on.
-		path := s.path
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(s.dir, path)
-		}
-		path = filepath.Clean(path)
-		if path == cluster.DefaultConfigPath {
-			continue
-		}
-		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("stratum upgrade: this control plane restarts with --config %s (from %s), which no longer "+
-				"exists, and the upgraded build refuses to start on a missing --config. Restore the file, or point the "+
-				"node at the intended one: %s", path, s.what, restartConfigHint)
+		// A file the earlier build started on can hold a value this build
+		// refuses at load, and the default path is checked here too: most
+		// control planes run on it.
+		if err := restartConfigLoads(path); err != nil {
+			return fmt.Errorf("stratum upgrade: this control plane restarts with --config %s (from %s), which the "+
+				"upgraded build refuses to start on: %v. Correct the file", path, s.what, err)
 		}
 	}
 	return nil
+}
+
+// resolveRestartConfig is the file a restart's --config value names: the
+// default when it is empty, and a relative one taken from dir, the directory
+// the restart runs in.
+func resolveRestartConfig(path, dir string) string {
+	if path == "" {
+		path = cluster.DefaultConfigPath
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	return filepath.Clean(path)
+}
+
+// restartConfigLoads is the upgraded build's load of a --config, the first
+// thing `stratum up` refuses a config on; the profile checks `stratum up` makes
+// after it are not repeated here. A var so a test can keep it off the host's
+// default config.
+var restartConfigLoads = func(path string) error {
+	_, err := cluster.LoadConfig(path)
+	return err
 }
 
 // restartConfigHint is how an operator points a control plane at a different
@@ -667,7 +691,9 @@ func notABackup(dir string, e os.DirEntry, want string) error {
 const keepBackupSets = 2
 
 // upgradeDirBackups are the backup sets kept under DataDir/upgrade.
-var upgradeDirBackups = []backupPattern{{prefix: "manifests-bak-", directory: true}, {prefix: "cisconfig-bak-", directory: true}}
+var upgradeDirBackups = []backupPattern{
+	{prefix: "manifests-bak-", directory: true}, {prefix: "cisconfig-bak-", directory: true}, {prefix: restoredBuildPrefix},
+}
 
 // backupPattern limits pruning to artifacts this upgrade owns. Binary backups
 // must be regular files; only manifest backups may be recursively removed.
@@ -2134,6 +2160,8 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	if err != nil {
 		return installFailed(err)
 	}
+	// While the installed stratum is still the build a rollback restores.
+	recordRestoredBuild(w, ts)
 	bak, err := backupAndInstall(w, stratumInstallPath, exe, ts)
 	if err != nil {
 		return installFailed(err)
@@ -2527,6 +2555,13 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 	for _, it := range items {
 		if _, err := keptBackup(it.bak, it.dir || it.profile); err != nil {
 			return fmt.Errorf("stratum rollback: the %s backup of set %s is unusable: %w; nothing was changed", it.name, ts, err)
+		}
+	}
+	// Before the first restore, as the backups are: putting back a stratum
+	// that refuses this node's config leaves it unable to start.
+	if isCP && restoresStratum(items) {
+		if err := rollbackConfigKeys(st, ts); err != nil {
+			return fmt.Errorf("stratum rollback: %w; nothing was changed", err)
 		}
 	}
 	hostItems, manifestItems := splitManifests(items)

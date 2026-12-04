@@ -68,6 +68,16 @@ securityContext:
     localhostProfile: profiles/audit.json
 ```
 
+## Network policy
+
+With the operator on, a cluster carries a minimal Cilium network policy for
+each of its own services that it runs: CoreDNS, the `local-path` provisioner
+and the dashboard. On their
+own they deny nothing. To deny traffic between namespaces, list them under
+`spec.networkPolicy.defaultDeny.namespaces`. Pods on the host network are
+outside these policies. See
+[Network policy](../networking-storage/index.md#network-policy).
+
 ## etcd's trust domain
 
 etcd has **its own certificate authority**, separate from the Kubernetes root.
@@ -201,11 +211,13 @@ its first start of the new release; see
 
 ## admin.conf and super-admin.conf
 
-Each control plane holds two administrator kubeconfigs, as kubeadm does:
+Each control plane holds two administrator kubeconfigs, as kubeadm does. For
+every identity and right Stratum ships, see
+[Identities and RBAC](../appendices/rbac-matrix.md).
 
 | File | Certificate | Rights | Used by |
 |---|---|---|---|
-| `/var/lib/stratum/kubeconfig/admin.conf` | `CN=admin`, group `stratum:cluster-admins` | `cluster-admin`, through the ClusterRoleBinding `stratum:cluster-admins` | `stratum kubectl`, `stratum mcp` when given no other kubeconfig, and people |
+| `/var/lib/stratum/kubeconfig/admin.conf` | `CN=admin`, group `stratum:cluster-admins` | `cluster-admin`, through the ClusterRoleBinding `stratum:cluster-admins` | `stratum kubectl`, and `stratum mcp`, `stratum token create` and `stratum token list` when given no other kubeconfig |
 | `/var/lib/stratum/kubeconfig/super-admin.conf` | `CN=super-admin`, group `system:masters` | everything; RBAC never applies | Stratum itself: the operator, the start-up bindings, certificate rotation, snapshot restore, upgrades |
 
 Both are root-only (0600) and stay on the node they were issued on. Use
@@ -241,6 +253,150 @@ matching the restored cluster.
 A control plane upgraded from an earlier release gets `super-admin.conf`, and
 an `admin.conf` that the binding governs, on its first start of the new
 release; see [Upgraded clusters and system:masters](#upgraded-clusters-and-systemmasters).
+
+## User roles
+
+Give each person who works on the cluster their own identity and only the
+rights their job needs, rather than a copy of `admin.conf`. Bind each person to
+one of these ClusterRoles:
+
+| Role | Can | Cannot |
+|---|---|---|
+| `cluster-admin` | everything | — |
+| `stratum:operator-l2` | everything `stratum:viewer` can, and cordon, taint and drain nodes | read Secrets or RBAC objects, change RBAC, impersonate, create pods, get ServiceAccount tokens, exec, attach or port-forward into a pod, reach the kubelet API, delete nodes, add a `NoExecute` or `node.kubernetes.io/out-of-service` taint, or change anything else |
+| `stratum:viewer` | read pods and their logs, nodes, namespaces, workloads, Services, ConfigMaps, events, storage, network policies, CRDs and `HelmChart`s | read Secrets or RBAC objects, or change anything |
+
+`stratum:operator-l2` and `stratum:viewer` name every resource and verb they
+grant, with no wildcard, so a new API or CRD adds nothing to them.
+`stratum:operator-l2` cordons and taints with `patch` on Nodes, and may also
+`update` them. The ValidatingAdmissionPolicy `stratum-node-maintenance` holds
+both to a Node's cordon (`spec.unschedulable`), its taints, and the
+`stratum.ciq.com/held`, `stratum.ciq.com/held-reason` and
+`stratum.ciq.com/verified` annotations. So the role cannot change a Node's labels, other
+annotations, owners or finalizers. The policy also refuses two kinds of taint
+that do more than a drain. A new `NoExecute` taint, or a changed one, makes
+Kubernetes delete every pod that does not tolerate it, without checking
+PodDisruptionBudgets. The `node.kubernetes.io/out-of-service` taint, with any
+effect, makes Kubernetes force-detach the volumes of a node that is not Ready,
+even if the node still writes to them. The role can remove a `NoExecute` taint
+or keep it as it is. The policy applies to anyone
+whose role grants the permission `maintain` on `nodes.stratum.ciq.com`, as
+`stratum:operator-l2` does, and who cannot delete nodes. To hold a role of your
+own to the same limit, grant it that permission. A drain evicts pods, so it
+respects PodDisruptionBudgets.
+
+The operator applies both roles and the policy in every cluster from the
+bundled stack `node-mark`, and puts them back within five minutes if they are
+edited or deleted. To grant a different set of rights, create a ClusterRole with a name
+of your own and bind that. With `spec.operator: false` on every control plane,
+nothing applies them.
+
+**Giving a person a certificate.** A person signs in with a client certificate
+that the cluster CA signs. The API server takes the user name from its `CN` and
+the groups from its `O` values. The person makes the key and the request on
+their own machine, so the key never leaves it:
+
+```console
+$ openssl req -new -newkey rsa:3072 -nodes -keyout alice.key -out alice.csr -subj "/CN=alice"
+```
+
+To put the person in a group, add `/O=<group>` to the subject, once for each
+group, for example `-subj "/CN=bob/O=ops-viewers"`. Do not use the group
+`system:masters`. The API server gives that group every right before RBAC
+checks anything, and no binding can take it away.
+
+Copy `alice.csr` to a control plane. There, submit the request with a
+lifetime, check its subject, approve it, and save the certificate:
+
+```console
+# /usr/local/bin/stratum kubectl apply -f - <<EOF
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata:
+  name: alice
+spec:
+  request: $(base64 -w0 alice.csr)
+  signerName: kubernetes.io/kube-apiserver-client
+  expirationSeconds: 86400
+  usages: ["client auth"]
+EOF
+
+# /usr/local/bin/stratum kubectl get csr alice -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -subject
+
+# /usr/local/bin/stratum kubectl certificate approve alice
+
+# /usr/local/bin/stratum kubectl get csr alice -o jsonpath='{.status.certificate}' | base64 -d > alice.crt
+```
+
+Deny a request whose subject you do not expect:
+`stratum kubectl certificate deny alice`.
+
+`expirationSeconds` sets the certificate's lifetime, here one day. Always set
+it. Without it, the controller-manager signs the certificate for ten years, the
+lifetime of the cluster CA, and a certificate cannot be revoked; see
+**Removing access**.
+
+Give the person `alice.crt` and a copy of `/var/lib/stratum/pki/ca.crt`. They
+build their kubeconfig from those files and their key. `<endpoint>` is the VIP,
+or the address of a control plane:
+
+```console
+$ /usr/local/bin/stratum kubectl config set-cluster stratum --server https://<endpoint>:6443 \
+  --certificate-authority ca.crt --embed-certs --kubeconfig ~/.kube/config
+$ /usr/local/bin/stratum kubectl config set-credentials alice --client-certificate alice.crt \
+  --client-key alice.key --embed-certs --kubeconfig ~/.kube/config
+$ /usr/local/bin/stratum kubectl config set-context alice --cluster stratum --user alice --kubeconfig ~/.kube/config
+$ /usr/local/bin/stratum kubectl config use-context alice --kubeconfig ~/.kube/config
+```
+
+When the certificate expires, the person makes a new request, and you approve
+it the same way.
+
+**Binding a role.** A role grants nothing until a ClusterRoleBinding gives it
+to someone. Bind a role to the user name, or to a group:
+
+```console
+# /usr/local/bin/stratum kubectl create clusterrolebinding l2-alice \
+  --clusterrole=stratum:operator-l2 --user=alice
+
+# /usr/local/bin/stratum kubectl create clusterrolebinding ops-viewers \
+  --clusterrole=stratum:viewer --group=ops-viewers
+
+# /usr/local/bin/stratum kubectl create clusterrolebinding admin-carol \
+  --clusterrole=cluster-admin --user=carol
+```
+
+Bind to the user name when you must be able to remove one person alone. A
+group binding gives the role to every certificate that carries the group.
+
+**Checking what a binding grants.** Ask the API server rather than reading the
+role:
+
+```console
+# /usr/local/bin/stratum kubectl auth can-i --list --as=alice
+
+# /usr/local/bin/stratum kubectl auth can-i get secrets -n kube-system --as=alice
+no
+
+# /usr/local/bin/stratum kubectl auth can-i create clusterrolebindings --as=alice
+no
+```
+
+For a group, add `--as-group=<group>` for each group the certificate carries.
+
+**Removing access.** Delete the binding:
+
+```console
+# /usr/local/bin/stratum kubectl delete clusterrolebinding l2-alice
+```
+
+The API server refuses the person's next request.
+
+!!! warning "A certificate cannot be revoked"
+    Deleting the binding does not revoke the certificate. It still
+    authenticates until it expires, with whatever its groups and
+    `system:authenticated` are granted. Its lifetime is the only limit, so set
+    a short `expirationSeconds` on every request.
 
 ## kube-vip's identity
 
@@ -329,6 +485,69 @@ EOF
 Do not delete a Lease held by another maintenance run. If its renewal time is
 in the future, check that run's clock and confirm it has stopped before
 clearing its fence.
+
+## Control-plane labels
+
+Each control plane labels its own Node with two labels when it starts, using
+`super-admin.conf`:
+
+- `stratum.ciq.com/control-plane=true`. Stratum finds the control planes by
+  this label. `stratum upgrade --cluster` upgrades them first,
+  `stratum certs rotate-ca --cluster` and
+  `stratum certs migrate-etcd-ca --cluster` treat them as control planes, and
+  on a cluster with no VIP the operator gives Cilium their addresses as the
+  API server's.
+- `node-role.kubernetes.io/control-plane`, with an empty value. `kubectl get
+  nodes` shows it as the node's role, and charts select control planes by it.
+
+Only an administrator can change `stratum.ciq.com/control-plane`. The
+ValidatingAdmissionPolicy `stratum-node-control-plane-label` and its binding of
+the same name refuse every other credential any change to it. Nobody else can
+add, change or remove the label, on a Node or through the Node's status. That
+includes a node's own credential, the user `system:node:<name>` its kubelet
+signs in as, and the ServiceAccount of a pod that may patch Nodes, such as
+cilium-operator's. A worker holds the credential of every pod that runs on it.
+The policy refuses each of those credentials that lacks the permission it
+checks. A pod that holds an administrator's credential, or can get one, passes
+the policy. cilium-operator can get one in two ways. It can read the
+dashboard's admin token, where one exists. It can also create a DaemonSet in
+`kube-system` that runs a privileged pod on a control plane, which can read
+`super-admin.conf`. cilium-operator can run on a worker, so a worker that runs
+it can still set the label with its stolen credentials.
+[Broad rights](../appendices/rbac-matrix.md#broad-rights) lists every identity
+like it. Select a workload that must run only on control planes by this label.
+
+An administrator passes the policy. `cluster-admin` holds the permission the
+policy checks, `label-control-plane` on `nodes.stratum.ciq.com`, through its
+wildcards, and `system:masters` passes every authorization check. An
+administrator sets and removes the label with
+`stratum kubectl label node`. To let a role of your own change the label, grant
+it that permission.
+
+The role label has a weaker guard. The API server's NodeRestriction admission
+plugin refuses a node's own credential every label under `kubernetes.io` and
+`k8s.io` except the few the kubelet sets, so a node cannot set the role label
+on itself. NodeRestriction checks no other credential, so a pod that may patch
+Nodes can set the role label on any Node.
+
+Every control plane creates the policy and its binding when it starts, with
+the operator on or off. It checks them every minute, and restores them if they
+were changed or deleted.
+
+The policy refuses only new changes. On a cluster upgraded from an earlier
+release, a node can already carry `stratum.ciq.com/control-plane=true` that it
+set on itself. List the nodes that carry the label, and compare them with your
+control planes:
+
+```console
+# /usr/local/bin/stratum kubectl get nodes -l stratum.ciq.com/control-plane=true
+```
+
+Remove the label from each node that is not a control plane:
+
+```console
+# /usr/local/bin/stratum kubectl label node <node> stratum.ciq.com/control-plane-
+```
 
 ## kube-scheduler's files
 

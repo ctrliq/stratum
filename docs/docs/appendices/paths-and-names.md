@@ -64,14 +64,19 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `dashboard.tlsSecretName` | none: a certificate from the dashboard CA | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.enableNodeShell` | `true`; a profile can make it `false` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.tokenSecrets` | `true` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
+| `networkPolicy.defaultDeny.namespaces` | none: no default deny; 1 to 64 namespaces; read on control planes | [Network policy](../networking-storage/index.md#network-policy) |
 | `snapshots.intervalHours` | `12` | [Schedule settings](../cluster-admin/snapshot-restore.md#schedule-settings) |
 | `snapshots.disabled` | `false` | [Schedule settings](../cluster-admin/snapshot-restore.md#schedule-settings) |
 | `snapshots.dir` | `/var/backups/etcd`; a relative path or one with a `..` element is ignored | [The snapshot directory](snapshot-reference.md#the-snapshot-directory) |
 | `snapshots.nodeState.recipients` | none: no node-state bundle is taken; at most 16 | [Back up node state with every snapshot](../cluster-admin/snapshot-restore.md#back-up-node-state-with-every-snapshot) |
 | `snapshots.retain` | `5` | [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
 | `snapshots.s3` | none | [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
+| `storage.default` | `local-path`; `none` for no provisioner and no StorageClass | [local-path is the default StorageClass](../networking-storage/index.md#local-path-is-the-default-storageclass) |
 
 ## Kubernetes objects and labels
+
+For the rights each ServiceAccount, Role and binding grants, see
+[Identities and RBAC](rbac-matrix.md).
 
 | Name | Kind | See |
 |---|---|---|
@@ -84,6 +89,9 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `stratum-join-maintenance-fence` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding | [The join token's maintenance fence](../cluster-admin/hardening.md#the-join-tokens-maintenance-fence) |
 | `stratum-upgrade-<node>` | Job, in `kube-system` | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum.ciq.com/upgrade=<node>` | Job label | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
+| `stratum:operator-l2`, `stratum:viewer` | ClusterRole, from the stack `node-mark` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum-node-maintenance` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, from the stack `node-mark` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum-node-control-plane-label` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding | [Control-plane labels](../cluster-admin/hardening.md#control-plane-labels) |
 | `stratum.ciq.com/stack=<stack>` | label on objects applied from a manifest stack | [Deploying manifests](../cluster-admin/index.md#deploying-manifests) |
 | `stratum-dashboard` | Namespace, Deployment and Service | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `stratum-dashboard/stratum-dashboard-tls` | Secret | [The dashboard](../cluster-admin/index.md#the-dashboard) |

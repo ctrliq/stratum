@@ -370,3 +370,18 @@ func TestCiliumNodePortsAnswerOnEveryAddress(t *testing.T) {
 		}
 	}
 }
+
+// The installation docs list 9962/tcp as the agent's metrics port on every
+// node, and a collector is pointed at it. The render must keep serving there:
+// the address in cilium-config, and the hostPort the agent pod declares.
+func TestCiliumAgentServesMetricsOn9962(t *testing.T) {
+	m := RenderCilium(false, CiliumSettings{})
+	for _, want := range []string{
+		`prometheus-serve-addr: ":9962"`,
+		"        - name: prometheus\n          containerPort: 9962\n          hostPort: 9962\n",
+	} {
+		if !bytes.Contains(m, []byte(want)) {
+			t.Errorf("the rendered Cilium manifest lacks %q", want)
+		}
+	}
+}

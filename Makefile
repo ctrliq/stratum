@@ -56,6 +56,10 @@ $(error TARGET_ARCH must be amd64 or arm64, got '$(TARGET_ARCH)')
 endif
 
 VERSION     := $(shell tools/version.sh --stamp)
+# Whether VERSION is this commit's own release tag, on an unchanged tree, and
+# so identifies the build: an untagged commit is stamped with the release it
+# would become, which every commit before that release shares.
+RELEASE_BUILD := $(shell tools/version.sh --release)
 # The source a binary was built from and how, the same on every architecture:
 # the cluster upgrade pins every node to it (tools/build-id.sh). Recursive, so
 # it is computed at link time, after the dashboard it hashes has been built.
@@ -198,6 +202,7 @@ GO_LDFLAGS = -s -w \
 # stay single-sourced on COREDNS_VERSION.
 ENGINE_LDFLAGS = \
   -X github.com/ctrliq/stratum/internal/version.StratumVersion=$(VERSION) \
+  -X github.com/ctrliq/stratum/internal/version.ReleaseBuild=$(RELEASE_BUILD) \
   -X github.com/ctrliq/stratum/internal/version.K8sVersion=v$(kubernetes_version) \
   -X github.com/ctrliq/stratum/internal/version.EtcdVersion=v$(etcd_version) \
   -X github.com/ctrliq/stratum/internal/version.NsenterImage=$(NSENTER_IMAGE) \
@@ -333,8 +338,8 @@ docs-venv:
 docs: docs-venv
 	cd $(DOCS_DIR) && .venv/bin/mkdocs build --strict
 	@n=$$(find $(DOCS_DIR)/site -name index.html | wc -l | tr -d ' '); \
-	  [ "$$n" = 23 ] || { \
-	    echo "make docs: built $$n pages, expected 23." >&2; \
+	  [ "$$n" = 24 ] || { \
+	    echo "make docs: built $$n pages, expected 24." >&2; \
 	    echo "           A page was added or dropped — update the count if that was intended." >&2; \
 	    exit 1; }
 
@@ -628,8 +633,9 @@ envtest_version = $(basename $(kubernetes_version)).x
 # there — leaving it off would make `make test-envtest` report green while
 # skipping most of what envtest is here to cover. internal/operator is on the
 # list so the HelmChart requester-stamp and defaulting cases run against the
-# real control plane rather than only fakes.
-ENVTEST_PACKAGES ?= ./internal/mcp/... ./pkg/cli/... ./internal/operator/...
+# real control plane rather than only fakes. internal/addons is on the list so
+# the user roles are checked by the real RBAC authorizer.
+ENVTEST_PACKAGES ?= ./internal/mcp/... ./pkg/cli/... ./internal/operator/... ./internal/addons/...
 
 .PHONY: envtest-assets
 envtest-assets:

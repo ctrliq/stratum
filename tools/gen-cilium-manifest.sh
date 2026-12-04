@@ -21,6 +21,12 @@
 # kube-vip VIP, a secondary /32 on the holder's interface, did not answer a
 # NodePort from any other host.
 #
+# prometheus.enabled=true makes every cilium agent serve its metrics on
+# 9962/tcp of its node. Without it the agent exposes none, and the flag is the
+# only way to turn them on short of editing the generated manifest. It is a
+# fixed value rather than a cluster setting, so every node renders the same
+# manifest whichever release it joined with.
+#
 # Every image reference the chart emits is rewritten to __STRATUM_REGISTRY__/<name>
 # on the way out. A running cluster pulls from the SKE mirror and nowhere else;
 # the sentinel is resolved at render time from the linker-stamped
@@ -64,6 +70,7 @@ OUT=internal/addons/manifests/cilium-kpr-true.yaml
     --set hubble.enabled=false \
     --set l2announcements.enabled=true \
     --set 'nodePort.addresses={0.0.0.0/0,::/0}' \
+    --set prometheus.enabled=true \
     --set rollOutCiliumPods=true \
     --set operator.rollOutPods=true \
     --set updateStrategy.rollingUpdate.maxUnavailable=1 \

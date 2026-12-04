@@ -30,7 +30,10 @@ import (
 type VIP struct {
 	Address   string `json:"address,omitempty"`
 	Interface string `json:"interface,omitempty"` // default: kube-vip's choice, the default-route interface
-	BGP       bool   `json:"bgp,omitempty"`       // BGP mode instead of ARP (routed networks)
+	// BGP mode instead of ARP (routed networks). It stays a bool so a release
+	// that predates BGPPeering still reads node.yaml.
+	BGP        bool       `json:"bgp,omitempty"`
+	BGPPeering BGPPeering `json:"bgpPeering,omitzero"` // this node's peering; set only with BGP
 }
 
 // NodeState is what this node IS — written at bring-up/join, read on every

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -296,7 +297,8 @@ func TestNodeStateWritersKeepFieldsTheyDoNotOwn(t *testing.T) {
 	seed.ConfigPath = "/srv/stratum.yaml"
 	seed.ClusterDomain = "a.internal"
 	seed.ClusterDNSIP = "10.43.0.10"
-	seed.VIP = VIP{Address: "10.0.0.254", Interface: "eth0", BGP: true}
+	seed.VIP = VIP{Address: "10.0.0.254", Interface: "lo", BGP: true, BGPPeering: nodestate.BGPPeering{
+		LocalASN: 64512, Peers: []nodestate.BGPPeer{{Address: "10.0.0.1", ASN: 64500}}}}
 	seed.CIS = true
 	seed.DualStack = true
 	seed.EtcdPromotePending = true
@@ -369,12 +371,12 @@ func TestNodeStateWritersKeepFieldsTheyDoNotOwn(t *testing.T) {
 			for _, f := range fields {
 				want, have := f.get(seed), f.get(got)
 				if f.name == tc.own {
-					if want == have {
+					if reflect.DeepEqual(want, have) {
 						t.Errorf("the writer's own field %s did not change: %v", f.name, have)
 					}
 					continue
 				}
-				if want != have {
+				if !reflect.DeepEqual(want, have) {
 					t.Errorf("field %s = %v, want the seeded %v: the writer dropped a field it does not own", f.name, have, want)
 				}
 			}

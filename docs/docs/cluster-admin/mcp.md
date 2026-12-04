@@ -387,6 +387,27 @@ grant itself more than you gave it:
   local-volume provisioner's, say) are refused like hand-made ones. Set
   `storageClassName` to `local-path` to apply a template refused here.
 
+    `--allow-pv-path <directory>` is the one exception you can make. A
+    `hostPath` or `local` PV whose path is that directory, or inside it, is
+    treated like network storage: a pod that mounts a claim on it is applied.
+    Use it for a shared filesystem mounted on every node and offered as
+    [static volumes](../networking-storage/index.md#static-volumes-on-a-shared-filesystem).
+    Repeat the flag for more directories. Without it, every such PV is
+    refused. The server still does not create or change PVs or claims, so the
+    volumes under the directory are the ones an administrator made.
+
+    The directory must be absolute, must not be `/`, and must not contain a
+    `..` element; the server refuses to start otherwise. A PV's path matches
+    by whole path elements, so `--allow-pv-path /mnt/weka` covers
+    `/mnt/weka` and `/mnt/weka/team-a` but not `/mnt/weka-other`, and a PV
+    path that contains `..` never matches. The server compares the paths as
+    written. It does not run on the node that mounts the volume, so it cannot
+    resolve a symbolic link: if a PV's path, or a directory above it, is a
+    symbolic link on the node, the pod mounts what the link points to. A
+    workload that can write to the directory holding a PV's directory can
+    replace it with such a link, so do not offer one volume over a directory
+    that contains another volume's directory.
+
 These checks apply to any object in a manifest that carries a `containers`
 list, at any depth: a Pod's spec, a workload's template, a PodTemplate's, or one
 inside a custom resource. A pod spec a custom resource holds in another shape,

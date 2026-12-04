@@ -426,7 +426,7 @@ func runUp(parent context.Context, o runUpOptions) error {
 		st, err = prepareControlPlaneJoinFn(ctx, ha.JoinOptions{
 			Server: o.join, Token: token, CAHash: o.caHash, CertKey: certKey,
 			NodeIP: o.nodeIP, ConfigNodeIP: cfg.Spec.Network.NodeIP,
-			Profile: cfg.ProfileName(), CIS: cfg.Spec.CIS, SELinuxOptOut: cfg.SELinuxOptOut(), VIP: cfg.Spec.VIP,
+			Profile: cfg.ProfileName(), CIS: cfg.Spec.CIS, SELinuxOptOut: cfg.SELinuxOptOut(), VIP: cfg.Spec.VIP.State(),
 			Operator: cfg.OperatorEnabled(), CertRenew: cfg.CertRenewEnabled(),
 			PodCIDR: cfg.Spec.Network.PodCIDR, ServiceCIDR: cfg.Spec.Network.ServiceCIDR,
 			ClusterDomain: cfg.Spec.Network.ClusterDomain,
