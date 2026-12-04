@@ -89,12 +89,13 @@ func stubLoops(t *testing.T, tick time.Duration) (renewals, snapshots func() int
 	redirectStateArea(t)
 	oldRenewInterval, oldRenew, oldSnapInterval, oldSnap := certRenewInterval, certRenewRotate, snapshotInterval, snapshotSave
 	oldKubeletAdmin, oldKubeVip, oldClusterAdmins := ensureKubeletAPIAdminBinding, ensureKubeVipRBAC, ensureClusterAdminsBinding
-	oldDrift, oldRotateLeaves := leafSubjectDrift, rotateLeaves
+	oldDrift, oldRotateLeaves, oldUserCert := leafSubjectDrift, rotateLeaves, ensureUserCertPolicy
 	t.Cleanup(func() {
 		certRenewInterval, certRenewRotate, snapshotInterval, snapshotSave = oldRenewInterval, oldRenew, oldSnapInterval, oldSnap
 		ensureKubeletAPIAdminBinding, ensureKubeVipRBAC, ensureClusterAdminsBinding = oldKubeletAdmin, oldKubeVip, oldClusterAdmins
-		leafSubjectDrift, rotateLeaves = oldDrift, oldRotateLeaves
+		leafSubjectDrift, rotateLeaves, ensureUserCertPolicy = oldDrift, oldRotateLeaves, oldUserCert
 	})
+	ensureUserCertPolicy = func(context.Context) error { return nil }
 	leafSubjectDrift = func() ([]string, error) { return nil, nil }
 	rotateLeaves = func(context.Context) error { t.Error("rotateLeaves called without drift"); return nil }
 	ensureKubeletAPIAdminBinding = func(context.Context) error { return nil }
@@ -1628,6 +1629,55 @@ func TestClusterAdminsBindingIsEnsuredOnEveryController(t *testing.T) {
 			synctest.Wait()
 			if got := calls.Load(); got != 8 {
 				t.Errorf("%q: cluster-admins binding attempts = %d, want 8 (3 until the apiserver answered at 4s, then every 10m)", yaml, got)
+			}
+			cancel()
+			g.wait()
+		})
+	}
+}
+
+func TestWarnOnChangePrintsEachNewWarningOnce(t *testing.T) {
+	var b strings.Builder
+	var last string
+	for _, w := range []string{"", "bad 30d", "bad 30d", "", "bad 30d", "bad x"} {
+		warnOnChange(&b, &last, w)
+	}
+	want := "stratum: WARN: bad 30d\nstratum: WARN: bad 30d\nstratum: WARN: bad x\n"
+	if b.String() != want {
+		t.Errorf("printed %q, want %q", b.String(), want)
+	}
+}
+
+func TestUserCertPolicyIsEnsuredOnEveryController(t *testing.T) {
+	fakeHostKubectl(t)
+	stubLoops(t, time.Minute)
+	oldReserve, oldRetry, oldResync := reserveNodeClientBinding, nodeClientBindingRetry, clusterAdminsResync
+	t.Cleanup(func() {
+		reserveNodeClientBinding, nodeClientBindingRetry, clusterAdminsResync = oldReserve, oldRetry, oldResync
+	})
+	reserveNodeClientBinding = func(context.Context) error { return nil }
+	nodeClientBindingRetry = time.Second
+	clusterAdminsResync = 10 * time.Minute
+
+	for _, yaml := range []string{"spec: {}\n", "spec:\n  operator: false\n"} {
+		cfg := loadClusterConfig(t, yaml)
+		joined := seedState()
+		joined.EtcdState = "existing"
+		var calls atomic.Int32
+		ensureUserCertPolicy = func(context.Context) error {
+			if calls.Add(1) < 3 {
+				return errors.New("apiserver not up")
+			}
+			return nil
+		}
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			g := newRunGroup(ctx)
+			postStart(g, cfg, joined)
+			time.Sleep(time.Hour)
+			synctest.Wait()
+			if got := calls.Load(); got != 8 {
+				t.Errorf("%q: user certificate policy attempts = %d, want 8 (3 until the apiserver answered at 4s, then every 10m)", yaml, got)
 			}
 			cancel()
 			g.wait()
