@@ -46,9 +46,10 @@ const (
 	ControlPlaneLabel = "stratum.ciq.com/control-plane"
 	// KubernetesControlPlaneLabel is the role label Kubernetes tooling reads,
 	// with the empty value kubeadm gives it. kubectl shows it as the node's
-	// role, charts select and prefer control planes by it, and the API
-	// server's NodeRestriction refuses a kubelet that sets it on its own
-	// Node, so only an admin's write can put it there.
+	// role, and charts select and prefer control planes by it. The API
+	// server's NodeRestriction refuses only a kubelet that sets it on its
+	// own Node: any other credential that may patch Nodes can set it, so
+	// trust ControlPlaneLabel instead.
 	KubernetesControlPlaneLabel = "node-role.kubernetes.io/control-plane"
 	VersionAnnotation           = "stratum.ciq.com/k8s-version"
 	// StratumVersionAnnotation is the stratum build the node runs, the version
