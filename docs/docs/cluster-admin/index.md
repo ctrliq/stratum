@@ -119,9 +119,17 @@ stack labeled, run the second:
 
 !!! warning "Some stack names are taken"
     Stratum writes its bundled add-ons to this directory as the stacks `crds`,
-    `node-mark`, `cilium`, `coredns`, `local-path` and `dashboard`, and rewrites them on
-    every start. Use other names for your own stacks. An edit to a bundled
+    `node-mark`, `cilium`, `coredns`, `local-path`, `dashboard` and
+    `runtime-classes`, and rewrites them on every start. An edit to a bundled
     stack's file is overwritten.
+
+    `network-policy` is taken too: the operator renders the cluster's
+    [network policies](../networking-storage/index.md#network-policy) as the
+    stack of that name, and does not apply a file in a directory of that name.
+    Stratum refuses to start while that directory holds a manifest, and names
+    the files. Move them to a directory with another name.
+
+    Use other names for your own stacks.
 
 Only the operator's leader applies the directory, and it reads its own node's
 copy. In an HA cluster, put the same files on every control plane, or apply
@@ -166,6 +174,8 @@ token's RBAC allows.
    routes to you. To limit who can reach it, filter `30443/tcp` in a network
    firewall or security group in front of the nodes, or set `nodePort: 0` and
    use a port-forward (below). If you changed `nodePort`, that is the port.
+   [NodePorts are not closed by firewalld](../installation/index.md#nodeports-are-not-closed-by-firewalld)
+   has the reason.
 
     If another Service already holds the port, the operator serves the
     dashboard on a ClusterIP only and logs why, and the dashboard Service

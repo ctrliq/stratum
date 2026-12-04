@@ -8,14 +8,8 @@ ranges, the cluster domain and Cilium. Set the network values in
 `/etc/stratum/config.yaml` before the first controller starts, because most of
 them cannot change afterwards.
 
-`stratum version --components` prints the versions of Cilium, CoreDNS, etcd
-and the other embedded components. It does not print `local-path`, whose
-version is the tag of the provisioner's image:
-
-```console
-$ kubectl -n local-path-storage get deploy local-path-provisioner \
-  -o jsonpath='{.spec.template.spec.containers[0].image}'
-```
+`stratum version --components` prints the versions of Cilium, its Envoy proxy,
+CoreDNS, local-path and the other components the binary carries.
 
 ## Cilium
 
@@ -33,7 +27,8 @@ documentation for how it handles Services.
 
 The maximum transmission unit (MTU), the interfaces Cilium attaches to, its
 BGP control plane and native routing are set under `spec.network.cilium`. See
-[Cilium settings](#cilium-settings).
+[Cilium settings](#cilium-settings). The policies Stratum applies, and how to
+deny traffic between namespaces, are under [Network policy](#network-policy).
 
 ## LoadBalancer Services
 
@@ -345,3 +340,316 @@ across the operator's periodic re-apply, `stratum up` restarts and upgrades.
     every agent onto a different datapath. Pods lose connectivity across nodes
     until every agent has restarted. Choose the routing mode before the first
     controller starts.
+
+## Network policy
+
+Cilium enforces network policy. With the operator on, a cluster carries a
+minimal policy for each of its own services that it runs, and `spec.networkPolicy.defaultDeny` denies traffic
+between the namespaces you list. The operator applies all of these as
+`CiliumNetworkPolicy` and `CiliumClusterwideNetworkPolicy` objects.
+
+### Policies for the cluster's own services
+
+The operator applies these with no configuration, one for each service the
+cluster runs: the `local-path` policy only while `spec.storage.default` is
+`local-path`, and the dashboard's only while the dashboard is on. With
+`spec.operator: false` there are none.
+
+| Policy | Namespace | Allows in | Allows out |
+|---|---|---|---|
+| `stratum-coredns` | `kube-system` | DNS on port 53, UDP and TCP, from the cluster; probes from the pod's node | the API server on port 6443; upstream resolvers on port 53 |
+| `stratum-local-path-provisioner` | `local-path-storage` | probes from the pod's node | the API server on port 6443 |
+| `stratum-dashboard` | `stratum-dashboard` | probes from the pod's node; port 8443 from anywhere, which its NodePort needs | the API server on port 6443 |
+
+These policies only add allows. They set `enableDefaultDeny` to `false` in
+both directions, so on their own they deny nothing and change no traffic. They
+keep the services working if a default deny ever covers their namespace.
+
+### Deny traffic between namespaces
+
+List the namespaces to isolate under `spec.networkPolicy.defaultDeny`:
+
+```yaml
+spec:
+  networkPolicy:
+    defaultDeny:
+      namespaces:
+      - tenant-a
+      - tenant-b
+```
+
+The list takes 1 to 64 namespace names, each once. `kube-system`,
+`kube-public` and `kube-node-lease` are refused: the control plane, CoreDNS
+and Cilium run there. The operator applies the policies, so the block is
+refused with `spec.operator: false`. A namespace you do not list is not
+affected. A Kubernetes conformance run uses namespaces it generates, which are
+never in the list, so it runs as it does without the block.
+
+The operator then applies these `CiliumClusterwideNetworkPolicy` objects:
+
+- `stratum-default-deny`, which selects every pod in the listed namespaces.
+- For each listed namespace, `stratum-allow-same-namespace-<namespace>`,
+  which lets its pods exchange traffic with each other.
+
+Both are cluster-wide, so neither waits for a namespace to exist. The operator
+applies a namespace's allow before the deny takes the namespace in.
+
+A pod in a listed namespace can still:
+
+- exchange any traffic with pods in its own namespace
+- receive traffic from its own node, which the kubelet's probes need
+- receive traffic from the cluster's other nodes, which the API server needs
+  to call an admission webhook or an aggregated API in the namespace
+- reach CoreDNS on port 53
+- reach the API server on port 6443, through the `kubernetes` Service or a
+  control plane's own address
+
+Everything else to and from the pod is denied. That includes a Service in
+another namespace, listed or not, and addresses outside the cluster. It also
+includes every other port on a control-plane node, such as the kubelet's and
+etcd's: the API server's address is the node's own, and only port 6443 is
+allowed there. It includes the API server's virtual IP too, on a cluster that
+has one: a pod reaches the API server through the `kubernetes` Service.
+
+Traffic from a node is allowed on any port, whichever process on the node
+sends it. Cilium cannot tell the API server from another process on the same
+node's network, and a webhook's port is whatever its Service names.
+
+!!! warning "Every control plane must carry the same block"
+    The setting is cluster-wide, but each control plane reads it from its own
+    config file. The control plane whose `stratum up` started last sets what
+    the cluster applies. Set the block on every control plane, then restart
+    `stratum up` on each. A worker's config file cannot set the block.
+
+### Allow traffic between two listed namespaces
+
+Both ends are denied, so a flow between two listed namespaces needs two
+policies: one that allows it into the target namespace, and one that allows it
+out of the source namespace. For example, to let the `client` pods in
+`tenant-b` reach the `server` pods in `tenant-a` on port 8080:
+
+```yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-client-from-tenant-b
+  namespace: tenant-a
+spec:
+  endpointSelector:
+    matchLabels:
+      app: server
+  ingress:
+  - fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: tenant-b
+        app: client
+    toPorts:
+    - ports:
+      - port: "8080"
+        protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-server-in-tenant-a
+  namespace: tenant-b
+spec:
+  endpointSelector:
+    matchLabels:
+      app: client
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: tenant-a
+        app: server
+    toPorts:
+    - ports:
+      - port: "8080"
+        protocol: TCP
+```
+
+With only one of the two, the flow stays denied. A pod in a listed namespace
+that calls a service in a namespace you did not list needs only the egress
+policy, because nothing denies traffic into the unlisted namespace.
+
+A `CiliumNetworkPolicy` of your own that has ingress rules denies all other
+ingress to the pods it selects, and one with egress rules denies all other
+egress from them. It does that on its own, whether or not
+`stratum-default-deny` covers the pods, so it restricts them in a namespace
+you did not list too.
+
+### Allow traffic out of the cluster
+
+Under the default deny, a pod in a listed namespace reaches nothing outside the
+cluster. To allow a destination, add an egress policy in the pod's namespace
+that names it by address, with `toCIDR`, or by DNS name, with `toFQDNs`. For
+example, to let the `client` pods in `tenant-a` reach `192.0.2.10` on port
+443:
+
+```yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-client-to-192-0-2-10
+  namespace: tenant-a
+spec:
+  endpointSelector:
+    matchLabels:
+      app: client
+  egress:
+  - toCIDR:
+    - 192.0.2.10/32
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+```
+
+A rule by DNS name needs a DNS rule beside it. The DNS rule sends the pod's
+lookups through Cilium's DNS proxy, which learns the addresses the name
+resolves to and admits only those. To let the same pods reach `api.example.com`
+on port 443:
+
+```yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-client-to-api-example-com
+  namespace: tenant-a
+spec:
+  endpointSelector:
+    matchLabels:
+      app: client
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+    toPorts:
+    - ports:
+      - port: "53"
+        protocol: UDP
+      - port: "53"
+        protocol: TCP
+      rules:
+        dns:
+        - matchPattern: "*"
+  - toFQDNs:
+    - matchName: api.example.com
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+```
+
+Each policy opens only what it names, for the pods it selects. A rule by
+address opens that address. A rule by DNS name opens the addresses the name
+resolves to, because Cilium checks addresses, not names. So once a pod has
+looked the name up, it can reach those addresses by the address itself, or by
+another name that resolves to them, such as another site behind the same CDN.
+
+A rule by address does not match the cluster's own nodes. To allow a node, use
+`toEntities` with `host` or `remote-node`. See Cilium's
+[DNS-based policy](https://docs.cilium.io/en/stable/security/policy/layer3/#dns-based)
+documentation for the patterns `toFQDNs` accepts.
+
+### When the policies appear
+
+The policies need Cilium's custom resource definitions, which the Cilium
+operator installs once it runs. On a new cluster, the policies appear shortly
+after Cilium is up.
+
+The operator renders the policies about every 20 seconds. You can list a
+namespace before it exists. Its pods are covered by `stratum-default-deny`,
+and can reach each other, from the moment you create them.
+
+### Host-network pods are not covered
+
+Cilium applies these policies to pods with their own network namespace. A pod
+on the host network is outside them, because Stratum leaves Cilium's host
+firewall off. That covers Cilium itself, kube-vip and the control plane's
+static pods, and in Stratum PRO, Multus, node-exporter and the other
+host-network pods it adds. Listing such a pod's namespace does not restrict
+it.
+
+### Inspect the policies
+
+```console
+$ kubectl get ccnp
+$ kubectl get cnp -A
+```
+
+The first command lists `stratum-default-deny` and the
+`stratum-allow-same-namespace-<namespace>` policies. The second lists the
+policies for the cluster's own services, and any of your own.
+
+The ConfigMap `stratum-network-policy` in `kube-system` holds the namespaces
+the cluster currently applies the default deny to:
+
+```console
+$ kubectl -n kube-system get configmap stratum-network-policy -o yaml
+```
+
+### Export the policies
+
+To hand the policies to a reviewer, or to keep them as a record, write every
+policy on the cluster to one file:
+
+```console
+$ kubectl get ciliumclusterwidenetworkpolicies,ciliumnetworkpolicies,networkpolicies -A -o yaml > network-policies.yaml
+```
+
+The file holds `stratum-default-deny`, each
+`stratum-allow-same-namespace-<namespace>`, the policies for the cluster's own
+services, and every policy that you or a chart created. Cilium enforces all
+three kinds the command lists: `CiliumClusterwideNetworkPolicy`,
+`CiliumNetworkPolicy` and the Kubernetes `NetworkPolicy`.
+
+### See dropped traffic
+
+Stratum ships Cilium with Hubble off. Each Cilium agent still reports the
+packets it drops on its node. To watch them, find the agent on the node of the
+pod whose traffic is denied, then run `cilium-dbg monitor` in it:
+
+```console
+$ kubectl -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName=<node> -o name
+$ kubectl -n kube-system exec <cilium-pod> -c cilium-agent -- cilium-dbg monitor --type drop
+```
+
+A packet that a policy denies shows as `Policy denied`. Press Ctrl+C to stop.
+
+### Turn the default deny off
+
+Remove `spec.networkPolicy` from the config file on every control plane, then
+restart `stratum up` on each. The operator deletes `stratum-default-deny`
+first, and each `stratum-allow-same-namespace-<namespace>` policy on its next
+pass, about 20 seconds later, so traffic inside a namespace is never cut off
+while the deny still covers it. The same goes for one namespace removed from
+the list. The policies for the cluster's own services stay.
+
+Policies you created yourself stay too, and they still restrict the pods they
+select to what they allow. With the namespace's
+`stratum-allow-same-namespace-<namespace>` policy gone, that no longer
+includes the rest of the pod's own namespace. To open everything back up,
+delete your own policies as well.
+
+Only the operator deletes the policies, so keep it on until they are gone. A
+restart that removes the block and sets `spec.operator: false` together is
+refused, because the default deny would stay in force with nothing to remove
+it. To turn both off:
+
+1. Remove `spec.networkPolicy` on every control plane and restart
+   `stratum up` on each, with the operator still on.
+2. Wait until this reports `NotFound`:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get ccnp stratum-default-deny
+    ```
+
+3. Set `spec.operator: false` and restart `stratum up`.
+
+To take one namespace out, remove it from the list on every control plane and
+restart `stratum up` on each.
+
+Remove the block before you roll a control plane back to a release without
+it. See [Roll back a node](../cluster-admin/upgrades.md#roll-back-a-node).

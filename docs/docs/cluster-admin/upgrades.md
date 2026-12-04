@@ -416,12 +416,29 @@ A backup set with no record, because the release it restores predates the
 record, is refused for every such key, and so is one that restores a build
 that is not a release.
 
-The one such key today is the `spec.vip.bgp` block. A control plane that
-announces the VIP over BGP cannot announce it once rolled back to a release
-that predates the block: that release's `bgp: true` never peered with
-anything. While a rolled-back control plane holds kube-vip's lease the VIP is
-unreachable, so roll back every control plane or none, and point clients at a
-control plane's own address meanwhile (`stratum ha-repoint`).
+Two such keys today are the `spec.vip.bgp` block and `spec.networkPolicy`.
+A control plane that announces the VIP over BGP cannot announce it once rolled
+back to a release that predates the block: that release's `bgp: true` never
+peered with anything. While a rolled-back control plane holds kube-vip's lease
+the VIP is unreachable, so roll back every control plane or none, and point
+clients at a control plane's own address meanwhile (`stratum ha-repoint`).
+
+Once `spec.networkPolicy` is removed, nothing is denied between the
+namespaces it listed until you add it back.
+
+!!! warning "The default deny fails open after a rollback to a release without it"
+    The operator's leader applies the network policies. A control plane
+    rolled back to a release without
+    [network policy](../networking-storage/index.md#network-policy) removes
+    the staged settings when it starts. Once it leads the operator, it deletes
+    the `stratum-network-policy` ConfigMap and every policy:
+    `stratum-default-deny`, the `stratum-allow-same-namespace-<namespace>`
+    policies and the policies for the cluster's own services. Traffic between
+    the listed namespaces is then allowed.
+
+    The policies for the cluster's own services return once the control plane
+    is upgraded again. The default deny returns once the block is back in
+    every control plane's config and `stratum up` has restarted on each.
 
 ### Rolling back across an etcd minor version
 

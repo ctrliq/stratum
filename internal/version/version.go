@@ -30,7 +30,7 @@ var (
 	K8sVersion   = "unknown"
 	EtcdVersion  = "unknown"
 
-	// The five payload component versions `version --components` reports. They
+	// Five of the component versions `version --components` reports. They
 	// are stamped here, not as main-package vars handed to pkg/cli through
 	// WithComponentVersions, so the report does not depend on main-package
 	// wiring a downstream build does not have; WithComponentVersions remains

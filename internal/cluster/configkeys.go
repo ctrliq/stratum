@@ -27,6 +27,10 @@ type ConfigKey struct {
 	// Present reports whether a loaded config sets the key in a form the
 	// releases before Since refuse.
 	Present func(*ClusterConfig) bool
+	// InFile, when set, also reports whether the file at path sets the key,
+	// for a key this build loads as unset when its value is null, which the
+	// releases before Since refuse all the same.
+	InFile func(path string) (bool, error)
 	// Without is what the node does once the key is removed, for the operator
 	// told to remove it.
 	Without string
@@ -47,20 +51,35 @@ var configKeys = []ConfigKey{
 		Present: func(c *ClusterConfig) bool { return c.Spec.VIP.HasBGPBlock() },
 		Without: "the VIP is announced over ARP, which reaches only controllers on one L2 segment",
 	},
+	{
+		Key:     "spec.networkPolicy",
+		Since:   nil,
+		Present: func(c *ClusterConfig) bool { return c.Spec.NetworkPolicy != nil },
+		InFile:  HasNetworkPolicyKey,
+		Without: "nothing is denied between the namespaces it listed",
+	},
 }
 
 // ConfigKeys returns the table.
 func ConfigKeys() []ConfigKey { return append([]ConfigKey(nil), configKeys...) }
 
-// ConfigKeysIn returns the keys of the table that c sets.
-func ConfigKeysIn(c *ClusterConfig) []ConfigKey {
+// ConfigKeysIn returns the keys of the table that c, loaded from the file at
+// path, sets.
+func ConfigKeysIn(c *ClusterConfig, path string) ([]ConfigKey, error) {
 	var set []ConfigKey
 	for _, k := range configKeys {
-		if k.Present(c) {
+		present := k.Present(c)
+		if !present && k.InFile != nil {
+			var err error
+			if present, err = k.InFile(path); err != nil {
+				return nil, err
+			}
+		}
+		if present {
 			set = append(set, k)
 		}
 	}
-	return set
+	return set, nil
 }
 
 // ReadBy reports whether release r reads the key. An entry of Since that is

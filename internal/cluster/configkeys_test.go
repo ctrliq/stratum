@@ -86,6 +86,10 @@ var coveredConfigKeys = map[string][]string{
 		"spec.vip.bgp.routerID",
 		"spec.vip.bgp.sourceAddress",
 	},
+	"spec.networkPolicy": {
+		"spec.networkPolicy.defaultDeny",
+		"spec.networkPolicy.defaultDeny.namespaces",
+	},
 }
 
 // configKeyPaths is every key ClusterConfig decodes, by its path in the file.
@@ -193,30 +197,32 @@ func TestConfigKeysTableIsWellFormed(t *testing.T) {
 }
 
 func TestConfigKeysIn(t *testing.T) {
-	load := func(doc string) *ClusterConfig {
+	keys := func(doc string) []string {
 		t.Helper()
-		c, err := LoadConfig(writeCfg(t, doc))
+		path := writeCfg(t, doc)
+		c, err := LoadConfig(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c
-	}
-	keys := func(c *ClusterConfig) []string {
+		set, err := ConfigKeysIn(c, path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var got []string
-		for _, k := range ConfigKeysIn(c) {
+		for _, k := range set {
 			got = append(got, k.Key)
 		}
 		return got
 	}
-	if got := keys(load("spec:\n  vip:\n    address: 10.0.0.20\n")); len(got) != 0 {
+	if got := keys("spec:\n  vip:\n    address: 10.0.0.20\n"); len(got) != 0 {
 		t.Errorf("a config without the block sets %v, want no tabled key", got)
 	}
 	// `bgp: false` is the bool every release reads.
-	if got := keys(load("spec:\n  vip:\n    address: 10.0.0.20\n    bgp: false\n")); len(got) != 0 {
+	if got := keys("spec:\n  vip:\n    address: 10.0.0.20\n    bgp: false\n"); len(got) != 0 {
 		t.Errorf("a config with bgp: false sets %v, want no tabled key", got)
 	}
 	block := "spec:\n  vip:\n    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      peers: [{address: 10.0.0.1, asn: 64500}]\n"
-	if got := keys(load(block)); !slices.Equal(got, []string{"spec.vip.bgp"}) {
+	if got := keys(block); !slices.Equal(got, []string{"spec.vip.bgp"}) {
 		t.Errorf("a config with a spec.vip.bgp block sets %v, want spec.vip.bgp", got)
 	}
 }

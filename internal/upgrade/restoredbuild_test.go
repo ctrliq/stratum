@@ -85,6 +85,37 @@ func TestRollbackRefusesAControlPlaneWithABGPBlock(t *testing.T) {
 	}
 }
 
+// spec.networkPolicy is in the table too, as a key no release reads yet: a
+// config that sets it in any form is refused, a null or bare key included,
+// which this build loads as no block and an earlier one refuses all the same,
+// and a config with both keys names both, with what removing each does.
+func TestRollbackRefusesAControlPlaneWithANetworkPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		want         []string
+	}{
+		{"network policy", "spec:\n  networkPolicy:\n    defaultDeny:\n      namespaces: [tenant-a]\n",
+			[]string{"sets spec.networkPolicy (read by no release yet)", "Remove spec.networkPolicy from the file",
+				"until spec.networkPolicy is added back, nothing is denied between the namespaces"}},
+		{"an empty network policy block", "spec:\n  networkPolicy: {}\n",
+			[]string{"sets spec.networkPolicy (", "Remove spec.networkPolicy from the file"}},
+		{"a null network policy", "spec:\n  networkPolicy: null\n",
+			[]string{"sets spec.networkPolicy (", "Remove spec.networkPolicy from the file"}},
+		{"a bare network policy key", "spec:\n  networkPolicy:\n",
+			[]string{"sets spec.networkPolicy (", "Remove spec.networkPolicy from the file"}},
+		{"both keys", bgpBlockConfig + "  networkPolicy:\n    defaultDeny:\n      namespaces: [tenant-a]\n",
+			[]string{"sets spec.vip.bgp (read by no release yet), spec.networkPolicy (read by no release yet),",
+				"Remove spec.vip.bgp, spec.networkPolicy from the file", "announced over ARP",
+				"nothing is denied between the namespaces"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := rollbackWithConfig(t, tc.config)
+			refusedUntouched(t, RollbackNode(io.Discard, RollbackOptions{}),
+				append(tc.want, "--config "+cfg, "nothing was changed")...)
+		})
+	}
+}
+
 // A set that records a build older than the key's first release is refused,
 // and the refusal names the key, its first release and the restored build.
 func TestRollbackRefusesABuildOlderThanAConfigKey(t *testing.T) {
