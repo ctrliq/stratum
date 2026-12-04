@@ -40,12 +40,16 @@ import (
 // --cluster` orders control planes first by the label, and tracks which nodes
 // are done by the annotation.
 const (
+	// ControlPlaneLabel marks a control plane for stratum and for workloads
+	// that must run only on one. Only an admin can change it: the
+	// ControlPlaneLabelPolicy admission policy refuses everyone else.
 	ControlPlaneLabel = "stratum.ciq.com/control-plane"
 	// KubernetesControlPlaneLabel is the role label Kubernetes tooling reads,
 	// with the empty value kubeadm gives it. kubectl shows it as the node's
-	// role, charts select and prefer control planes by it, and the API
-	// server's NodeRestriction refuses a kubelet that sets it on its own
-	// Node, so only an admin's write can put it there.
+	// role, and charts select and prefer control planes by it. The API
+	// server's NodeRestriction refuses only a kubelet that sets it on its
+	// own Node: any other credential that may patch Nodes can set it, so
+	// trust ControlPlaneLabel instead.
 	KubernetesControlPlaneLabel = "node-role.kubernetes.io/control-plane"
 	VersionAnnotation           = "stratum.ciq.com/k8s-version"
 	// StratumVersionAnnotation is the stratum build the node runs, the version
@@ -103,6 +107,12 @@ const UninstalledAnnotation = "stratum.ciq.com/uninstalled"
 // (internal/addons/manifests/node-mark-policy.yaml). The operator acts on a
 // mark only while both are in place.
 const NodeMarkPolicy = "stratum-node-uninstall-mark"
+
+// ControlPlaneLabelPolicy names the ValidatingAdmissionPolicy, and its
+// binding, that let only an admin change ControlPlaneLabel
+// (internal/addons/manifests/control-plane-label-policy.yaml). Every control
+// plane's supervisor puts them in place.
+const ControlPlaneLabelPolicy = "stratum-node-control-plane-label"
 
 // JoinFencePolicy names the ValidatingAdmissionPolicy, and its binding, that
 // hold a control-plane join token to its own maintenance fence
@@ -480,7 +490,7 @@ func WaitNodeRegistered(ctx context.Context, hostname string, attempts int) erro
 // the Kubernetes role label, bounded by ctx: the kubectl run is killed
 // when ctx ends, so the node-registered task that calls it cannot hold its run
 // group's shutdown join open against a hung apiserver. Best-effort; requires
-// admin.conf, so only callable on a control-plane node.
+// InternalAdminConf, so only callable on a control-plane node.
 func LabelControlPlaneContext(ctx context.Context, node string) error {
 	return KubectlContext(ctx, "label", "node", node, ControlPlaneLabel+"=true", KubernetesControlPlaneLabel+"=", "--overwrite").Run()
 }
