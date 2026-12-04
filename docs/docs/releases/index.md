@@ -53,6 +53,22 @@ refuses rather than letting you find out afterwards.
 
 ### Changes awaiting release
 
+A worker that is reinstalled and joins again while its old Node is still
+registered is now held. Its certificate request already waited for you to
+approve it; when you do, the operator adds
+`stratum.ciq.com/unverified=true:NoSchedule` to the node, so it takes no new
+workloads until you run `stratum node release`. Before, such a node registered
+without its join's taints and only warned. A worker joining under a new name is
+not held. During an upgrade, a rejoined node is held once the operator
+that leads is an upgraded one. See
+[A reinstalled worker is held when it rejoins](../installation/configuration.md#a-reinstalled-worker-is-held-when-it-rejoins).
+
+A build of Stratum can give a worker join default taints, which a join that
+names no taint registers with; `stratum up --worker --no-default-taints` joins
+without them. Stratum itself sets none, so nothing changes for its own builds.
+See
+[Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers).
+
 On a control plane where firewalld runs, `stratum up` now prints a
 `WARN: firewalld:` line that names each interface, other than the one that
 holds the node IP, whose zone admits the API server port `6443/tcp` from any
