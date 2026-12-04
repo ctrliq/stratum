@@ -590,8 +590,37 @@ has no API server, so leave `6443/tcp` out of step 2 there.
     # firewall-cmd --permanent --zone=public --remove-service=kube-apiserver
     ```
 
-    Leave the `lxc+` binding in `trusted` alone. Pods on the node reach the
-    API server through it.
+    Removing a port does not close a zone whose target is `ACCEPT`, which
+    admits every port. Move each interface out of such a zone instead, into
+    one that does not open these ports, and if the default zone is such a
+    zone, set another:
+
+    ```console
+    # firewall-cmd --permanent --zone=public --change-interface=<interface>
+
+    # firewall-cmd --set-default-zone=public
+    ```
+
+    Leave the `lxc+` binding in `trusted` alone, and the pod range source
+    there. Pods reach the API server through them.
+
+    A node that also has an LXC bridge needs one more look. `lxcbr0` matches
+    both `lxc+` and `lxcbr+`, and
+    [which zone firewalld applies](#when-stratum-up-warns-about-the-api-server-port)
+    depends on its version. Where it applies `trusted`, the containers behind
+    the bridge reach every listener whatever these steps close, and
+    `stratum up` keeps naming `lxcbr0 (zone "trusted")`. On firewalld 2.0 or
+    later that happens when the zone that holds `lxcbr+` has a name that sorts
+    after `trusted`, such as `work`. Move the binding to a zone whose name
+    sorts before it and that does not open these ports:
+
+    ```console
+    # firewall-cmd --permanent --zone=public --change-interface=lxcbr+
+    ```
+
+    On an earlier firewalld the binding added last applies, and these steps
+    do not settle which one that is. Treat the containers behind the bridge
+    as able to reach the node's listeners there.
 
 4. Reload, unless the node uses the iptables backend and is running Stratum
    (see [the backend check](#a-tested-firewalld-configuration)):
@@ -599,6 +628,11 @@ has no API server, so leave `6443/tcp` out of step 2 there.
     ```console
     # firewall-cmd --reload
     ```
+
+    Without the reload, the `--permanent` changes above are not in effect, and
+    restarting Stratum does not load them. On the iptables backend they take
+    effect when the node next boots: reboot one node at a time, and do step 5
+    on each after it is back.
 
 5. Check the result. From a machine on the management network, the API server
    answers on a control plane's node IP and on the VIP. `401 Unauthorized` is
@@ -615,8 +649,9 @@ has no API server, so leave `6443/tcp` out of step 2 there.
     From a machine on any other network, the same commands fail with
     `No route to host`, which is how firewalld's reject reads. On the control
     plane, `sudo systemctl restart stratum` no longer prints the
-    `the API server port 6443/tcp is admitted` line, and
-    `kubectl get nodes` still lists every node `Ready`.
+    `the API server port 6443/tcp is admitted` line, unless it names an LXC
+    bridge as step 3 describes, and `kubectl get nodes` still lists every
+    node `Ready`.
 
 How the zones behave:
 
@@ -640,6 +675,11 @@ How the zones behave:
 - The zones match on source address only. Where another network can send
   packets with a source address from the management network, the node subnet
   or the pod range, filter those at the network firewall as well.
+- The steps do not limit ICMP echo. A zone with the default target answers
+  it from any address, the interface's own zone included, so a node still
+  answers ping from every network. To stop that, add
+  `--add-icmp-block=echo-request` to the interface's zone. The `stratum` zone
+  must keep answering it, for Cilium's health checks.
 - `10250/tcp`, `2379-2380/tcp` and `9448/tcp` are closed to the management
   network unless you open them in `stratum-mgmt`, and the metrics ports are
   closed to the node subnet.
