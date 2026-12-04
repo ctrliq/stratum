@@ -83,11 +83,11 @@ func newNodeReleaseCommand(guards []NodeReleaseGuard) *cobra.Command {
 				return fmt.Errorf("--by: %w", err)
 			}
 			kubeconfig = callerKubeconfig(kubeconfig)
-			cs, _, err := callerClient(kubeconfig)
+			cs, cfg, err := callerClient(kubeconfig)
 			if err != nil {
 				return err
 			}
-			base, overridden, err := guardNodeRelease(cmd.Context(), cs, guards, kubeconfig, args[0], force)
+			base, overridden, err := guardNodeRelease(cmd.Context(), cs, cfg, guards, kubeconfig, args[0], force)
 			if err != nil {
 				return callerRefused(err, kubeconfig, nodeUpdaterRole)
 			}

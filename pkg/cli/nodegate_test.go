@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -46,10 +48,10 @@ func stubNodeGateKubeconfig(t *testing.T) (cs *fake.Clientset, dials *int, kubec
 	oldCS, oldNow, oldHome := callerClient, nodeGateNow, clientcmd.RecommendedHomeFile
 	t.Cleanup(func() { callerClient, nodeGateNow, clientcmd.RecommendedHomeFile = oldCS, oldNow, oldHome })
 	clientcmd.RecommendedHomeFile = filepath.Join(t.TempDir(), ".kube", "config")
-	callerClient = func(path string) (kubernetes.Interface, string, error) {
+	callerClient = func(path string) (kubernetes.Interface, *rest.Config, error) {
 		*dials++
 		*kubeconfig = path
-		return cs, "https://10.0.0.1:6443", nil
+		return cs, &rest.Config{Host: fmt.Sprintf("https://load-%d.example:6443", *dials)}, nil
 	}
 	nodeGateNow = func() time.Time { return time.Date(2026, 10, 31, 16, 0, 0, 0, time.UTC) }
 	return cs, dials, kubeconfig

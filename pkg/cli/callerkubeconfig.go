@@ -46,14 +46,16 @@ func callerConfig(kubeconfig string) (*rest.Config, error) {
 }
 
 // callerClient is the client on the kubeconfig callerKubeconfig chose, with
-// the API server address it names.
-var callerClient = func(kubeconfig string) (kubernetes.Interface, string, error) {
+// the config it was built from: the one load of that kubeconfig, which names
+// the API server address, and which anything else that must act as the same
+// person on the same cluster copies rather than loading the file again.
+var callerClient = func(kubeconfig string) (kubernetes.Interface, *rest.Config, error) {
 	cfg, err := callerConfig(kubeconfig)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	cs, err := kubernetes.NewForConfig(cfg)
-	return cs, cfg.Host, err
+	return cs, cfg, err
 }
 
 // callerKubeconfigName is how a message names the kubeconfig callerKubeconfig

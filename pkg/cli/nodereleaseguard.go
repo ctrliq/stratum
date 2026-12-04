@@ -21,9 +21,10 @@ type NodeReleaseContext struct {
 	// so is that Node if it is held again meanwhile.
 	Node string
 	UID  types.UID
-	// Config reaches the API server through the kubeconfig the release itself
-	// acts through, as the person who runs it: the guard reads what that
-	// person's role reads, and what it cannot read it cannot allow.
+	// Config reaches the API server the release itself acts on, as the person
+	// who runs it: it is a copy of the config the release's own client was
+	// built from. The guard reads what that person's role reads, and what it
+	// cannot read it cannot allow.
 	Config *rest.Config
 }
 
@@ -54,10 +55,6 @@ func WithNodeReleaseGuard(g NodeReleaseGuard) Option {
 	}
 }
 
-// nodeGateConfig is the rest.Config a release guard is handed: the kubeconfig
-// the release acts through. A var for tests.
-var nodeGateConfig = callerConfig
-
 // guardReaderRole is who a release names as able to act when the API server
 // refused a guard's read.
 const guardReaderRole = "a user whose role also reads what the release guard checks"
@@ -73,14 +70,13 @@ var errNodeReleaseGuarded = errors.New("a release guard did not allow the releas
 // with what to do about it: --force, unless the API server refused a guard
 // its read, which a kubeconfig whose role reads it answers and overriding
 // the guard does not. With no guards it reads nothing and returns no
-// baseline. kubeconfig is the one cs acts through.
-func guardNodeRelease(ctx context.Context, cs kubernetes.Interface, guards []NodeReleaseGuard, kubeconfig, node string, force bool) (base *k8sutil.ReleaseBaseline, overridden string, err error) {
+// baseline. cfg is the config cs was built from, which each guard is handed a
+// copy of, so a guard reads from the cluster and as the person the release
+// writes to and as, whatever becomes of the kubeconfig file meanwhile.
+// kubeconfig names that file in a remedy.
+func guardNodeRelease(ctx context.Context, cs kubernetes.Interface, cfg *rest.Config, guards []NodeReleaseGuard, kubeconfig, node string, force bool) (base *k8sutil.ReleaseBaseline, overridden string, err error) {
 	if len(guards) == 0 {
 		return nil, "", nil
-	}
-	cfg, err := nodeGateConfig(kubeconfig)
-	if err != nil {
-		return nil, "", err
 	}
 	read, err := k8sutil.ReadReleaseBaseline(ctx, cs, node)
 	if err != nil {
