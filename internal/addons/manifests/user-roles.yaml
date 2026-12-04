@@ -54,7 +54,9 @@ spec:
         !authorizer.group('').resource('nodes').check('delete').allowed()
   variables:
     - name: holdAnnotations
-      expression: "['stratum.ciq.com/held', 'stratum.ciq.com/held-reason', 'stratum.ciq.com/verified']"
+      expression: >-
+        ['stratum.ciq.com/held', 'stratum.ciq.com/held-reason', 'stratum.ciq.com/verified',
+         'stratum.ciq.com/release-forced', 'stratum.ciq.com/release-forced-reason']
     - name: annotations
       expression: "object.metadata.?annotations.orValue({})"
     - name: oldAnnotations
@@ -79,7 +81,8 @@ spec:
       reason: Forbidden
       message: >-
         node maintenance may change only a Node's cordon (spec.unschedulable), its taints (spec.taints),
-        and the stratum.ciq.com/held, stratum.ciq.com/held-reason and stratum.ciq.com/verified annotations
+        and the stratum.ciq.com/held, stratum.ciq.com/held-reason, stratum.ciq.com/verified,
+        stratum.ciq.com/release-forced and stratum.ciq.com/release-forced-reason annotations
     - expression: >-
         variables.taints.all(t, (t.effect != 'NoExecute' && t.key != 'node.kubernetes.io/out-of-service') ||
           variables.oldTaints.exists(o, o.key == t.key && o.effect == t.effect &&

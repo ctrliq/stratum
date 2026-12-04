@@ -8,6 +8,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/ctrliq/stratum/internal/version"
@@ -33,17 +34,28 @@ func callerKubeconfig(flag string) string {
 	return version.AdminConf
 }
 
-// callerClient is the client on the kubeconfig callerKubeconfig chose, with
-// the API server address it names.
-var callerClient = func(kubeconfig string) (kubernetes.Interface, string, error) {
+// callerConfig is the client config of the kubeconfig callerKubeconfig chose.
+func callerConfig(kubeconfig string) (*rest.Config, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	rules.ExplicitPath = kubeconfig
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
-		return nil, "", fmt.Errorf("load kubeconfig: %w; pass --kubeconfig or set KUBECONFIG to a kubeconfig of your own", err)
+		return nil, fmt.Errorf("load kubeconfig: %w; pass --kubeconfig or set KUBECONFIG to a kubeconfig of your own", err)
+	}
+	return cfg, nil
+}
+
+// callerClient is the client on the kubeconfig callerKubeconfig chose, with
+// the config it was built from: the one load of that kubeconfig, which names
+// the API server address, and which anything else that must act as the same
+// person on the same cluster copies rather than loading the file again.
+var callerClient = func(kubeconfig string) (kubernetes.Interface, *rest.Config, error) {
+	cfg, err := callerConfig(kubeconfig)
+	if err != nil {
+		return nil, nil, err
 	}
 	cs, err := kubernetes.NewForConfig(cfg)
-	return cs, cfg.Host, err
+	return cs, cfg, err
 }
 
 // callerKubeconfigName is how a message names the kubeconfig callerKubeconfig
@@ -56,22 +68,32 @@ func callerKubeconfigName(kubeconfig string) string {
 }
 
 // callerRefused adds to the API server's refusal the kubeconfig the command
-// acted through and how to act with a role that may: role names who can, and
-// root reaches super-admin.conf only when RBAC itself is broken. A credential
-// the API server does not accept, such as an expired certificate, is not a
-// matter of role, so it gets its own remedy. Any other error passes through
-// as it came.
+// acted through and how to act with a role that may, as callerRemedy words
+// it. Any other error passes through as it came.
 func callerRefused(err error, kubeconfig, role string) error {
-	if apierrors.IsUnauthorized(err) {
-		return fmt.Errorf("%w; the API server did not accept the credentials in %s: renew an expired "+
-			"certificate, or pass --kubeconfig with credentials this cluster accepts", err, callerKubeconfigName(kubeconfig))
+	if remedy := callerRemedy(err, kubeconfig, role); remedy != "" {
+		return fmt.Errorf("%w; %s", err, remedy)
 	}
-	if !apierrors.IsForbidden(err) {
-		return err
+	return err
+}
+
+// callerRemedy is what to do about err when it is the API server refusing
+// the person who ran the command, and "" for any other error: role names who
+// can, and root reaches super-admin.conf only when RBAC itself is broken. A
+// credential the API server does not accept, such as an expired certificate,
+// is not a matter of role, so it gets its own remedy. It finds the refusal
+// through any wrapping that keeps the error's type.
+func callerRemedy(err error, kubeconfig, role string) string {
+	switch {
+	case apierrors.IsUnauthorized(err):
+		return fmt.Sprintf("the API server did not accept the credentials in %s: renew an expired "+
+			"certificate, or pass --kubeconfig with credentials this cluster accepts", callerKubeconfigName(kubeconfig))
+	case apierrors.IsForbidden(err):
+		return fmt.Sprintf("it acted through %s: pass --kubeconfig for %s, "+
+			"or, if RBAC itself is broken, run it as root on a control plane with --kubeconfig %s",
+			callerKubeconfigName(kubeconfig), role, version.SuperAdminConf())
 	}
-	return fmt.Errorf("%w; it acted through %s: pass --kubeconfig for %s, "+
-		"or, if RBAC itself is broken, run it as root on a control plane with --kubeconfig %s",
-		err, callerKubeconfigName(kubeconfig), role, version.SuperAdminConf())
+	return ""
 }
 
 // callerKubeconfigUsage is the help of the --kubeconfig flag callerKubeconfig

@@ -108,6 +108,21 @@ func nodeMaintenance(allowed bool) []roleCheck {
 			_, err := k8sutil.ReleaseNode(ctx, p.cs, "worker-1", p.name, true, time.Now())
 			return err
 		}},
+		{"stratum node release --force worker-1 past a release guard, which records the override", allowed, func(ctx context.Context, p person) error {
+			base, err := k8sutil.ReadReleaseBaseline(ctx, p.cs, "worker-1")
+			if err != nil {
+				return err
+			}
+			_, err = k8sutil.ForceReleaseNode(ctx, p.cs, "worker-1", base, p.name, "not certified", time.Now())
+			return err
+		}},
+		{"stratum node hold worker-1, which removes the record of the forced release", allowed, func(ctx context.Context, p person) error {
+			return k8sutil.HoldNode(ctx, p.cs, "worker-1", p.name, "burn-in", time.Now())
+		}},
+		{"stratum node release worker-1 again", allowed, func(ctx context.Context, p person) error {
+			_, err := k8sutil.ReleaseNode(ctx, p.cs, "worker-1", p.name, true, time.Now())
+			return err
+		}},
 	}
 }
 
