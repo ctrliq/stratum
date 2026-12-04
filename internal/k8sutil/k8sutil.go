@@ -490,7 +490,7 @@ func WaitNodeRegistered(ctx context.Context, hostname string, attempts int) erro
 // the Kubernetes role label, bounded by ctx: the kubectl run is killed
 // when ctx ends, so the node-registered task that calls it cannot hold its run
 // group's shutdown join open against a hung apiserver. Best-effort; requires
-// admin.conf, so only callable on a control-plane node.
+// InternalAdminConf, so only callable on a control-plane node.
 func LabelControlPlaneContext(ctx context.Context, node string) error {
 	return KubectlContext(ctx, "label", "node", node, ControlPlaneLabel+"=true", KubernetesControlPlaneLabel+"=", "--overwrite").Run()
 }

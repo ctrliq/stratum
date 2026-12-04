@@ -82,8 +82,10 @@ refuses every credential that lacks the permission `label-control-plane` on
 `nodes.stratum.ciq.com`, a node's own and that of a pod that may patch Nodes
 included. So a worker cannot use those credentials to pass itself off as a
 control plane to the workloads, upgrades and certificate rotations that select
-control planes by that label. A pod that can read an administrator's token,
-such as cilium-operator, can still change the label with that token. See
+control planes by that label. A pod that can get an administrator's
+credential can still change the label. cilium-operator can, through the
+dashboard's admin token or a privileged DaemonSet in `kube-system`, and it can
+run on a worker. See
 [Broad rights](../appendices/rbac-matrix.md#broad-rights). To let a role of
 your own change the label, grant it that permission.
 The policy does not remove a label a node already set on itself. See

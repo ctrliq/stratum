@@ -694,7 +694,7 @@ clearing its fence.
 ## Control-plane labels
 
 Each control plane labels its own Node with two labels when it starts, using
-`admin.conf`:
+`super-admin.conf`:
 
 - `stratum.ciq.com/control-plane=true`. Stratum finds the control planes by
   this label. `stratum upgrade --cluster` upgrades them first,
@@ -713,16 +713,19 @@ includes a node's own credential, the user `system:node:<name>` its kubelet
 signs in as, and the ServiceAccount of a pod that may patch Nodes, such as
 cilium-operator's. A worker holds the credential of every pod that runs on it.
 The policy refuses each of those credentials that lacks the permission it
-checks, so a worker whose credentials are stolen cannot use them to draw
-control-plane workloads to itself. A pod that can read an administrator's token
-is the exception: cilium-operator can read the dashboard's admin token, where
-one exists, and that token passes the policy.
-[Broad rights](../appendices/rbac-matrix.md#broad-rights) lists every such
-identity. Select a workload that must run only on control planes by this label.
+checks. A pod that holds an administrator's credential, or can get one, passes
+the policy. cilium-operator can get one in two ways. It can read the
+dashboard's admin token, where one exists. It can also create a DaemonSet in
+`kube-system` that runs a privileged pod on a control plane, which can read
+`super-admin.conf`. cilium-operator can run on a worker, so a worker that runs
+it can still set the label with its stolen credentials.
+[Broad rights](../appendices/rbac-matrix.md#broad-rights) lists every identity
+like it. Select a workload that must run only on control planes by this label.
 
-An administrator, bound to `cluster-admin` or in `system:masters`, holds the
-permission the policy checks, `label-control-plane` on `nodes.stratum.ciq.com`,
-through its wildcards. It sets and removes the label with
+An administrator passes the policy. `cluster-admin` holds the permission the
+policy checks, `label-control-plane` on `nodes.stratum.ciq.com`, through its
+wildcards, and `system:masters` passes every authorization check. An
+administrator sets and removes the label with
 `stratum kubectl label node`. To let a role of your own change the label, grant
 it that permission.
 

@@ -1,5 +1,5 @@
 # Only an admin may mark a Node a control plane. `stratum up` labels each
-# control plane stratum.ciq.com/control-plane=true with admin.conf, and the
+# control plane stratum.ciq.com/control-plane=true with super-admin.conf, and the
 # operator, cluster upgrades, CA rotation and workloads that must run only on
 # control planes trust that label. NodeRestriction keeps only a node's own
 # credential off labels under kubernetes.io and k8s.io, and a worker holds more
@@ -7,7 +7,8 @@
 # cilium-operator's, which may patch Nodes. So nobody may add, change or remove
 # the label, on a Node or through its status (the API server keeps a label
 # change sent to nodes/status), unless they hold the marker permission
-# label-control-plane on nodes.stratum.ciq.com, as an admin's wildcard does.
+# label-control-plane on nodes.stratum.ciq.com, as cluster-admin's wildcards do,
+# or are in system:masters, which passes every authorization check.
 #
 # Every control plane's supervisor puts this policy in place and restores it,
 # with the operator on or off, since `stratum certs rotate-ca --cluster` and

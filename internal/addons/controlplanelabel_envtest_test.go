@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -195,35 +196,32 @@ func TestNodeCannotLabelItselfControlPlaneOnAnAPIServer(t *testing.T) {
 	}
 }
 
-// assertEnsureWritesNothing ensures the policy again over the one in place.
-// The supervisor does that every minute, and it rewrites a spec that differs
-// from the shipped one, so a field the apiserver defaults that the manifest
-// leaves out would make every run a write.
+// assertEnsureWritesNothing checks that the stored policy and binding match
+// the manifest's exactly. The supervisor ensures the policy every minute and
+// rewrites a spec that is not DeepEqual to the manifest's, so a field the
+// apiserver defaults that the manifest leaves out would make every run a write.
+// The resourceVersion cannot show that write: the apiserver skips one that
+// changes no stored bytes.
 func assertEnsureWritesNothing(t *testing.T, admin kubernetes.Interface) {
 	t.Helper()
 	ctx := t.Context()
-	versions := func() (string, string) {
-		p, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Get(ctx, k8sutil.ControlPlaneLabelPolicy, metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Get(ctx, k8sutil.ControlPlaneLabelPolicy, metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p.ResourceVersion, b.ResourceVersion
-	}
-	beforePolicy, beforeBinding := versions()
 	policy, binding, err := k8sutil.DecodeValidatingAdmissionPolicy(k8sutil.ControlPlaneLabelPolicy, RenderControlPlaneLabelPolicy())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := k8sutil.EnsureValidatingAdmissionPolicy(ctx, admin, policy, binding); err != nil {
+	p, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Get(ctx, k8sutil.ControlPlaneLabelPolicy, metav1.GetOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if afterPolicy, afterBinding := versions(); afterPolicy != beforePolicy || afterBinding != beforeBinding {
-		t.Errorf("ensuring the policy again wrote it: policy %s -> %s, binding %s -> %s; the manifest leaves out a field the apiserver defaults",
-			beforePolicy, afterPolicy, beforeBinding, afterBinding)
+	b, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Get(ctx, k8sutil.ControlPlaneLabelPolicy, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p.Spec, policy.Spec) {
+		t.Errorf("the stored policy spec differs from the manifest's, so every ensure rewrites it; the manifest leaves out a field the apiserver defaults:\nstored   %+v\nmanifest %+v", p.Spec, policy.Spec)
+	}
+	if !reflect.DeepEqual(b.Spec, binding.Spec) {
+		t.Errorf("the stored binding spec differs from the manifest's, so every ensure rewrites it; the manifest leaves out a field the apiserver defaults:\nstored   %+v\nmanifest %+v", b.Spec, binding.Spec)
 	}
 }
 
