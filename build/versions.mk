@@ -71,8 +71,8 @@ kubernetes_binaries = kubelet kubectl
 # --- containerd --------------------------------------------------------------
 
 # renovate: datasource=github-tags depName=containerd/containerd
-containerd_version = 2.3.7
-containerd_revision = 6f589cf13dc01a5b493911355427e05b2ff005d7
+containerd_version = 2.3.8
+containerd_revision = 016b29729935b9c36a2c20a88ec3a648f8550e2f
 containerd_buildimage = $(default_buildimage)
 containerd_build_go_tags = apparmor selinux
 containerd_build_go_cgo_enabled = 0
