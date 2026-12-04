@@ -107,7 +107,9 @@ wait_for "the control-plane label policy to refuse the worker" 300 policy_refuse
   fail "the stratum-node-control-plane-label policy never refused the worker"
 self=$(on cp2 "$KUBELET label node cp2 stratum.ciq.com/control-plane=true" 2>&1 || true)
 assert_contains "the policy refuses the worker's own credential Stratum's control-plane label" "stratum-node-control-plane-label" "$self"
-self=$(on cp2 "$KUBELET patch node cp2 --subresource=status --type=merge -p '{\"metadata\":{\"labels\":{\"stratum.ciq.com/control-plane\":\"true\"}}}'" 2>&1 || true)
+# kubectl patch --subresource=status reads nodes/status first, which a
+# kubelet's credential may not, so the attempt PUTs the edited Node instead.
+self=$(on cp2 "$KUBELET get node cp2 -o json | sed 's|\"labels\": {|\"labels\": {\"stratum.ciq.com/control-plane\": \"true\",|' | $KUBELET replace --raw /api/v1/nodes/cp2/status -f -" 2>&1 || true)
 assert_contains "…and the same label through the Node's status" "stratum-node-control-plane-label" "$self"
 self=$(on cp2 "$KUBELET label node cp2 node-role.kubernetes.io/control-plane=" 2>&1 || true)
 assert_contains "NodeRestriction refuses the worker's own credential the role label" "is not allowed to modify labels" "$self"
