@@ -133,7 +133,9 @@ check.
   a release that set only the first gets the second at its next start. The
   role label is not a taint: a control plane still runs workloads unless you
   [taint it](../installation/index.md#topologies). A
-  worker cannot give itself either label through `spec.node.labels`. If no
+  worker cannot give itself either label, through `spec.node.labels` or with
+  its own credential; see
+  [Control-plane labels](../cluster-admin/hardening.md#control-plane-labels). If no
   Node has `stratum.ciq.com/control-plane=true`, the upgrade reads the etcd
   member list to tell control planes from workers, and refuses if it cannot
   read it.
