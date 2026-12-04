@@ -412,6 +412,51 @@ func TestCandidateZonesExactAndWildcardBindingIsUnsure(t *testing.T) {
 	}
 }
 
+func TestCandidateZonesTwoBindingsOnFirewalld2UsesTheZoneFirewalldApplies(t *testing.T) {
+	zones := []zoneBlock{
+		{name: "public", target: "default", priority: "0", interfaces: []string{"eth0"}},
+		{name: "lan", target: "default", priority: "0", interfaces: []string{"eth+"}},
+	}
+	cands, unsure := candidateZones(zones, "eth0", "public", netip.MustParsePrefix("10.0.2.0/24"))
+	if len(cands) != 1 || cands[0].name != "lan" || unsure {
+		t.Fatalf("candidates %v, unsure %v", cands, unsure)
+	}
+}
+
+// The orders below are the ones firewalld 2.3.0 and 2.4.3 gave their nftables dispatch rules, and
+// firewalld 1.3.4 gave a different one for each order the two bindings were added in.
+func TestZonesOfInterface(t *testing.T) {
+	z := func(name, priority string, bindings ...string) zoneBlock {
+		return zoneBlock{name: name, priority: priority, interfaces: bindings}
+	}
+	for _, tc := range []struct {
+		name  string
+		zones []zoneBlock
+		iface string
+		want  string
+	}{
+		{"no binding", []zoneBlock{z("public", "0", "eth0")}, "eth1", ""},
+		{"one binding", []zoneBlock{z("public", "0", "eth0"), z("lan", "0", "eth1")}, "eth1", "lan"},
+		{"the name that sorts first, not the longer prefix", []zoneBlock{z("trusted", "0", "lxc+"), z("work", "0", "lxcbr+")}, "lxcbr0", "trusted"},
+		{"the name that sorts first, which has the longer prefix", []zoneBlock{z("trusted", "0", "lxc+"), z("public", "0", "lxcbr+")}, "lxcbr0", "public"},
+		{"the name that sorts first, not the exact name", []zoneBlock{z("work", "0", "eth1"), z("lan", "0", "eth+")}, "eth1", "lan"},
+		{"a lower ingress priority before the name", []zoneBlock{z("trusted", "0", "lxc+"), z("work", "-1", "lxcbr+")}, "lxcbr0", "work"},
+		{"a higher ingress priority after the name", []zoneBlock{z("public", "10", "lxcbr+"), z("trusted", "0", "lxc+")}, "lxcbr0", "trusted"},
+		{"before firewalld 2.0 the order is not known", []zoneBlock{z("trusted", "", "lxc+"), z("public", "", "lxcbr+")}, "lxcbr0", "trusted public"},
+		{"a priority that is no number", []zoneBlock{z("trusted", "0", "lxc+"), z("public", "low", "lxcbr+")}, "lxcbr0", "trusted public"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, zone := range zonesOfInterface(tc.zones, tc.iface) {
+				got = append(got, zone.name)
+			}
+			if strings.Join(got, " ") != tc.want {
+				t.Fatalf("zones %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestICMPEchoFromAServiceProtocol(t *testing.T) {
 	lookup := func(string) (*firewalldService, error) { return &firewalldService{protos: []string{"icmp"}}, nil }
 	z := zoneBlock{target: "DROP", services: []string{"ping"}}
@@ -718,6 +763,63 @@ func TestAPIExposureKeepsLXCNamedInterfacesThatAreNotCiliums(t *testing.T) {
 			t.Fatalf("lines: %q", got)
 		}
 	})
+}
+
+// lxcbr0 matches both bindings `stratum up` adds: lxc+ in trusted and lxcbr+ in the default zone.
+func TestAPIExposureLXCBridgeUnderBothBindings(t *testing.T) {
+	const pods, bridge = "  interfaces: \n  sources: 10.245.0.0/16\n", "  interfaces: lxc+\n  sources: 10.245.0.0/16\n"
+	// firewalld2 is the tested configuration as firewalld 2.4 lists it, with lxcbr+ in zone.
+	firewalld2 := func(t *testing.T, zone, priority string) *portsHost {
+		h := newPortsHost(t, strings.Replace(fixture(t, "rocky10-zones-tested.txt"), pods, bridge, 1))
+		h.iface, h.policies = "enp0s4", fixture(t, "rocky10-policies.txt")
+		if zone == "public" {
+			h.zones = strings.Replace(h.zones, "  interfaces: enp0s4\n", "  interfaces: enp0s4 lxcbr+\n", 1)
+		} else {
+			h.zones += "\n" + strings.Replace(zoneText(zone, "default", "lxcbr+", "", "ssh", "", ""),
+				"  icmp-block-inversion", "  ingress-priority: "+priority+"\n  egress-priority: 0\n  icmp-block-inversion", 1)
+			h.def = zone
+		}
+		return h
+	}
+	for _, tc := range []struct {
+		name string
+		host func(t *testing.T) *portsHost
+		want string
+	}{
+		{"firewalld 2 applies the default zone, whose name sorts first", func(t *testing.T) *portsHost {
+			return firewalld2(t, "public", "0")
+		}, ""},
+		{"firewalld 2 applies the default zone, which still opens the port", func(t *testing.T) *portsHost {
+			h := firewalld2(t, "public", "0")
+			h.zones = strings.Replace(h.zones, "  services: cockpit dhcpv6-client ssh\n  ports: \n", "  services: cockpit dhcpv6-client ssh\n  ports: 6443/tcp\n", 1)
+			return h
+		}, `6443/tcp is admitted from any address on lxcbr0 (zone "public"), which`},
+		{"firewalld 2 applies trusted when the default zone's name sorts after it", func(t *testing.T) *portsHost {
+			return firewalld2(t, "work", "0")
+		}, `6443/tcp is admitted from any address on lxcbr0 (zone "trusted"), which`},
+		{"firewalld 2 applies a zone of lower ingress priority whatever its name", func(t *testing.T) *portsHost {
+			return firewalld2(t, "work", "-1")
+		}, ""},
+		{"before firewalld 2.0 either zone may apply", func(t *testing.T) *portsHost {
+			h := exposureHost(t)
+			h.zones = strings.Replace(h.zones, pods, bridge, 1)
+			h.zones = strings.Replace(h.zones, "  interfaces: eth0\n", "  interfaces: eth0 lxcbr+\n", 1)
+			return h
+		}, `6443/tcp may be admitted from any address on lxcbr0 (zone "trusted"), which`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tc.host(t)
+			h.others = []string{"lxcbr0", "lxc1a2b3c"}
+			fakeSysClassNet(t, "lxcbr0/bridge", "lxc1a2b3c")
+			got := h.lines(ControlPlanePorts, "10.245.0.0/16")
+			switch {
+			case tc.want == "" && len(got) != 0:
+				t.Fatalf("want silence, got %q", got)
+			case tc.want != "" && (len(got) != 1 || !strings.Contains(got[0], tc.want)):
+				t.Fatalf("lines %q, want one with %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestAPIExposureServiceDestinationOnAnyLocalAddress(t *testing.T) {

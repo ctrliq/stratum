@@ -310,7 +310,14 @@ node IP. It looks at every interface that is up and has an address another
 host can send to, except Cilium's own (`cilium_*` and the `lxc*` pod
 interfaces), finds the zone the interface is bound to, or the default zone
 when it is bound to none, and reports each interface whose zone admits the
-port. A global address or an IPv4 link-local one (`169.254.0.0/16`) counts.
+port. Two bindings can match one interface, as `lxc+` and `lxcbr+` both match
+`lxcbr0`. firewalld does not prefer the exact name or the longer prefix. From
+version 2.0 it applies the zone with the lowest ingress priority, and among
+equal priorities the zone whose name sorts first, so `public` comes before
+`trusted` and `trusted` before `work`; the check reads that one zone. An
+earlier firewalld applies the binding that was added last, which
+`firewall-cmd` does not show, so the check reads every matching zone and says
+`may be admitted`. A global address or an IPv4 link-local one (`169.254.0.0/16`) counts.
 An IPv6 link-local address alone does not, because every interface that is up
 has one, so an interface with no other address is not reported even though a
 host on its link can reach the API server at that address. A bridge or
@@ -343,7 +350,7 @@ opens.
 | The warning says | Cause | Fix |
 |---|---|---|
 | `the API server port 6443/tcp is admitted from any address on <interface> (zone "<zone>")` | the zone that interface falls into opens `6443/tcp`, lists a service that does, or has target `ACCEPT` | remove the port from that zone, and admit the networks that need it by source |
-| `may be admitted` | a rich rule, a zone priority or a policy could change the result, or two bindings match the interface | check those rules by hand |
+| `may be admitted` | a rich rule, a zone priority or a policy could change the result, or, on a firewalld earlier than 2.0, two bindings match the interface | check those rules by hand; for two bindings on the nftables backend, `nft list chain inet firewalld filter_INPUT_ZONES` lists them in the order firewalld tries them |
 | `did not check which interfaces admit the API server port: <reason>` | the interfaces could not be listed, or a zone or service could not be read | fix the reason it names, then restart Stratum |
 
 ### Ports between nodes

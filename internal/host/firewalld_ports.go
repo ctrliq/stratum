@@ -369,12 +369,7 @@ func (v *firewalldView) apiExposure(ifaces func() ([]localInterface, error)) str
 		if l.loopback || name == v.iface || !slices.ContainsFunc(l.addrs, reachable) || ciliumInterface(name, lookalikes, lookErr) {
 			continue
 		}
-		var bound []zoneBlock
-		for _, z := range v.zones {
-			if slices.ContainsFunc(z.interfaces, func(b string) bool { return bindsInterface(b, name) }) {
-				bound = append(bound, z)
-			}
-		}
+		bound := zonesOfInterface(v.zones, name)
 		if len(bound) == 0 {
 			i := slices.IndexFunc(v.zones, func(z zoneBlock) bool { return z.name == v.def })
 			if i < 0 {
@@ -397,7 +392,7 @@ func (v *firewalldView) apiExposure(ifaces func() ([]localInterface, error)) str
 			}
 			open = append(open, fmt.Sprintf("%s (zone %q)", name, z.name))
 			openZones = append(openZones, z)
-			// An exact name and a wildcard both match; which one firewalld applies is not checked.
+			// Several zones here means firewalld's choice between them could not be told.
 			unsure = unsure || len(bound) > 1 || (z.priority != "" && z.priority != "0") || len(z.richRules) > 0
 		}
 	}
@@ -526,17 +521,15 @@ func parseFirewalldZones(out string) ([]zoneBlock, error) {
 // A port is reported only when every candidate refuses it, so their order does not matter.
 func candidateZones(zones []zoneBlock, iface, def string, prefix netip.Prefix) (cands []zoneBlock, unsure bool) {
 	ifZones := map[string]bool{}
-	for _, z := range zones {
-		if slices.ContainsFunc(z.interfaces, func(b string) bool { return bindsInterface(b, iface) }) {
-			ifZones[z.name] = true
-		}
+	for _, z := range zonesOfInterface(zones, iface) {
+		ifZones[z.name] = true
 	}
 	switch len(ifZones) {
 	case 0:
 		ifZones[def] = true
 	case 1:
 	default:
-		// An exact name and a wildcard both match; which one firewalld applies is not checked.
+		// firewalld's choice between the zones could not be told.
 		unsure = true
 	}
 	for _, z := range zones {
@@ -562,6 +555,35 @@ func candidateZones(zones []zoneBlock, iface, def string, prefix netip.Prefix) (
 		cands = append(cands, z)
 	}
 	return cands, unsure
+}
+
+// zonesOfInterface returns the one zone firewalld applies to iface, no zone when no binding
+// covers it, and several when which of them applies cannot be told. firewalld prefers neither an exact name to a wildcard nor a longer prefix to a
+// shorter one. Since 2.0 it tries the bindings in the order of their zones' ingress priority,
+// lowest first, then of the zones' names, and the first one that matches takes the packet.
+// Before 2.0 it tries the binding added last first, which the listing does not show, so every
+// zone with a matching binding is returned. Only 2.0 and later print ingress-priority.
+func zonesOfInterface(zones []zoneBlock, iface string) []zoneBlock {
+	var bound []zoneBlock
+	for _, z := range zones {
+		if slices.ContainsFunc(z.interfaces, func(b string) bool { return bindsInterface(b, iface) }) {
+			bound = append(bound, z)
+		}
+	}
+	if len(bound) < 2 {
+		return bound
+	}
+	first, firstPriority := bound[0], 0
+	for i, z := range bound {
+		priority, err := strconv.Atoi(z.priority)
+		if err != nil {
+			return bound
+		}
+		if i == 0 || priority < firstPriority || (priority == firstPriority && z.name < first.name) {
+			first, firstPriority = z, priority
+		}
+	}
+	return []zoneBlock{first}
 }
 
 // bindsInterface reports whether a zone's interface binding covers iface; a trailing + is a prefix.
