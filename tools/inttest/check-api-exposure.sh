@@ -13,6 +13,12 @@
 # arrives on that interface with that network's source address, as one from
 # another machine would.
 #
+# cp1 also gets lxcbr0, a bridge as LXC makes it. It matches both interface
+# bindings `stratum up` adds, lxc+ in trusted and lxcbr+ in the default zone,
+# and the node image's firewalld applies the default zone to it, whose name
+# sorts first. So it is named with the other interfaces while the default
+# zone opens the port, and no longer once the zones are applied.
+#
 # First 6443/tcp is opened in the interfaces' own zone, the configuration the
 # zones replace: the API answers on pub0 and `stratum up` names both extra
 # interfaces. Then the zones are applied. The node subnet must still reach
@@ -24,7 +30,7 @@
 # Skipped, with the reason, where firewalld cannot run in the node container.
 . "$(dirname "$0")/harness-ha.sh"
 
-MGMT_NET=198.51.100 PUB_NET=203.0.113
+MGMT_NET=198.51.100 PUB_NET=203.0.113 LXC_NET=10.0.3
 NODE_IP=$(ip_of cp1)
 NODE_SUBNET=$HA_SUBNET.0/24
 POD_RANGE=10.245.0.0/16
@@ -81,7 +87,8 @@ listening() { answers cp1 127.0.0.1 "$1"; }
 if ! firewalld_up; then
   skip "firewalld does not run in this node container: $(on cp1 "tail -3 /tmp/firewalld.log" 2>/dev/null | tr '\n' ' ')"
 fi
-if ! out=$({ far_end mgmt0 mgmt "$MGMT_NET" && far_end pub0 pub "$PUB_NET"; } 2>&1); then
+lxc_bridge() { on cp1 "ip link add lxcbr0 type bridge && ip addr add $LXC_NET.1/24 dev lxcbr0 && ip link set lxcbr0 up"; }
+if ! out=$({ far_end mgmt0 mgmt "$MGMT_NET" && far_end pub0 pub "$PUB_NET" && lxc_bridge; } 2>&1); then
   skip "cannot add a second interface to this node container: $(tr '\n' ' ' <<<"$out")"
 fi
 trap finish EXIT
@@ -96,8 +103,10 @@ wait_for "the VIP to answer" 300 api_via "$HA_VIP" cp1 || { node_log cp1; exit 1
 pass "cp1 up, API answering on the VIP"
 
 assert_open "before the zones, the API answers pub0" pub "$PUB_NET.1" 6443
-exposure='the API server port 6443/tcp is admitted from any address on mgmt0 (zone "public"), pub0 (zone "public"), none of which holds the node IP.'
+exposure='the API server port 6443/tcp is admitted from any address on lxcbr0 (zone "public"), mgmt0 (zone "public"), pub0 (zone "public"), none of which holds the node IP.'
 assert_contains "stratum up names the interfaces that admit the API server port" "$exposure" "$(on cp1 "grep 'WARN: firewalld:' /tmp/stratum.log" || true)"
+bridge_zones=$(on cp1 "firewall-cmd --get-zone-of-interface=lxcbr+; firewall-cmd --get-zone-of-interface=lxc+" 2>&1 | tr '\n' ' ')
+assert_contains "stratum up bound lxcbr+ to the default zone and lxc+ to trusted" "public trusted" "$bridge_zones"
 
 # A working cluster first, so that what the zones change is the only change.
 coredns_available() { [[ $(on cp1 "$K -n kube-system get deploy coredns -o jsonpath='{.status.availableReplicas}'" 2>/dev/null) -ge 1 ]]; }
@@ -152,8 +161,8 @@ zones_hold() {
   assert_closed "$1the admission webhook refuses pub0" pub "$NODE_IP" 9448
   assert_closed "$1cilium-envoy's metrics refuse pub0" pub "$NODE_IP" 9964
 
-  # The agent's metrics are served only by a build that turns them on, and
-  # the operator's only once its pod runs.
+  # The operator's metrics are served only once its pod runs, so a port
+  # nothing listens on yet is noted, not probed.
   for port in 9962 9963; do
     if listening "$port"; then
       assert_open "$1$port/tcp answers the management network" mgmt "$NODE_IP" "$port"
