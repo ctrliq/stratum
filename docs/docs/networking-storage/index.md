@@ -556,7 +556,7 @@ another name that resolves to them, such as another site behind the same CDN.
 
 A rule by address does not match the cluster's own nodes. To allow a node, use
 `toEntities` with `host` or `remote-node`. See Cilium's
-[DNS-based policy](https://docs.cilium.io/en/stable/security/policy/language/#dns-based)
+[DNS-based policy](https://docs.cilium.io/en/stable/security/policy/layer3/#dns-based)
 documentation for the patterns `toFQDNs` accepts.
 
 ### When the policies appear

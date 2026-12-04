@@ -83,19 +83,11 @@ for url in "http://$ADDR_HOST:8080/" "http://$NAME_HOST:8080/" "http://$NAMED:80
   fi
 done
 
-on cp1 "mkdir -p /etc/stratum && cat > /etc/stratum/config.yaml" <<EOF
-spec:
-  network:
-    nodeIP: $(ip_of cp1)
-  vip:
-    address: $HA_VIP
-  networkPolicy:
+# shellcheck disable=SC2034  # read by harness-ha.sh's node_up
+HA_SPEC="  networkPolicy:
     defaultDeny:
-      namespaces: [egress]
-EOF
-docker exec -d "$HA_PREFIX-cp1" bash -c '
-  . /inttest/harness.sh; setup_cgroups
-  exec /dist/stratum up >>/tmp/stratum.log 2>&1'
+      namespaces: [egress]"
+node_up cp1
 wait_for "cp1 to start" 600 node_started cp1 || { node_log cp1; exit 1; }
 wait_for "cp1 Ready" 600 ready_at_least cp1 1 || { node_log cp1; exit 1; }
 pass "cp1 Ready"
@@ -103,11 +95,9 @@ wait_for "CoreDNS available" 180 on cp1 \
   "$K -n kube-system get deploy coredns -o jsonpath='{.status.availableReplicas}' | grep -qE '^[1-9]'"
 # The policy CRDs exist only once cilium-operator has registered them, and the
 # leader renders the policies on a pass of its own after that.
-if wait_for "the default deny" 600 on cp1 "$K get $CCNP stratum-default-deny"; then
-  pass "the leader applies the default deny"
-else
-  fail "no CiliumClusterwideNetworkPolicy stratum-default-deny"
-fi
+wait_for "the default deny" 600 on cp1 "$K get $CCNP stratum-default-deny" \
+  || { fail "no CiliumClusterwideNetworkPolicy stratum-default-deny"; done_testing; exit 1; }
+pass "the leader applies the default deny"
 
 on cp1 "$K create namespace egress" >/dev/null
 wait_for "egress default ServiceAccount" 60 on cp1 "$K -n egress get sa default"
@@ -118,7 +108,10 @@ ready() {  # pod
   [[ $(on cp1 "$K -n egress get pod $1 -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'" 2>/dev/null) == True ]]
 }
 for pod in by-address by-name; do
-  wait_for "$pod Ready" 180 ready "$pod" || fail "$pod is not Ready"
+  wait_for "$pod Ready" 180 ready "$pod" || {
+    on cp1 "$K -n egress describe pod $pod" >&2 || true
+    fail "$pod is not Ready"; done_testing; exit 1
+  }
 done
 
 reaches() {  # pod, url
