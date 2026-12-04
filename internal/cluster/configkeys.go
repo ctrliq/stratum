@@ -46,13 +46,13 @@ type ConfigKey struct {
 var configKeys = []ConfigKey{
 	{
 		Key:     "spec.vip.bgp",
-		Since:   nil,
+		Since:   []string{"v1.35.11-stratum.0-rc.2", "v1.36.7-stratum.0-rc.2", "v1.37.3-stratum.0-rc.2"},
 		Present: func(c *ClusterConfig) bool { return c.Spec.VIP.HasBGPBlock() },
 		Without: "the VIP is announced over ARP, which reaches only controllers on one L2 segment",
 	},
 	{
 		Key:     "spec.networkPolicy",
-		Since:   nil,
+		Since:   []string{"v1.35.11-stratum.0-rc.2", "v1.36.7-stratum.0-rc.2", "v1.37.3-stratum.0-rc.2"},
 		Without: "nothing is denied between the namespaces it listed",
 	},
 }
