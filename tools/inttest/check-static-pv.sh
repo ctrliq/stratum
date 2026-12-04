@@ -10,7 +10,8 @@
 . "$(dirname "$0")/harness.sh"
 
 SHARED=/mnt/shared
-LATE=$SHARED/late
+WATCHED=$SHARED/watched
+LATE=$WATCHED/late
 mkdir -p "$SHARED"
 mount -t tmpfs tmpfs "$SHARED"
 mkdir -p "$SHARED/team-a" "$LATE"
@@ -151,14 +152,14 @@ assert_contains "a second pod on the same claim reads the first pod's file" "wri
   "$($K -n team-a logs reader)"
 
 # --- HostToContainer: a filesystem mounted beneath the volume's directory ----
-# after the container started appears in it. The volume is over the whole
-# stand-in filesystem here, because propagation follows mounts made beneath
-# the volume's path.
+# after the container started appears in it. The volume is over a directory
+# of its own beside team-a's, not over the mount point or a directory holding
+# another volume's, as the docs require, and the late mount goes beneath it.
 $K apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: PersistentVolume
 metadata:
-  name: shared-root
+  name: watched
 spec:
   capacity:
     storage: 1Gi
@@ -168,21 +169,21 @@ spec:
   storageClassName: ""
   claimRef:
     namespace: team-a
-    name: shared-root
+    name: watched
   hostPath:
-    path: $SHARED
+    path: $WATCHED
     type: Directory
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: shared-root
+  name: watched
   namespace: team-a
 spec:
   accessModes:
     - ReadWriteMany
   storageClassName: ""
-  volumeName: shared-root
+  volumeName: watched
   resources:
     requests:
       storage: 1Gi
@@ -205,7 +206,7 @@ spec:
   volumes:
     - name: shared
       persistentVolumeClaim:
-        claimName: shared-root
+        claimName: watched
 YAML
 wait_for "watcher pod running" 180 sh -c \
   "$K -n team-a get pod watcher -o jsonpath='{.status.phase}' | grep -qx Running"

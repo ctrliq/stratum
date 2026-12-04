@@ -261,8 +261,9 @@ func (s Storage) validate() error {
 	case "", addons.StorageLocalPath, addons.StorageNone:
 		return nil
 	}
-	return fmt.Errorf("default %q is not a storage backend: use %q or %q",
-		s.Default, addons.StorageLocalPath, addons.StorageNone)
+	return fmt.Errorf("default %q is not a storage backend: use %q or %q (earlier releases ran any value but %q "+
+		"as %q, with no default StorageClass, so %q keeps a running cluster as it is)",
+		s.Default, addons.StorageLocalPath, addons.StorageNone, addons.StorageLocalPath, addons.StorageNone, addons.StorageNone)
 }
 
 type Snapshot struct {

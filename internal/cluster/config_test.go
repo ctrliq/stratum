@@ -207,7 +207,8 @@ func TestLoadConfigStorageDefault(t *testing.T) {
 // Any other spec.storage.default is a config error. It was accepted, and
 // because only the exact value local-path stages the bundled stack, a
 // misspelling quietly left the cluster with no default StorageClass. The
-// error names the field, the value and both values that are allowed.
+// error names the field, the value and both values that are allowed, and says
+// what an earlier release ran the value as, for an upgrade that stops on it.
 func TestLoadConfigRefusesAnUnknownStorageDefault(t *testing.T) {
 	for _, val := range []string{"localpath", "local_path", "Local-Path", "NONE", "None", "local-path ", "false", "nfs"} {
 		t.Run(val, func(t *testing.T) {
@@ -219,7 +220,7 @@ func TestLoadConfigRefusesAnUnknownStorageDefault(t *testing.T) {
 			if err == nil {
 				t.Fatalf("LoadConfig(storage.default %q) = nil, want an error", val)
 			}
-			for _, want := range []string{"spec.storage.default", strconv.Quote(val), `"local-path"`, `"none"`} {
+			for _, want := range []string{"spec.storage.default", strconv.Quote(val), `"local-path"`, `"none"`, "with no default StorageClass"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("LoadConfig(storage.default %q) = %v, want it to contain %s", val, err, want)
 				}

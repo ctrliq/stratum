@@ -380,9 +380,9 @@ the pod. A pod that does not call the Kubernetes API does not need it, and the
 `mountPropagation: HostToContainer` makes a filesystem that the node mounts
 beneath the volume's directory after the container starts appear in the
 container. It matters when the volume's path is above a mount point, for
-example a volume over `/mnt/weka` on a node that mounts a second filesystem at
-`/mnt/weka/scratch` later. The default, `None`, shows the container only what
-was mounted when it started.
+example the volume over `/mnt/weka/team-a` on a node that mounts a second
+filesystem at `/mnt/weka/team-a/scratch` later. The default, `None`, shows the
+container only what was mounted when it started.
 
 Propagation does not follow a remount of the filesystem that holds the
 volume's directory. A container that started on `/mnt/weka/team-a` keeps the
