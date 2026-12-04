@@ -112,11 +112,11 @@ func newTokenCreateCommand() *cobra.Command {
 				return err
 			}
 			kubeconfig = callerKubeconfig(kubeconfig)
-			cs, host, err := callerClient(kubeconfig)
+			cs, cfg, err := callerClient(kubeconfig)
 			if err != nil {
 				return err
 			}
-			if err := requireThisNodesCluster(cmd.Context(), cs, kubeconfig, host); err != nil {
+			if err := requireThisNodesCluster(cmd.Context(), cs, kubeconfig, cfg.Host); err != nil {
 				return callerRefused(err, kubeconfig, tokenAdminRole)
 			}
 			err = createToken(url, controlPlane, ttl, tokenCmd{

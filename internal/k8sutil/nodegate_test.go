@@ -330,3 +330,108 @@ func TestReleaseNodeReportsACordon(t *testing.T) {
 		t.Errorf("release of a cordoned node = %+v, want the taint removed, the cordon reported and kept", res)
 	}
 }
+
+// A forced release records the override beside the verified record; the next
+// ordinary release, which the guard allowed, removes it.
+func TestForceReleaseNodeRecordsTheOverride(t *testing.T) {
+	ctx := context.Background()
+	cs := fake.NewClientset(gateNode(nil, map[string]string{"keep": "me"}))
+	res, err := ForceReleaseNode(ctx, cs, "gpu1", ReleaseBaseline{}, "alice", " no passed certification ", gateTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Removed {
+		t.Errorf("a forced release of an untainted node = %+v, want nothing removed", res)
+	}
+	n := getNode(t, cs)
+	if n.Annotations[ReleaseForcedAnnotation] != "alice@2026-10-31T16:00:00Z" || n.Annotations[ReleaseForcedReasonAnnotation] != "no passed certification" ||
+		n.Annotations[VerifiedAnnotation] != "alice@2026-10-31T16:00:00Z" || n.Annotations["keep"] != "me" {
+		t.Errorf("annotations after a forced release = %+v", n.Annotations)
+	}
+
+	if _, err := ForceReleaseNode(ctx, cs, "gpu1", ReleaseBaseline{}, "alice", " ", gateTime); err == nil {
+		t.Error("a forced release with no guard reason succeeded")
+	}
+
+	if _, err := ReleaseNode(ctx, cs, "gpu1", "bob", true, gateTime); err != nil {
+		t.Fatal(err)
+	}
+	n = getNode(t, cs)
+	_, forced := n.Annotations[ReleaseForcedAnnotation]
+	_, reason := n.Annotations[ReleaseForcedReasonAnnotation]
+	if forced || reason || n.Annotations["keep"] != "me" {
+		t.Errorf("annotations after a later release = %+v, want the forced record gone", n.Annotations)
+	}
+}
+
+func TestHoldNodeRemovesTheForcedReleaseRecord(t *testing.T) {
+	cs := fake.NewClientset(gateNode(nil, map[string]string{ReleaseForcedAnnotation: "alice@then", ReleaseForcedReasonAnnotation: "no passed certification"}))
+	if err := HoldNode(context.Background(), cs, "gpu1", "bob", "burn-in", gateTime); err != nil {
+		t.Fatal(err)
+	}
+	n := getNode(t, cs)
+	if _, forced := n.Annotations[ReleaseForcedAnnotation]; forced || n.Annotations[ReleaseForcedReasonAnnotation] != "" {
+		t.Errorf("annotations after a hold = %+v, want the forced record gone", n.Annotations)
+	}
+}
+
+// A release decided about one Node refuses another registered under its name
+// before the release first reads it, forced or not, and leaves it held.
+func TestReleaseNodeSinceRefusesAnotherNodeUnderTheName(t *testing.T) {
+	ctx := context.Background()
+	n := gateNode([]corev1.Taint{{Key: UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}}, nil)
+	n.UID = "second"
+	cs := fake.NewClientset(n)
+	first := ReleaseBaseline{UID: "first"}
+	if _, err := ReleaseNodeSince(ctx, cs, "gpu1", first, "alice", true, gateTime); !errors.Is(err, ErrNodeReplaced) {
+		t.Errorf("release = %v, want ErrNodeReplaced", err)
+	}
+	if _, err := ForceReleaseNode(ctx, cs, "gpu1", first, "alice", "not certified", gateTime); !errors.Is(err, ErrNodeReplaced) {
+		t.Errorf("forced release = %v, want ErrNodeReplaced", err)
+	}
+	if got := getNode(t, cs); len(got.Spec.Taints) != 1 || len(got.Annotations) != 0 {
+		t.Errorf("the replacement node was changed: %+v", got)
+	}
+	base, err := ReadReleaseBaseline(ctx, cs, "gpu1")
+	if err != nil || base.UID != "second" {
+		t.Fatalf("baseline = %+v, %v", base, err)
+	}
+	if res, err := ReleaseNodeSince(ctx, cs, "gpu1", base, "alice", false, gateTime); err != nil || !res.Removed {
+		t.Errorf("release of the node decided about = %+v, %v", res, err)
+	}
+}
+
+// A hold placed after the baseline was read, a first hold or one replacing
+// the hold the baseline saw, is refused on the release's first update,
+// forced or not; the hold the baseline saw is released.
+func TestReleaseNodeSinceRefusesAHoldPlacedSinceTheBaseline(t *testing.T) {
+	ctx := context.Background()
+	for name, before := range map[string]map[string]string{
+		"unheld":       nil,
+		"held earlier": {HeldAnnotation: "bob@2026-10-31T15:00:00Z", HeldReasonAnnotation: "fan failure"},
+	} {
+		cs := fake.NewClientset(gateNode([]corev1.Taint{{Key: UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}}, before))
+		base, err := ReadReleaseBaseline(ctx, cs, "gpu1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := HoldNode(ctx, cs, "gpu1", "carol", "psu failure", gateTime); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReleaseNodeSince(ctx, cs, "gpu1", base, "alice", false, gateTime); !errors.Is(err, ErrHeldMeanwhile) {
+			t.Errorf("%s: release = %v, want ErrHeldMeanwhile", name, err)
+		}
+		if _, err := ForceReleaseNode(ctx, cs, "gpu1", base, "alice", "not certified", gateTime); !errors.Is(err, ErrHeldMeanwhile) {
+			t.Errorf("%s: forced release = %v, want ErrHeldMeanwhile", name, err)
+		}
+		if n := getNode(t, cs); len(n.Spec.Taints) != 1 || n.Annotations[HeldReasonAnnotation] != "psu failure" || n.Annotations[VerifiedAnnotation] != "" || n.Annotations[ReleaseForcedAnnotation] != "" {
+			t.Errorf("%s: the newer hold was undone: %+v", name, n)
+		}
+		if base, err = ReadReleaseBaseline(ctx, cs, "gpu1"); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := ReleaseNodeSince(ctx, cs, "gpu1", base, "alice", false, gateTime); err != nil || !res.Removed {
+			t.Errorf("%s: release of the hold the baseline saw = %+v, %v", name, res, err)
+		}
+	}
+}

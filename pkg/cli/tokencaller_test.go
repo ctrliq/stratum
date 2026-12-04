@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -49,9 +50,9 @@ func stubTokenCaller(t *testing.T, callerUID string) (caller *fake.Clientset, ku
 	if err := nodestate.SaveState(&nodestate.NodeState{Role: "controller", NodeIP: "10.0.0.1"}); err != nil {
 		t.Fatal(err)
 	}
-	callerClient = func(path string) (kubernetes.Interface, string, error) {
+	callerClient = func(path string) (kubernetes.Interface, *rest.Config, error) {
 		*kubeconfig = path
-		return caller, "https://10.9.9.9:6443", nil
+		return caller, &rest.Config{Host: "https://10.9.9.9:6443"}, nil
 	}
 	thisNodesCluster = func() (kubernetes.Interface, string, error) { return local, "https://10.0.0.1:6443", nil }
 	tokenNodeName = func() (string, error) { return "cp1", nil }

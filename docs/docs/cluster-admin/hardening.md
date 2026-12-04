@@ -302,8 +302,9 @@ grant, with no wildcard, so a new API or CRD adds nothing to them.
 `stratum node hold` and `stratum node release` write with `update`. The
 ValidatingAdmissionPolicy `stratum-node-maintenance` holds both to a Node's
 cordon (`spec.unschedulable`), its taints, and the `stratum.ciq.com/held`,
-`stratum.ciq.com/held-reason` and `stratum.ciq.com/verified` annotations that
-hold and release record. So the role cannot change a Node's labels, other
+`stratum.ciq.com/held-reason`, `stratum.ciq.com/verified`,
+`stratum.ciq.com/release-forced` and `stratum.ciq.com/release-forced-reason`
+annotations that hold and release record. So the role cannot change a Node's labels, other
 annotations, owners or finalizers. The policy also refuses two kinds of taint
 that do more than a drain. A new `NoExecute` taint, or a changed one, makes
 Kubernetes delete every pod that does not tolerate it, without checking

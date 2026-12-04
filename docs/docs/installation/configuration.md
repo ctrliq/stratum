@@ -240,6 +240,29 @@ in UTC, in RFC 3339 format with fractional seconds, for example
 `release` refuses a node without the taint. `--force` records it as verified
 anyway, and says that it removed no taint.
 
+A build of Stratum can add a release guard: a check a node must pass before it
+is released. Stratum itself adds none. `release` runs the guard first. If the
+guard refuses the node, `release` fails with the guard's reason and changes
+nothing. If the guard cannot check the node, for example because it cannot
+read what it judges on, `release` refuses in the same way. The guard reads
+through the kubeconfig `release` acts through, so the role of the person who
+runs it must be able to read what the guard judges on. When the API server
+refuses the guard that read, or does not accept the kubeconfig's credentials,
+`release` names the kubeconfig it acted through and does not suggest `--force`:
+run it again with `--kubeconfig` for a user whose role can read it.
+
+`--force` releases the node past the guard and records the override on the
+Node. `stratum.ciq.com/release-forced` holds who forced the release and when,
+as `<who>@<time>`. `stratum.ciq.com/release-forced-reason` holds what the guard
+said: its refusal, or the reason it could not check the node. `release` also
+prints both. A hold, or a later release that the guard allows, removes the two
+annotations, so a node that carries them is in service without having passed
+the guard. To find such nodes:
+
+```console
+# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf get nodes -o custom-columns='NAME:.metadata.name,FORCED:.metadata.annotations.stratum\.ciq\.com/release-forced,REASON:.metadata.annotations.stratum\.ciq\.com/release-forced-reason'
+```
+
 `release` does not uncordon the node. A node still cordoned after the release
 takes no workloads, and `release` prints a reminder. Uncordon it once it is
 ready for workloads:
@@ -258,7 +281,8 @@ To take a node out of service again, for a repair or a reimage, hold it:
 $ /usr/local/bin/stratum node hold gpu-worker-1 --reason "replacing a failed GPU"
 ```
 
-`hold` adds the taint back and removes `stratum.ciq.com/verified`. It records
+`hold` adds the taint back and removes `stratum.ciq.com/verified` and the
+record of a forced release. It records
 who held the node and when in `stratum.ciq.com/held`, as `<who>@<time>`, and
 the reason in `stratum.ciq.com/held-reason`.
 
