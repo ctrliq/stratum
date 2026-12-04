@@ -116,6 +116,15 @@ itself is broken. See
 [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node)
 and [Topologies](../installation/index.md#topologies).
 
+A build of Stratum can add a release guard, a check a node must pass before
+`stratum node release` releases it. Stratum itself adds none, so its own
+`release` is unchanged. Where a guard refuses a node or cannot check it,
+`release` changes nothing, and `--force` releases the node anyway and records
+who overrode the guard and what it said in the
+`stratum.ciq.com/release-forced` and `stratum.ciq.com/release-forced-reason`
+annotations. See
+[Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node).
+
 A control plane can announce the VIP over BGP with its own peering:
 `spec.vip.bgp` takes `localASN`, `peers` (address, `asn`, and optionally `port`
 and `multihop`), and optionally `routerID`, `sourceAddress`, `holdTime` and

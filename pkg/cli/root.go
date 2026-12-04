@@ -84,6 +84,9 @@ type rootConfig struct {
 	clusterStacks []ClusterStack
 	// profiles are contributed by importers through WithProfiles. See profiles.go.
 	profiles []Profile
+	// nodeReleaseGuards are contributed by importers through
+	// WithNodeReleaseGuard. See nodereleaseguard.go.
+	nodeReleaseGuards []NodeReleaseGuard
 	// defaultJoinTaints are set through WithDefaultJoinTaints. See jointaints.go.
 	defaultJoinTaints []string
 }
@@ -237,7 +240,7 @@ what payload it carries, can stage that payload, and runs a node.`,
 		newRollbackCommand(),
 		newRegistryCommand(),
 		newRuntimeCommand(),
-		newNodeCommand(),
+		newNodeCommand(cfg),
 		newHARepointCommand(),
 		newUninstallCommand(),
 		newKubectlCommand(),
