@@ -24,7 +24,8 @@ import (
 func newCertsCommand() *cobra.Command {
 	return newGroupCommand("certs", "Control-plane PKI lifecycle",
 		newCertsCheckCommand(), newCertsRotateCommand(), newCertsRotateCACommand(),
-		newCertsMigrateEtcdCACommand(), newCertsMigrateKubeletClientCACommand())
+		newCertsMigrateEtcdCACommand(), newCertsMigrateKubeletClientCACommand(),
+		newCertsIssueUserCommand(), newCertsListUsersCommand())
 }
 
 func newCertsCheckCommand() *cobra.Command {
@@ -140,7 +141,8 @@ func leftoverCarotateWarning(phase string, staged func() (bool, error)) string {
 // `certs check`'s leftover-rotation warning; package vars so both are testable
 // without a cluster or on-disk rotation state. The --rekey-shared guard sits
 // next to the write it protects: rekeyGuard is the one re-key entry
-// point, certs.GuardRekey, which the token paths consult too.
+// point, certs.GuardRekey, whose rule the token paths consult too, through
+// certs.GuardRekeyWithClient on their own client.
 var (
 	rotationPhase         = certs.RotationPhase
 	carotateKeyStaged     = certs.CARotateKeyStaged

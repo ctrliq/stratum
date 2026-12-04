@@ -41,8 +41,12 @@ func (f *fakeCRBs) Get(_ context.Context, name string, _ metav1.GetOptions) (*rb
 		return b.DeepCopy(), nil
 	}
 	if f.existing[name] {
-		return crb(name, "system:certificates.k8s.io:certificatesigningrequests:nodeclient",
-			rbacv1.Subject{Kind: "Group", Name: k8sutil.BootstrapGroup, APIGroup: rbacv1.GroupName}), nil
+		return &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole",
+				Name: "system:certificates.k8s.io:certificatesigningrequests:nodeclient"},
+			Subjects: []rbacv1.Subject{{Kind: "Group", Name: k8sutil.BootstrapGroup, APIGroup: rbacv1.GroupName}},
+		}, nil
 	}
 	return nil, apierrors.NewNotFound(schema.GroupResource{Group: rbacv1.GroupName, Resource: "clusterrolebindings"}, name)
 }

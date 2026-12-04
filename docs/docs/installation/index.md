@@ -201,13 +201,21 @@ These listeners answer on every interface that no firewall filters:
 | 6443/tcp | kube-apiserver | control planes |
 | 10250/tcp | kubelet | all |
 | 9448/tcp | Stratum operator admission webhook | control planes |
-| 9963/tcp | cilium-operator | wherever the operator pod runs (any node) |
-| 9964/tcp | cilium-envoy | all |
+| 9962/tcp | Cilium agent metrics | all |
+| 9963/tcp | cilium-operator metrics | wherever the operator pod runs (any node) |
+| 9964/tcp | cilium-envoy metrics | all |
 | 8472/udp | Cilium VXLAN | all |
 | 30443/tcp | the dashboard's NodePort (`spec.dashboard.nodePort`). Cilium answers it before netfilter, so firewalld does not filter it | all, while the dashboard is on |
 
 etcd listens on `127.0.0.1` and the node IP only, so it is reachable wherever
 the node IP is.
+
+The three Cilium metrics ports serve Prometheus metrics over plain HTTP, with no
+authentication. Nothing in Stratum connects to them, so they are not in
+[Ports between nodes](#ports-between-nodes) and the firewalld check does not
+look for them. Only a metrics collector has to reach them, on the IP of each
+node it scrapes. If you run one, open `9962/tcp`, `9963/tcp` and `9964/tcp` to
+the collector and to nothing else.
 
 To admit each of these from only the networks that need it, see
 [Limit who can reach the API server](#limit-who-can-reach-the-api-server).
@@ -770,6 +778,28 @@ URL you give with `--server` as it is, without checking it.
 On a cluster with a non-default pod CIDR, service CIDR or cluster domain,
 `stratum token create` adds `--pod-cidr`, `--service-cidr` or
 `--cluster-domain` to the command. Run the command it prints as it is.
+
+`stratum token create` and `stratum token list` act as the person who runs
+them. They take the kubeconfig from `--kubeconfig`, else `KUBECONFIG`, else
+`~/.kube/config`. With none of those, they use the control plane's
+`/var/lib/stratum/kubeconfig/admin.conf`. The API server checks the request
+against the role of the user in that kubeconfig. A join token is a Secret in
+`kube-system`, so `stratum:operator-l2` and `stratum:viewer` cannot mint or
+list tokens: bind the person to `cluster-admin`; see
+[User roles](../cluster-admin/hardening.md#user-roles). `stratum token create`
+refuses a kubeconfig for another cluster, because it publishes this control
+plane's CA and certificates into the cluster the kubeconfig names. If RBAC
+itself is broken, run it as root with
+`--kubeconfig /var/lib/stratum/kubeconfig/super-admin.conf`.
+
+Run `stratum token create` as root on a control plane. It reads this node's
+state, and checks the kubeconfig against this node's own cluster through the
+node's admin kubeconfig. The kubeconfig decides only whose role the API server
+checks. `sudo` resets the environment, so name your own kubeconfig:
+
+```console
+$ sudo /usr/local/bin/stratum token create --kubeconfig ~/.kube/config
+```
 
 A worker reads only its node IP, `spec.selinux` and `spec.node` from
 `/etc/stratum/config.yaml`. Do not copy a control plane's file to a worker; see

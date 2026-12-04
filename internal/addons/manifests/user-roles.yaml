@@ -1,0 +1,303 @@
+# The user roles: ClusterRoles a ClusterRoleBinding gives to a person's user
+# name or group, or to an access proxy's agent. Each rule names its resources and verbs: a wildcard would
+# grant whatever a later API or CRD adds, Secrets included.
+#
+# stratum:viewer reads the objects an operator looks at. It cannot read
+# Secrets, RBAC objects or ServiceAccount tokens, reach a pod or the kubelet
+# (exec, attach, port-forward, proxy), or change anything.
+#
+# stratum:operator-l2 is stratum:viewer plus node maintenance: cordon and taint
+# a node (patch), hold and release it (`stratum node hold` and `stratum node
+# release` update the Node), and drain it (evict its pods, which respects
+# PodDisruptionBudgets). It holds no other write, and the policy
+# stratum-node-maintenance holds its Node writes to the cordon, the hold
+# annotations, and the taints that delete no pod and detach no volume.
+#
+# stratum:access-proxy lets an access proxy's agent act for the person signed
+# in to the proxy, by impersonation, as stratum:operator-l2 or stratum:viewer.
+#
+# The policy and its binding come first. The operator applies a stack in file
+# order and stops at the first failure, so the roles, and the Node writes the
+# policy limits, are granted only once the policy is in place.
+
+# Patch and update on Nodes would also let stratum:operator-l2 change what else
+# a Node carries: a label Stratum trusts, such as stratum.ciq.com/control-plane,
+# or an ownerReference to an owner that does not exist, for which the garbage
+# collector deletes the Node. So whoever holds the marker permission `maintain`
+# on nodes.stratum.ciq.com, and cannot delete nodes anyway, may change only a
+# Node's cordon, its taints, and the annotations `stratum node hold` and
+# `stratum node release` record. Nobody else is matched.
+#
+# Two kinds of taint go further than a drain, which only evicts. The
+# taint-eviction controller deletes every pod that does not tolerate a
+# NoExecute taint, with no PodDisruptionBudget check.
+# node.kubernetes.io/out-of-service, whatever its effect, makes Kubernetes
+# force-detach the volumes of a node that is not Ready, even if the node still
+# writes to them. So the matched user cannot add either, and a NoExecute taint
+# the Node carries can only stay as it is or go.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stratum-node-maintenance
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: node-maintenance-only
+      expression: >-
+        authorizer.group('stratum.ciq.com').resource('nodes').check('maintain').allowed() &&
+        !authorizer.group('').resource('nodes').check('delete').allowed()
+  variables:
+    - name: holdAnnotations
+      expression: "['stratum.ciq.com/held', 'stratum.ciq.com/held-reason', 'stratum.ciq.com/verified']"
+    - name: annotations
+      expression: "object.metadata.?annotations.orValue({})"
+    - name: oldAnnotations
+      expression: "oldObject.metadata.?annotations.orValue({})"
+    - name: taints
+      expression: "object.spec.?taints.orValue([])"
+    - name: oldTaints
+      expression: "oldObject.spec.?taints.orValue([])"
+  validations:
+    - expression: >-
+        object.metadata.?labels == oldObject.metadata.?labels &&
+        variables.annotations.all(k, k in variables.holdAnnotations ||
+          (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.annotations[k])) &&
+        variables.oldAnnotations.all(k, k in variables.holdAnnotations || k in variables.annotations) &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+        object.spec.?podCIDR == oldObject.spec.?podCIDR &&
+        object.spec.?podCIDRs == oldObject.spec.?podCIDRs &&
+        object.spec.?providerID == oldObject.spec.?providerID &&
+        object.spec.?configSource == oldObject.spec.?configSource &&
+        object.spec.?externalID == oldObject.spec.?externalID
+      reason: Forbidden
+      message: >-
+        node maintenance may change only a Node's cordon (spec.unschedulable), its taints (spec.taints),
+        and the stratum.ciq.com/held, stratum.ciq.com/held-reason and stratum.ciq.com/verified annotations
+    - expression: >-
+        variables.taints.all(t, (t.effect != 'NoExecute' && t.key != 'node.kubernetes.io/out-of-service') ||
+          variables.oldTaints.exists(o, o.key == t.key && o.effect == t.effect &&
+            o.?value.orValue('') == t.?value.orValue('')))
+      reason: Forbidden
+      message: >-
+        node maintenance may not add or change a NoExecute taint, which deletes pods without checking their
+        PodDisruptionBudgets, or add the node.kubernetes.io/out-of-service taint, which force-detaches volumes
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stratum-node-maintenance
+spec:
+  policyName: stratum-node-maintenance
+  validationActions: [Deny]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stratum:viewer
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, endpoints, events, limitranges, namespaces, nodes,
+                persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers,
+                resourcequotas, serviceaccounts, services]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [controllerrevisions, daemonsets, deployments, replicasets, statefulsets]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses, ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers, csinodes, storageclasses, volumeattachments]
+    verbs: [get, list, watch]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [stratum.ciq.com]
+    resources: [helmchartconfigs, helmcharts]
+    verbs: [get, list, watch]
+  - apiGroups: [cilium.io]
+    resources: [ciliumclusterwidenetworkpolicies, ciliuml2announcementpolicies,
+                ciliumloadbalancerippools, ciliumnetworkpolicies]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stratum:operator-l2
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, endpoints, events, limitranges, namespaces, nodes,
+                persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers,
+                resourcequotas, serviceaccounts, services]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [controllerrevisions, daemonsets, deployments, replicasets, statefulsets]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses, ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers, csinodes, storageclasses, volumeattachments]
+    verbs: [get, list, watch]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [stratum.ciq.com]
+    resources: [helmchartconfigs, helmcharts]
+    verbs: [get, list, watch]
+  - apiGroups: [cilium.io]
+    resources: [ciliumclusterwidenetworkpolicies, ciliuml2announcementpolicies,
+                ciliumloadbalancerippools, ciliumnetworkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [patch, update]
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: [create]
+  - apiGroups: [stratum.ciq.com]
+    resources: [nodes]
+    verbs: [maintain]
+---
+# The access proxy's agent acts for a person through constrained
+# impersonation, and for the groups stratum:operators-l2 and stratum:viewers
+# only. For them it may make only the requests stratum:operator-l2 can make,
+# API discovery, and the self reviews `kubectl auth` makes, whatever else the
+# person is bound to. It holds no legacy `impersonate`, which no constraint
+# limits, and no user name: the administrator lists the people the proxy may
+# act for in a ClusterRole of their own. It can do nothing in its own name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stratum:access-proxy
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [groups]
+    verbs: ["impersonate:user-info"]
+    resourceNames: ["stratum:operators-l2", "stratum:viewers"]
+  - apiGroups: [""]
+    resources: [configmaps, endpoints, events, limitranges, namespaces, nodes,
+                persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers,
+                resourcequotas, serviceaccounts, services]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: ["impersonate-on:user-info:get"]
+  - apiGroups: [apps]
+    resources: [controllerrevisions, daemonsets, deployments, replicasets, statefulsets]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses, ingresses, networkpolicies]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers, csinodes, storageclasses, volumeattachments]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [stratum.ciq.com]
+    resources: [helmchartconfigs, helmcharts]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [cilium.io]
+    resources: [ciliumclusterwidenetworkpolicies, ciliuml2announcementpolicies,
+                ciliumloadbalancerippools, ciliumnetworkpolicies]
+    verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch"]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: ["impersonate-on:user-info:patch", "impersonate-on:user-info:update"]
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: ["impersonate-on:user-info:create"]
+  - apiGroups: [authorization.k8s.io]
+    resources: [selfsubjectaccessreviews, selfsubjectrulesreviews]
+    verbs: ["impersonate-on:user-info:create"]
+  - apiGroups: [authentication.k8s.io]
+    resources: [selfsubjectreviews]
+    verbs: ["impersonate-on:user-info:create"]
+  - nonResourceURLs: [/api, /api/*, /apis, /apis/*, /openapi, /openapi/*, /version]
+    verbs: ["impersonate-on:user-info:get"]
