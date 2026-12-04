@@ -120,9 +120,16 @@ is now refused at load, and `stratum upgrade` refuses to upgrade a control plane
 whose config still has it: remove `bgp: true` (both releases load the config
 without it), upgrade, then add the block. Without `spec.vip.bgp` nothing
 changes. An earlier release refuses a cluster config that carries the new
-block, so `stratum rollback` refuses to roll a control plane back while its
-config has one: remove `spec.vip.bgp` first. See
+block, so `stratum rollback` refuses to roll a control plane back onto one
+while its config has the block: remove `spec.vip.bgp` first. See
 [Announce the VIP over BGP](../cluster-admin/high-availability.md#announce-the-vip-over-bgp).
+
+An upgrade records the release it replaces in its backup set, and
+`stratum rollback` refuses a control plane whose config sets a key that release
+does not read, naming the key and both releases, instead of restoring a
+`stratum` that refuses the config on every start. A rollback onto a release
+that reads the key is not refused. A backup set that restores a release from
+before this one has no record, and is refused for any such key.
 
 With the operator on, a cluster now carries a minimal `CiliumNetworkPolicy`
 for each of its own services that it runs: CoreDNS, the `local-path`
@@ -133,8 +140,8 @@ pods in the namespaces it lists, apart from traffic within the namespace, DNS,
 the API server on port 6443, and traffic from the cluster's nodes, which
 carries the API server's calls and the kubelet's probes. Set it on every control plane and restart `stratum up` on each.
 Without the key nothing is denied. An earlier release refuses a cluster config
-that carries the new key, so `stratum rollback` refuses a control plane while
-its config has it: remove `spec.networkPolicy` first. A control plane rolled back to an earlier
+that carries the new key, so `stratum rollback` refuses to roll a control plane
+back onto one while its config has the key: remove `spec.networkPolicy` first. A control plane rolled back to an earlier
 release deletes the policies once it leads the operator, so the default deny
 fails open after a rollback. The stack name `network-policy` is now taken:
 Stratum refuses to start while a directory of that name under the operator's

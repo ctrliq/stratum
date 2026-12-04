@@ -20,9 +20,15 @@ var (
 	// the commit, plus a hash of any uncommitted change. Unlike StratumVersion,
 	// which every untagged commit before a release shares, it tells two builds
 	// apart -- and unlike a content hash it is the same on every architecture.
-	BuildID     = "unknown"
-	K8sVersion  = "unknown"
-	EtcdVersion = "unknown"
+	BuildID = "unknown"
+	// ReleaseBuild is "yes" only for a build of a release tag's own commit
+	// with nothing changed in the tree (tools/version.sh --release), which is
+	// the one build StratumVersion identifies. Every untagged commit before a
+	// release is stamped with that release's version too, so on any other
+	// build StratumVersion says nothing about what the source contains.
+	ReleaseBuild = "no"
+	K8sVersion   = "unknown"
+	EtcdVersion  = "unknown"
 
 	// Five of the component versions `version --components` reports. They
 	// are stamped here, not as main-package vars handed to pkg/cli through
