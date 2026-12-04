@@ -240,8 +240,8 @@ func runningSupervisorArgv() ([]string, string, error) {
 // RollbackNode hands over the same way and is not guarded for a missing
 // --config: in a supported rollout the build a rollback restores predates this
 // one, and every build before it starts on a missing --config rather than
-// refusing it. It is guarded for the one value the builds before this one
-// refuse at load, spec.vip.bgp's block: see rollbackConfigRefused.
+// refusing it. It is guarded for the keys the restored build does not read and
+// so refuses at load: see rollbackConfigKeys.
 func restartConfigMissing(st *nodestate.NodeState) error {
 	if st.Role != "controller" {
 		return nil
@@ -303,89 +303,6 @@ func restartConfigMissing(st *nodestate.NodeState) error {
 		}
 	}
 	return nil
-}
-
-// rollbackConfigRefused refuses to roll a control plane back while a config it
-// restarts with sets a key the builds a rollback restores refuse at load: a
-// spec.vip.bgp block, which they parse strictly as a bool, or
-// spec.networkPolicy, which they do not know. The node would come back on a
-// unit that refuses on every restart, with no supervisor left to run
-// `stratum rollback` again. Without the keys both builds load the config, so
-// removing them is the fix. The config is read with this build's
-// load; one that does not load here is restartConfigMissing's business on the
-// way up, not this guard's, so it is skipped.
-//
-// Refused whatever the restored build is: a backup does not record its
-// version. Once a release that reads the block is the oldest one a rollback
-// can restore, this guard goes.
-func rollbackConfigRefused(st *nodestate.NodeState) error {
-	if st == nil || st.Role != "controller" {
-		return nil
-	}
-	type source struct{ path, dir, what string }
-	var sources []source
-	if argv, err := unitArgv(); err == nil {
-		path, _ := configFlag(argv)
-		sources = append(sources, source{path, "/", "the unit's ExecStart"})
-	}
-	if argv, cwd, err := supervisorArgv(); err == nil {
-		path, _ := configFlag(argv)
-		sources = append(sources, source{path, cwd, "the running supervisor"})
-	}
-	if len(sources) == 0 {
-		sources = append(sources, source{st.ConfigPath, "/", "the node state"})
-	}
-	for _, s := range sources {
-		path := resolveRestartConfig(s.path, s.dir)
-		keys, err := restartConfigNewKeys(path)
-		if err != nil || len(keys) == 0 {
-			continue
-		}
-		var has, names, notes []string
-		for _, k := range keys {
-			names = append(names, k.name)
-			has = append(has, k.has)
-			notes = append(notes, k.without)
-		}
-		return fmt.Errorf("this control plane restarts with --config %s (from %s), which has %s, and the build a rollback "+
-			"restores refuses that at load, so the node would not start again. Remove %s from the file (both builds load the "+
-			"config without it; %s), then run `stratum rollback` again",
-			path, s.what, strings.Join(has, " and "), strings.Join(names, " and "), strings.Join(notes, "; "))
-	}
-	return nil
-}
-
-// newConfigKey is a key of this build's config that the builds a rollback
-// restores refuse at load: has describes it as a config holds it, without
-// what removing it does until it is added back.
-type newConfigKey struct{ name, has, without string }
-
-// restartConfigNewKeys reports the keys the config at path sets that the
-// builds a rollback restores refuse. A var so a test can keep it off the
-// host's default config.
-var restartConfigNewKeys = func(path string) ([]newConfigKey, error) {
-	cfg, err := cluster.LoadConfig(path)
-	if err != nil {
-		return nil, err
-	}
-	var keys []newConfigKey
-	if cfg.Spec.VIP.HasBGPBlock() {
-		keys = append(keys, newConfigKey{"spec.vip.bgp", "a spec.vip.bgp block",
-			"until spec.vip.bgp is added back the VIP is announced over ARP, which reaches only controllers on one L2 segment"})
-	}
-	// The document, not the loaded config: `networkPolicy: null` loads as no
-	// block here, and an earlier build refuses the key all the same.
-	hasNetworkPolicy := cfg.Spec.NetworkPolicy != nil
-	if !hasNetworkPolicy {
-		if hasNetworkPolicy, err = cluster.HasNetworkPolicyKey(path); err != nil {
-			return nil, err
-		}
-	}
-	if hasNetworkPolicy {
-		keys = append(keys, newConfigKey{"spec.networkPolicy", "spec.networkPolicy",
-			"until spec.networkPolicy is added back nothing is denied between the namespaces it listed"})
-	}
-	return keys, nil
 }
 
 // resolveRestartConfig is the file a restart's --config value names: the
@@ -775,7 +692,9 @@ func notABackup(dir string, e os.DirEntry, want string) error {
 const keepBackupSets = 2
 
 // upgradeDirBackups are the backup sets kept under DataDir/upgrade.
-var upgradeDirBackups = []backupPattern{{prefix: "manifests-bak-", directory: true}, {prefix: "cisconfig-bak-", directory: true}}
+var upgradeDirBackups = []backupPattern{
+	{prefix: "manifests-bak-", directory: true}, {prefix: "cisconfig-bak-", directory: true}, {prefix: restoredBuildPrefix},
+}
 
 // backupPattern limits pruning to artifacts this upgrade owns. Binary backups
 // must be regular files; only manifest backups may be recursively removed.
@@ -2269,6 +2188,8 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	if err != nil {
 		return installFailed(err)
 	}
+	// While the installed stratum is still the build a rollback restores.
+	recordRestoredBuild(w, ts)
 	bak, err := backupAndInstall(w, stratumInstallPath, exe, ts)
 	if err != nil {
 		return installFailed(err)
@@ -2667,7 +2588,7 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 	// Before the first restore, as the backups are: putting back a stratum
 	// that refuses this node's config leaves it unable to start.
 	if isCP && restoresStratum(items) {
-		if err := rollbackConfigRefused(st); err != nil {
+		if err := rollbackConfigKeys(st, ts); err != nil {
 			return fmt.Errorf("stratum rollback: %w; nothing was changed", err)
 		}
 	}
