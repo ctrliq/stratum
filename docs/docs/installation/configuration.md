@@ -28,6 +28,9 @@ spec:
     clusterDomain: cluster.local  # the default; fixed once the cluster is initialized
     cilium:                     # optional; the same on every control plane, see Cilium settings
       mtu: 9000
+  # networkPolicy:            # optional; the same on every control plane, see Network policy
+  #   defaultDeny:
+  #     namespaces: [tenant-a, tenant-b]   # deny traffic between these namespaces
   vip:                        # the virtual IP (VIP) of an HA control plane; see High availability
     address: 192.168.1.10
     # bgp:                     # optional; announce the VIP over BGP instead of ARP, per control plane
@@ -147,10 +150,22 @@ registers its taints once, when it joins, so a restart refuses a `--node-taint`
 that changes them; change a joined node's taints from a control plane with
 `stratum kubectl taint node`.
 
+A build of Stratum can give a worker join default taints. Stratum itself sets
+none. Where a build sets them, a worker join that names no taint, with
+`--node-taint` or in `spec.node.taints`, registers with the defaults, saves
+them as it saves taints you give, and says so when it starts. A join that names
+any taint registers with exactly the taints it names. `--no-default-taints`
+joins a worker without the defaults; a control plane and a worker restart
+refuse the flag, since neither reads them.
+
 The kubelet applies a node's taints only when it creates the Node. A worker
 reinstalled and joined again while its old Node is still in the cluster
-registers onto that Node without them, so nothing holds workloads off it. Its
-first start warns when that happens. Taint it from a control plane with
+registers onto that Node without them, and its first start warns when that
+happens. Such a join waits for you to approve its certificate request, and the
+operator then holds the node behind
+`stratum.ciq.com/unverified=true:NoSchedule`; see
+[A reinstalled worker is held when it rejoins](#a-reinstalled-worker-is-held-when-it-rejoins).
+The operator adds no other taint. Add one from a control plane with
 `stratum kubectl taint node <node> <taint>`, or delete the old Node with
 `stratum kubectl delete node <node>` before the join, or after it and then
 restart the worker, so it registers again with its taints.
@@ -188,11 +203,27 @@ A node cannot declare:
 
 A node that joins with the `stratum.ciq.com/unverified=true:NoSchedule` taint
 takes no workloads until you release it. Release it once a burn-in job that
-tolerates the taint has passed. Run `release` from a control plane:
+tolerates the taint has passed:
 
 ```console
-# /usr/local/bin/stratum node release gpu-worker-1
+$ /usr/local/bin/stratum node release gpu-worker-1
 ```
+
+`release` and `hold` act as the person who runs them. The API server checks
+the request against that person's role. When the API server writes an audit
+log, as with the [CIS profile](../cluster-admin/hardening.md#the-cis-profile-and-hardening-check),
+the log names that person. The role `stratum:operator-l2` can hold and release
+nodes; see [User roles](../cluster-admin/hardening.md#user-roles). The commands
+take the kubeconfig from `--kubeconfig`, else `KUBECONFIG`, else
+`~/.kube/config`. With none of those, they use the control plane's
+`/var/lib/stratum/kubeconfig/admin.conf`, which only root can read, and the
+API server sees the user in `admin.conf`.
+
+If RBAC itself is broken, so that the API server refuses `admin.conf` too, run
+the command as root on a control plane with
+`--kubeconfig /var/lib/stratum/kubeconfig/super-admin.conf`. RBAC does not
+check that kubeconfig. Use it only to recover; see
+[admin.conf and super-admin.conf](../cluster-admin/hardening.md#adminconf-and-super-adminconf).
 
 `release` makes three changes to the Node. It removes every
 `stratum.ciq.com/unverified` taint. It records who released the node and when
@@ -201,31 +232,57 @@ in the `stratum.ciq.com/verified` annotation, as `<who>@<time>`. It removes the
 left.
 
 `--by` sets who is recorded. It defaults to the user who ran `sudo`, or to the
-current user, usually `root`, without `sudo`. It cannot be empty or contain
-whitespace. The time is in UTC, in RFC 3339 format with fractional seconds,
-for example `jane@2026-11-03T14:02:11.482913Z`.
+current user without `sudo`. It cannot be empty or contain whitespace. An
+audit log names the user in the kubeconfig, whatever `--by` says. The time is
+in UTC, in RFC 3339 format with fractional seconds, for example
+`jane@2026-11-03T14:02:11.482913Z`.
 
 `release` refuses a node without the taint. `--force` records it as verified
 anyway, and says that it removed no taint.
+
+A build of Stratum can add a release guard: a check a node must pass before it
+is released. Stratum itself adds none. `release` runs the guard first. If the
+guard refuses the node, `release` fails with the guard's reason and changes
+nothing. If the guard cannot check the node, for example because it cannot
+read what it judges on, `release` refuses in the same way. The guard reads
+through the kubeconfig `release` acts through, so the role of the person who
+runs it must be able to read what the guard judges on. When the API server
+refuses the guard that read, or does not accept the kubeconfig's credentials,
+`release` names the kubeconfig it acted through and does not suggest `--force`:
+run it again with `--kubeconfig` for a user whose role can read it.
+
+`--force` releases the node past the guard and records the override on the
+Node. `stratum.ciq.com/release-forced` holds who forced the release and when,
+as `<who>@<time>`. `stratum.ciq.com/release-forced-reason` holds what the guard
+said: its refusal, or the reason it could not check the node. `release` also
+prints both. A hold, or a later release that the guard allows, removes the two
+annotations, so a node that carries them is in service without having passed
+the guard. To find such nodes:
+
+```console
+# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf get nodes -o custom-columns='NAME:.metadata.name,FORCED:.metadata.annotations.stratum\.ciq\.com/release-forced,REASON:.metadata.annotations.stratum\.ciq\.com/release-forced-reason'
+```
 
 `release` does not uncordon the node. A node still cordoned after the release
 takes no workloads, and `release` prints a reminder. Uncordon it once it is
 ready for workloads:
 
 ```console
-# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf uncordon gpu-worker-1
+$ /usr/local/bin/stratum kubectl --kubeconfig ~/.kube/config uncordon gpu-worker-1
 ```
 
-`--kubeconfig` keeps the command on this cluster when `KUBECONFIG` names
-another one.
+The examples name `~/.kube/config`. Name the kubeconfig you ran `release` with,
+as the reminder does: on a control plane, `stratum kubectl` uses `admin.conf`
+unless `--kubeconfig` or `KUBECONFIG` names another.
 
 To take a node out of service again, for a repair or a reimage, hold it:
 
 ```console
-# /usr/local/bin/stratum node hold gpu-worker-1 --reason "replacing a failed GPU"
+$ /usr/local/bin/stratum node hold gpu-worker-1 --reason "replacing a failed GPU"
 ```
 
-`hold` adds the taint back and removes `stratum.ciq.com/verified`. It records
+`hold` adds the taint back and removes `stratum.ciq.com/verified` and the
+record of a forced release. It records
 who held the node and when in `stratum.ciq.com/held`, as `<who>@<time>`, and
 the reason in `stratum.ciq.com/held-reason`.
 
@@ -234,7 +291,7 @@ tolerates it still schedules. Pods already running on the node stay where they
 are. To move them, drain the node:
 
 ```console
-# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf drain gpu-worker-1 --ignore-daemonsets
+$ /usr/local/bin/stratum kubectl --kubeconfig ~/.kube/config drain gpu-worker-1 --ignore-daemonsets
 ```
 
 A drain moves only evictable pods: DaemonSet pods and static pods stay on the
@@ -249,7 +306,7 @@ replica, check that another replica, not Terminating, is Running and Ready on
 another Ready node:
 
 ```console
-# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf -n kube-system get pods -l k8s-app=kube-dns -o wide
+$ /usr/local/bin/stratum kubectl --kubeconfig ~/.kube/config -n kube-system get pods -l k8s-app=kube-dns -o wide
 ```
 
 If none is, get one serving there first. On a single-node cluster, cluster DNS
@@ -262,13 +319,50 @@ job included. After the maintenance, uncordon the node while it is still held.
 The taint keeps other workloads off it, and the burn-in job can schedule:
 
 ```console
-# /usr/local/bin/stratum kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf uncordon gpu-worker-1
+$ /usr/local/bin/stratum kubectl --kubeconfig ~/.kube/config uncordon gpu-worker-1
 ```
 
 Leave a cordon you set for another reason in place. When the burn-in passes,
 release the node.
 
 `release` and `hold` change no other taint or annotation.
+
+#### A reinstalled worker is held when it rejoins
+
+A worker that is reinstalled and joins again under the name its Node still
+holds does not get its join's taints, because its kubelet registers onto the
+Node that is already there. The join first waits for you: the operator leaves
+the certificate request of a registered name pending; see
+[Reusing a node name](#reusing-a-node-name). When you approve that request, the
+operator holds the node as `stratum node hold` does. It adds
+`stratum.ciq.com/unverified=true:NoSchedule`, removes
+`stratum.ciq.com/verified`, and records `stratum-operator@<time>` in
+`stratum.ciq.com/held` and the name of the approved request in
+`stratum.ciq.com/held-reason`. A node that already carries the taint with the
+value `true` is left as it is, with who held it and the reason they gave.
+
+The operator that leads looks for approved requests every 20 seconds, so the
+hold can land that long after the approval, or later while leadership moves to
+another control plane, and the node can register in that time. To leave no
+gap, hold the node yourself before you approve the request.
+
+The hold keeps new pods off the node. Pods bound to the Node before the
+reinstall are still bound to it, and the reinstalled kubelet can start them
+again; drain the node before you reinstall it to move them.
+
+Release the node once you have verified it:
+
+```console
+# /usr/local/bin/stratum node release gpu-worker-1
+```
+
+The operator holds a node once for each approved request, so a node you release
+stays released. Only the control plane whose operator leads places the hold,
+and the hold is recorded in the cluster, so a change of leader does not repeat
+it. The operator holds only a node whose Node existed before the request was
+made, and only for a request it did not approve itself: a worker joining under
+a new name is not held. With `spec.operator: false` on every control plane,
+nothing holds a rejoined node; hold it yourself.
 
 ## RuntimeClasses
 
@@ -419,6 +513,10 @@ claims, delete the claim for that name and approve the request by hand:
 
 # /usr/local/bin/stratum kubectl certificate approve <csr>
 ```
+
+If the old Node is still registered when you approve the request, the operator
+holds the node until you release it; see
+[A reinstalled worker is held when it rejoins](#a-reinstalled-worker-is-held-when-it-rejoins).
 
 When every control plane runs with `spec.operator: false`, nothing approves
 these requests. Check each request and its node name, then approve it by hand

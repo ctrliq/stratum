@@ -832,6 +832,17 @@ func TestClaimTemplatesCannotReuseAClaimBoundToANodePathVolume(t *testing.T) {
 	}
 }
 
+func TestUserCertMaximumConfigMapIsNotWritable(t *testing.T) {
+	cm := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	err := checkEngineConfigMap(cm, metav1.NamespaceSystem, "stratum-user-certificates")
+	if err == nil || !strings.Contains(err.Error(), "person's client certificate") || !strings.Contains(err.Error(), "fixed policy") {
+		t.Errorf("kube-system/stratum-user-certificates: %v, want the fixed refusal", err)
+	}
+	if err := checkEngineConfigMap(cm, metav1.NamespaceDefault, "stratum-user-certificates"); err != nil {
+		t.Errorf("default/stratum-user-certificates: %v, want it allowed", err)
+	}
+}
+
 // A manifest nested past the search bound is refused, not left unchecked.
 func TestPodSpecGuardsRefuseAManifestTooDeepToCheck(t *testing.T) {
 	deep := map[string]any{"containers": []any{}, "hostPID": true}
@@ -855,5 +866,16 @@ func TestPostUpgradeCheckConfigMapIsNotWritable(t *testing.T) {
 	}
 	if err := checkEngineConfigMap(cm, metav1.NamespaceDefault, "stratum-upgrade-node-checks"); err != nil {
 		t.Errorf("default/stratum-upgrade-node-checks: %v, want it allowed", err)
+	}
+}
+
+func TestUserCertRecordsAreNotWritable(t *testing.T) {
+	cm := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	err := checkEngineConfigMap(cm, metav1.NamespaceSystem, "stratum-user-cert-0123456789abcdef")
+	if err == nil || !strings.Contains(err.Error(), "issued to a person") || !strings.Contains(err.Error(), "fixed policy") {
+		t.Errorf("kube-system/stratum-user-cert-0123456789abcdef: %v, want the fixed refusal", err)
+	}
+	if err := checkEngineConfigMap(cm, metav1.NamespaceDefault, "stratum-user-cert-0123456789abcdef"); err != nil {
+		t.Errorf("default/stratum-user-cert-0123456789abcdef: %v, want it allowed", err)
 	}
 }

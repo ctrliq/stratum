@@ -161,6 +161,27 @@ func grantDecrypts(t *testing.T, sec *corev1.Secret, entry, key string, uploaded
 	}
 }
 
+// TestUploadCertsWithWritesThroughTheCallersClient: `stratum token create
+// --control-plane` publishes the bundle and its grant as the person who mints
+// it, so the upload writes through the client it is given and never reads
+// this node's admin client.
+func TestUploadCertsWithWritesThroughTheCallersClient(t *testing.T) {
+	admin := uploadFixture(t)
+	uploadClientset = func() (kubernetes.Interface, error) {
+		t.Error("UploadCertsWith read this node's admin client")
+		return admin, nil
+	}
+	caller := fake.NewSimpleClientset()
+	mintedTokensExist(caller)
+	if err := UploadCertsWith(caller, mustKey(t), tokenOwner("bootstrap-token-abc123", "uid-token-1"), nil); err != nil {
+		t.Fatalf("UploadCertsWith: %v", err)
+	}
+	uploadedCertsSecret(t, caller)
+	if _, err := admin.CoreV1().Secrets("kube-system").Get(context.Background(), certsSecret, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the admin client holds %s too: %v", certsSecret, err)
+	}
+}
+
 // TestTwoUploadsLeaveTheBundleUnderTheNewestKey pins what two consecutive
 // `token create --control-plane` runs leave behind in the multi-entry grant
 // Secret: ONE stratum-certs Secret, one ciphertext entry per live grant keyed

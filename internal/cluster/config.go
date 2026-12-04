@@ -69,6 +69,9 @@ type Spec struct {
 	SELinux   *bool      `json:"selinux,omitempty"`   // label Stratum's files for container-selinux (default on)
 	Dashboard *Dashboard `json:"dashboard,omitempty"`
 	Node      NodeSpec   `json:"node,omitempty"`
+	// NetworkPolicy is the cluster's default deny between namespaces, read by
+	// control planes only.
+	NetworkPolicy *NetworkPolicy `json:"networkPolicy,omitempty"`
 	// RuntimeClasses names the runtime handlers the cluster publishes a
 	// RuntimeClass for, read by control planes only.
 	RuntimeClasses []string `json:"runtimeClasses,omitempty"`
@@ -484,6 +487,9 @@ func parseConfigWithRead(path string, read func(string) ([]byte, error)) (*Clust
 	}
 	if err := c.Spec.Dashboard.validate(c.OperatorEnabled()); err != nil {
 		return nil, nil, fmt.Errorf("%s: spec.dashboard.%w", path, err)
+	}
+	if err := c.Spec.NetworkPolicy.validate(c.OperatorEnabled()); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.networkPolicy.%w", path, err)
 	}
 	// Refused here because nothing downstream would: the bundled local-path
 	// stack is staged only when the value is exactly local-path, so any other
