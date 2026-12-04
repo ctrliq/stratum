@@ -56,6 +56,10 @@ $(error TARGET_ARCH must be amd64 or arm64, got '$(TARGET_ARCH)')
 endif
 
 VERSION     := $(shell tools/version.sh --stamp)
+# Whether VERSION is this commit's own release tag, on an unchanged tree, and
+# so identifies the build: an untagged commit is stamped with the release it
+# would become, which every commit before that release shares.
+RELEASE_BUILD := $(shell tools/version.sh --release)
 # The source a binary was built from and how, the same on every architecture:
 # the cluster upgrade pins every node to it (tools/build-id.sh). Recursive, so
 # it is computed at link time, after the dashboard it hashes has been built.
@@ -198,6 +202,7 @@ GO_LDFLAGS = -s -w \
 # stay single-sourced on COREDNS_VERSION.
 ENGINE_LDFLAGS = \
   -X github.com/ctrliq/stratum/internal/version.StratumVersion=$(VERSION) \
+  -X github.com/ctrliq/stratum/internal/version.ReleaseBuild=$(RELEASE_BUILD) \
   -X github.com/ctrliq/stratum/internal/version.K8sVersion=v$(kubernetes_version) \
   -X github.com/ctrliq/stratum/internal/version.EtcdVersion=v$(etcd_version) \
   -X github.com/ctrliq/stratum/internal/version.NsenterImage=$(NSENTER_IMAGE) \

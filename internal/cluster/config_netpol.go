@@ -160,36 +160,3 @@ func refuseForeignNetworkPolicyFiles() error {
 		"Move them to a directory of their own under %s, which the operator applies as a stack of that name, and start again",
 		dir, strings.Join(foreign, ", "), version.ManifestsDir)
 }
-
-// HasNetworkPolicyKey reports whether the config file at path has a
-// spec.networkPolicy key at all, a null value included. LoadConfig reads
-// `networkPolicy: null` or a bare `networkPolicy:` as no block, but a build
-// that predates the key refuses it all the same, as an unknown field, so a
-// check for whether an earlier build can load the file has to look at the
-// document itself. Keys match case-insensitively, as the strict decode
-// does. A file that is not there has no key.
-func HasNetworkPolicyKey(path string) (bool, error) {
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	var doc map[string]any
-	if err := yaml.Unmarshal(b, &doc); err != nil {
-		return false, fmt.Errorf("%s: %w", path, err)
-	}
-	for k, v := range doc {
-		if !strings.EqualFold(k, "spec") {
-			continue
-		}
-		spec, _ := v.(map[string]any)
-		for sk := range spec {
-			if strings.EqualFold(sk, "networkPolicy") {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
-}
