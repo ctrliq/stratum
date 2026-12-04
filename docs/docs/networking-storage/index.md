@@ -409,11 +409,12 @@ relabel once, from one node:
 ```console
 # semanage fcontext -a -t container_file_t '/mnt/weka(/.*)?'
 
-# restorecon -R /mnt/weka
+# restorecon -RF /mnt/weka
 ```
 
-Add the `semanage` rule on every node, so that a later `restorecon` there
-keeps the type.
+`-F` resets the whole label, so a file that a container labeled before loses
+its categories too. Add the `semanage` rule on every node, so that a later
+`restorecon` there keeps the type.
 
 For a filesystem that does not store labels, set one label for the whole mount
 with the `context` mount option on every node:
