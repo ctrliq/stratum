@@ -87,6 +87,8 @@ type rootConfig struct {
 	// nodeReleaseGuards are contributed by importers through
 	// WithNodeReleaseGuard. See nodereleaseguard.go.
 	nodeReleaseGuards []NodeReleaseGuard
+	// defaultJoinTaints are set through WithDefaultJoinTaints. See jointaints.go.
+	defaultJoinTaints []string
 }
 
 // Option configures the root command returned by NewRootCommand.

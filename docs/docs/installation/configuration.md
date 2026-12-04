@@ -150,10 +150,22 @@ registers its taints once, when it joins, so a restart refuses a `--node-taint`
 that changes them; change a joined node's taints from a control plane with
 `stratum kubectl taint node`.
 
+A build of Stratum can give a worker join default taints. Stratum itself sets
+none. Where a build sets them, a worker join that names no taint, with
+`--node-taint` or in `spec.node.taints`, registers with the defaults, saves
+them as it saves taints you give, and says so when it starts. A join that names
+any taint registers with exactly the taints it names. `--no-default-taints`
+joins a worker without the defaults; a control plane and a worker restart
+refuse the flag, since neither reads them.
+
 The kubelet applies a node's taints only when it creates the Node. A worker
 reinstalled and joined again while its old Node is still in the cluster
-registers onto that Node without them, so nothing holds workloads off it. Its
-first start warns when that happens. Taint it from a control plane with
+registers onto that Node without them, and its first start warns when that
+happens. Such a join waits for you to approve its certificate request, and the
+operator then holds the node behind
+`stratum.ciq.com/unverified=true:NoSchedule`; see
+[A reinstalled worker is held when it rejoins](#a-reinstalled-worker-is-held-when-it-rejoins).
+The operator adds no other taint. Add one from a control plane with
 `stratum kubectl taint node <node> <taint>`, or delete the old Node with
 `stratum kubectl delete node <node>` before the join, or after it and then
 restart the worker, so it registers again with its taints.
@@ -315,6 +327,43 @@ release the node.
 
 `release` and `hold` change no other taint or annotation.
 
+#### A reinstalled worker is held when it rejoins
+
+A worker that is reinstalled and joins again under the name its Node still
+holds does not get its join's taints, because its kubelet registers onto the
+Node that is already there. The join first waits for you: the operator leaves
+the certificate request of a registered name pending; see
+[Reusing a node name](#reusing-a-node-name). When you approve that request, the
+operator holds the node as `stratum node hold` does. It adds
+`stratum.ciq.com/unverified=true:NoSchedule`, removes
+`stratum.ciq.com/verified`, and records `stratum-operator@<time>` in
+`stratum.ciq.com/held` and the name of the approved request in
+`stratum.ciq.com/held-reason`. A node that already carries the taint with the
+value `true` is left as it is, with who held it and the reason they gave.
+
+The operator that leads looks for approved requests every 20 seconds, so the
+hold can land that long after the approval, or later while leadership moves to
+another control plane, and the node can register in that time. To leave no
+gap, hold the node yourself before you approve the request.
+
+The hold keeps new pods off the node. Pods bound to the Node before the
+reinstall are still bound to it, and the reinstalled kubelet can start them
+again; drain the node before you reinstall it to move them.
+
+Release the node once you have verified it:
+
+```console
+# /usr/local/bin/stratum node release gpu-worker-1
+```
+
+The operator holds a node once for each approved request, so a node you release
+stays released. Only the control plane whose operator leads places the hold,
+and the hold is recorded in the cluster, so a change of leader does not repeat
+it. The operator holds only a node whose Node existed before the request was
+made, and only for a request it did not approve itself: a worker joining under
+a new name is not held. With `spec.operator: false` on every control plane,
+nothing holds a rejoined node; hold it yourself.
+
 ## RuntimeClasses
 
 `spec.runtimeClasses` names the runtime handlers the cluster publishes a
@@ -464,6 +513,10 @@ claims, delete the claim for that name and approve the request by hand:
 
 # /usr/local/bin/stratum kubectl certificate approve <csr>
 ```
+
+If the old Node is still registered when you approve the request, the operator
+holds the node until you release it; see
+[A reinstalled worker is held when it rejoins](#a-reinstalled-worker-is-held-when-it-rejoins).
 
 When every control plane runs with `spec.operator: false`, nothing approves
 these requests. Check each request and its node name, then approve it by hand

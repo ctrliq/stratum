@@ -155,7 +155,7 @@ func releaseNode(ctx context.Context, cs kubernetes.Interface, name string, base
 	if base != nil {
 		uid, held, read = base.UID, base.held, true
 	}
-	n, err := updateNodeOnConflict(ctx, cs, name, uid, func(n *corev1.Node) error {
+	n, err := updateNodeWithUIDOnConflict(ctx, cs, name, uid, func(n *corev1.Node) error {
 		rec := [2]string{n.Annotations[HeldAnnotation], n.Annotations[HeldReasonAnnotation]}
 		if !read {
 			held, read = rec, true
@@ -197,13 +197,21 @@ func releaseNode(ctx context.Context, cs kubernetes.Interface, name string, base
 // read, retried on a conflict. NoSchedule leaves running pods where they are.
 // Every other taint and annotation is left as it was.
 func HoldNode(ctx context.Context, cs kubernetes.Interface, name, who, reason string, now time.Time) error {
+	return HoldNodeWithUID(ctx, cs, name, "", who, reason, now)
+}
+
+// HoldNodeWithUID is HoldNode for the Node the caller decided on: it refuses
+// with ErrNodeReplaced when the Node under the name is not the one with uid,
+// so a Node registered under the name since the caller read it is not held in
+// its place. An empty uid holds whichever Node carries the name.
+func HoldNodeWithUID(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, who, reason string, now time.Time) error {
 	if err := ValidateNodeGateActor(who); err != nil {
 		return err
 	}
 	if err := ValidateHoldReason(reason); err != nil {
 		return err
 	}
-	_, err := updateNodeOnConflict(ctx, cs, name, "", func(n *corev1.Node) error {
+	_, err := updateNodeWithUIDOnConflict(ctx, cs, name, uid, func(n *corev1.Node) error {
 		hold := corev1.Taint{Key: UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}
 		if i := slices.IndexFunc(n.Spec.Taints, func(t corev1.Taint) bool { return hold.MatchTaint(&t) }); i >= 0 {
 			n.Spec.Taints[i].Value = hold.Value
@@ -223,14 +231,14 @@ func HoldNode(ctx context.Context, cs kubernetes.Interface, name, who, reason st
 	return err
 }
 
-// updateNodeOnConflict reads the node, applies mutate, and updates it with the
-// read's resourceVersion, starting over from a fresh read when another writer
-// changed it in between. It returns the Node the update wrote. A retry that
-// reads a Node with a different UID refuses with ErrNodeReplaced: the node
-// was deleted and another registered under its name, and the operator acted
-// on the first one. A non-empty uid is the Node the caller already read, so
-// the first read is held to it too.
-func updateNodeOnConflict(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, mutate func(*corev1.Node) error) (*corev1.Node, error) {
+// updateNodeWithUIDOnConflict reads the node, applies mutate, and updates it
+// with the read's resourceVersion, starting over from a fresh read when
+// another writer changed it in between. It returns the Node the update wrote.
+// A retry that reads a Node with a different UID refuses with
+// ErrNodeReplaced: the node was deleted and another registered under its
+// name, and the operator acted on the first one. A non-empty uid is the Node
+// the caller already read, so the first read is held to it too.
+func updateNodeWithUIDOnConflict(ctx context.Context, cs kubernetes.Interface, name string, uid types.UID, mutate func(*corev1.Node) error) (*corev1.Node, error) {
 	var updated *corev1.Node
 	read := uid != ""
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
