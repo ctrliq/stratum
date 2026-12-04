@@ -388,3 +388,11 @@ every backup once across both stores, and the maintenance diagnostics — as
 one bounded read from the CLI, the Go API and MCP, and starts a node-owned
 publisher that records a summary of it every minute. See the
 [prepared release notes](backup-evidence.md).
+
+`spec.storage.default` now takes only `local-path` or `none`, and Stratum
+refuses a cluster config with any other value. Earlier releases accepted any
+value and ran every value but `local-path` as `none`, with no default
+StorageClass. `stratum upgrade` refuses a control plane whose config has such a
+value, before it changes anything: set `none` to keep the cluster as it runs,
+then upgrade. See
+[local-path is the default StorageClass](../networking-storage/index.md#local-path-is-the-default-storageclass).

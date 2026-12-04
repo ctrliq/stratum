@@ -257,6 +257,18 @@ type Storage struct {
 	Default string `json:"default,omitempty"`
 }
 
+// validate refuses a spec.storage.default the engine does not know. Empty is
+// the unset marker defaults() replaces with local-path.
+func (s Storage) validate() error {
+	switch s.Default {
+	case "", addons.StorageLocalPath, addons.StorageNone:
+		return nil
+	}
+	return fmt.Errorf("default %q is not a storage backend: use %q or %q (earlier releases ran any value but %q "+
+		"as %q, with no default StorageClass, so %q keeps a running cluster as it is)",
+		s.Default, addons.StorageLocalPath, addons.StorageNone, addons.StorageLocalPath, addons.StorageNone, addons.StorageNone)
+}
+
 type Snapshot struct {
 	Disabled      bool   `json:"disabled,omitempty"`
 	IntervalHours int    `json:"intervalHours,omitempty"` // default 12
@@ -486,6 +498,13 @@ func parseConfigWithRead(path string, read func(string) ([]byte, error)) (*Clust
 	if err := c.Spec.NetworkPolicy.validate(c.OperatorEnabled()); err != nil {
 		return nil, nil, fmt.Errorf("%s: spec.networkPolicy.%w", path, err)
 	}
+	// Refused here because nothing downstream would: the bundled local-path
+	// stack is staged only when the value is exactly local-path, so any other
+	// spelling leaves the cluster with no default StorageClass and, on a
+	// running cluster, has the operator remove the one it had.
+	if err := c.Spec.Storage.validate(); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.storage.%w", path, err)
+	}
 	// Refused here, as an error like every other bad value in this file,
 	// rather than passed through to the scheduled snapshot loop: its ticker
 	// interval comes straight from this field, and time.NewTicker panics on
@@ -528,7 +547,7 @@ func (c *ClusterConfig) defaults() {
 	// resolveNetConfig tells "not set" from "set to the default", and the default
 	// is applied there.
 	if c.Spec.Storage.Default == "" {
-		c.Spec.Storage.Default = "local-path"
+		c.Spec.Storage.Default = addons.StorageLocalPath
 	}
 	if c.Spec.Snapshot.IntervalHours == 0 {
 		c.Spec.Snapshot.IntervalHours = version.SnapshotIntervalHours
