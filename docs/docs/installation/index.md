@@ -331,7 +331,8 @@ has one, so an interface with no other address is not reported even though a
 host on its link can reach the API server at that address. A bridge or
 physical interface whose name starts with `lxc` is checked like any other. A
 service limited to a destination counts as admitting the port when the
-destination covers any address on the node, the VIP included. The line reads:
+destination covers any address on the node, the VIP included, other than a
+loopback address. The line reads:
 
 ```text
 WARN: firewalld: the API server port 6443/tcp is admitted from any address on eth1 (zone "public"), which does not hold the node IP. ...
@@ -656,7 +657,8 @@ has no API server, so leave `6443/tcp` out of step 2 there.
 How the zones behave:
 
 - firewalld matches a zone bound to a source before a zone bound to an
-  interface. A connection from the node subnet or the management network is
+  interface, as long as every zone keeps the ingress priority of 0 it starts
+  with. A connection from the node subnet or the management network is
   judged by its source, whichever interface it arrives on. Every other
   connection falls into the zone of the interface it arrives on, which no
   longer admits these ports.

@@ -352,10 +352,11 @@ func (v *firewalldView) apiExposure(ifaces func() ([]localInterface, error)) str
 	slices.SortFunc(locals, func(a, b localInterface) int { return strings.Compare(a.name, b.name) })
 	// The API server listens on every address, and a packet for any of them is accepted on any
 	// interface, so a service limited to a destination opens the port when it names any of them.
+	// A loopback address is left out: the kernel drops a packet for one that arrives from a link.
 	dests := []netip.Addr{v.ip}
 	for _, l := range locals {
 		for _, a := range l.addrs {
-			if !slices.Contains(dests, a) {
+			if !a.IsLoopback() && !slices.Contains(dests, a) {
 				dests = append(dests, a)
 			}
 		}

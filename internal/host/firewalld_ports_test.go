@@ -840,6 +840,9 @@ func TestAPIExposureServiceDestinationOnAnyLocalAddress(t *testing.T) {
 		}, true},
 		{"a network holding the node IP", "ipv4:10.0.2.0/24", func(h *portsHost) {}, true},
 		{"an address this host does not hold", "ipv4:192.0.2.99", func(h *portsHost) {}, false},
+		{"the loopback network, which no other host can send to", "ipv4:127.0.0.0/8", func(h *portsHost) {
+			h.extra = []localInterface{{name: "lo", loopback: true, addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}}
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := exposureHost(t, zoneText("dmz2", "default", "eth1", "", "api-on-one", "", ""))
