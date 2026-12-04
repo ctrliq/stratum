@@ -77,7 +77,10 @@ func TestJoinResumesAnInheritedVIPWithoutQuorum(t *testing.T) {
 		{name: "changed profile is refused", profile: "hardened", resumeProfile: "other", wantRefusal: true},
 		{name: "an explicit matching VIP", resumeVIP: nodestate.VIP{Address: "10.0.0.10"}},
 		{name: "an explicit conflicting VIP", resumeVIP: nodestate.VIP{Address: "10.0.0.99"}, wantRefusal: true},
-		{name: "configured local interface and BGP", configuredVIP: nodestate.VIP{Interface: "ens3", BGP: true}, resumeVIP: nodestate.VIP{Interface: "ens3", BGP: true}},
+		{name: "configured local interface", configuredVIP: nodestate.VIP{Interface: "ens3"}, resumeVIP: nodestate.VIP{Interface: "ens3"}},
+		{name: "configured BGP peering", configuredVIP: nodestate.VIP{BGP: true, BGPPeering: joinerPeering}, resumeVIP: nodestate.VIP{BGP: true, BGPPeering: joinerPeering}},
+		{name: "changed BGP peering is refused", configuredVIP: nodestate.VIP{BGP: true, BGPPeering: joinerPeering},
+			resumeVIP: nodestate.VIP{BGP: true, BGPPeering: nodestate.BGPPeering{LocalASN: 64512, Peers: []nodestate.BGPPeer{{Address: "10.0.2.1", ASN: 64500}}}}, wantRefusal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			joinFixture(t)
@@ -143,7 +146,7 @@ func TestJoinResumesAnInheritedVIPWithoutQuorum(t *testing.T) {
 			wantVIP := tc.configuredVIP
 			wantVIP.Address = "10.0.0.10"
 			const wantServer = "https://10.0.0.10:6443"
-			if st.VIP != wantVIP || st.Server != wantServer || resume.kcServer != wantServer || !resume.kcVIP {
+			if !st.VIP.Equal(wantVIP) || st.Server != wantServer || resume.kcServer != wantServer || !resume.kcVIP {
 				t.Errorf("resumed state VIP=%+v server=%q, kubeconfigs server=%q vip=%v; want VIP=%+v server=%q", st.VIP, st.Server, resume.kcServer, resume.kcVIP, wantVIP, wantServer)
 			}
 			if resume.certSANs == nil || !slices.Contains(resume.certSANs.IPs, "10.0.0.10") {

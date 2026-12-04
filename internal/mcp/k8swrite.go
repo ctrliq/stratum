@@ -24,9 +24,11 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/mcp/kube"
 	"github.com/ctrliq/stratum/internal/selinux"
 	"github.com/ctrliq/stratum/internal/upgrade"
+	"github.com/ctrliq/stratum/internal/usercert"
 )
 
 // The generic Kubernetes write toolset.
@@ -97,6 +99,64 @@ var destructiveMutations = map[schema.GroupResource]string{
 type WritePolicy struct {
 	// AllowDestructive mirrors --allow-destructive.
 	AllowDestructive bool
+	// PVPaths mirrors --allow-pv-path, as ParsePVPaths returns it: the node
+	// directories under which a static hostPath or local PersistentVolume may
+	// back a claim a pod mounts. Empty refuses every such volume.
+	PVPaths []string
+}
+
+// ParsePVPaths validates the operator's --allow-pv-path values and returns
+// them cleaned. Each is an absolute node directory other than the root, with
+// no ".." element: the root would allow every path on the node, and a ".."
+// names a directory other than the one the operator reads on the command line.
+func ParsePVPaths(values []string) ([]string, error) {
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		switch {
+		case !strings.HasPrefix(v, "/"):
+			return nil, fmt.Errorf("--allow-pv-path %q is not an absolute path", v)
+		case hasDotDot(v):
+			return nil, fmt.Errorf("--allow-pv-path %q has a \"..\" element; give the directory itself", v)
+		}
+		dir := path.Clean(v)
+		if dir == "/" {
+			return nil, fmt.Errorf("--allow-pv-path %q is the node's root, which would allow every path on the node", v)
+		}
+		if !slices.Contains(out, dir) {
+			out = append(out, dir)
+		}
+	}
+	return out, nil
+}
+
+// hasDotDot reports whether p has a ".." path element.
+func hasDotDot(p string) bool {
+	return slices.Contains(strings.Split(p, "/"), "..")
+}
+
+// allowsPVPath reports whether dir, a PersistentVolume's node path, is one of
+// the operator's listed directories or lies inside one. The match is on whole
+// path elements, so /mnt/shared does not admit /mnt/shared-other, and a path
+// with a ".." element is refused rather than resolved. It compares names
+// only: this server does not run on the node the volume mounts on, so a
+// symbolic link at or above dir is not followed, and where it points is not
+// checked.
+func (p WritePolicy) allowsPVPath(dir string) bool {
+	if !strings.HasPrefix(dir, "/") || hasDotDot(dir) {
+		return false
+	}
+	dir = path.Clean(dir)
+	for _, allowed := range p.PVPaths {
+		// Guarded here too: a policy built without ParsePVPaths must not
+		// turn an empty or root entry into "every path".
+		if allowed == "" || allowed == "/" {
+			continue
+		}
+		if dir == allowed || strings.HasPrefix(dir, allowed+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // check reports why a write to gvr is refused, or nil.
@@ -141,14 +201,25 @@ func (p WritePolicy) check(gvr schema.GroupVersionResource, deleting bool) error
 // against reuse by a later join, and the post-upgrade checks name a command a
 // cluster upgrade runs as root on nodes. The names are internal/operator's
 // inventoryConfigMapName and nodeClientClaimName, and
-// upgrade.PostCheckConfigMap.
+// upgrade.PostCheckConfigMap; k8sutil.UserCertConfigMap is a cluster security
+// setting, and usercert.RecordPrefix starts the records of user certificates.
 func checkEngineConfigMap(gvr schema.GroupVersionResource, ns, name string) error {
 	if gvr.Group != "" || gvr.Resource != "configmaps" || ns != metav1.NamespaceSystem {
 		return nil
 	}
+	if name == k8sutil.UserCertConfigMap {
+		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (it sets how long the apiserver "+
+			"signs a person's client certificate for, a cluster security setting for an administrator to change). "+
+			"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
+	}
 	if name == upgrade.PostCheckConfigMap {
 		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (a cluster upgrade runs the "+
 			"commands it names as root on the nodes it selects, so writing it would get around this server's tiers). "+
+			"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
+	}
+	if strings.HasPrefix(name, usercert.RecordPrefix) {
+		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (it records a client certificate "+
+			"issued to a person, so writing it would hide or forge one in `stratum certs list-users`). "+
 			"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
 	}
 	if name != "stratum-addon-inventory" && !strings.HasPrefix(name, "stratum-node-client-claim-") {
@@ -270,8 +341,9 @@ func claimNames(spec map[string]any) []string {
 // it can mount ones an operator left behind, which reaches the node's
 // filesystem with no hostPath in the pod spec. An absent claim is allowed:
 // nothing can be created for it through this server. A claim that cannot be
-// read is refused.
-func checkClaimedVolumes(ctx context.Context, typed kubernetes.Interface, obj map[string]any, ns string) error {
+// read is refused. A node path the policy allows (nodePathSource) is not
+// refused.
+func (p WritePolicy) checkClaimedVolumes(ctx context.Context, typed kubernetes.Interface, obj map[string]any, ns string) error {
 	if ns == "" {
 		ns = metav1.NamespaceDefault
 	}
@@ -289,7 +361,7 @@ func checkClaimedVolumes(ctx context.Context, typed kubernetes.Interface, obj ma
 				pending = append(pending, claim)
 				continue
 			}
-			if err := checkBackingVolume(ctx, typed, claim.Spec.VolumeName, name); err != nil {
+			if err := p.checkBackingVolume(ctx, typed, claim.Spec.VolumeName, name); err != nil {
 				return err
 			}
 		}
@@ -297,7 +369,7 @@ func checkClaimedVolumes(ctx context.Context, typed kubernetes.Interface, obj ma
 	}); err != nil {
 		return err
 	}
-	return checkUnboundClaims(ctx, typed, obj, ns, pending)
+	return p.checkUnboundClaims(ctx, typed, obj, ns, pending)
 }
 
 // annDynamicallyProvisioned is set by a provisioner on every PV it creates.
@@ -306,19 +378,22 @@ const annDynamicallyProvisioned = "pv.kubernetes.io/provisioned-by"
 // localPathProvisioner is the bundled local-path class's provisioner.
 const localPathProvisioner = "rancher.io/local-path"
 
-// nodePathSource returns "hostPath" or "local" for a PV backed by a node path,
-// else "". The one node path allowed is a directory the bundled local-path
-// provisioner made for the PV's claim (madeByLocalPath): every claim on the
-// default class gets one, and it reaches nothing but itself.
-func nodePathSource(pv *corev1.PersistentVolume) string {
+// nodePathSource returns "hostPath" or "local" for a PV backed by a node path
+// this server refuses, else "". Two node paths are allowed. One is a directory
+// the bundled local-path provisioner made for the PV's claim (madeByLocalPath):
+// every claim on the default class gets one, and it reaches nothing but
+// itself. The other is a path under a directory the operator listed with
+// --allow-pv-path (allowsPVPath), which is how a shared filesystem mounted on
+// every node is offered as static volumes.
+func (p WritePolicy) nodePathSource(pv *corev1.PersistentVolume) string {
 	switch {
 	case pv.Spec.HostPath != nil:
-		if madeByLocalPath(pv, pv.Spec.HostPath.Path) {
+		if dir := pv.Spec.HostPath.Path; madeByLocalPath(pv, dir) || p.allowsPVPath(dir) {
 			return ""
 		}
 		return "hostPath"
 	case pv.Spec.Local != nil:
-		if madeByLocalPath(pv, pv.Spec.Local.Path) {
+		if dir := pv.Spec.Local.Path; madeByLocalPath(pv, dir) || p.allowsPVPath(dir) {
 			return ""
 		}
 		return "local"
@@ -347,12 +422,12 @@ func madeByLocalPath(pv *corev1.PersistentVolume, dir string) bool {
 func errNodePathVolume(what, binds, volume, source string) error {
 	return fmt.Errorf("this server will not apply a pod spec that mounts %s: %s "+
 		"PersistentVolume %q, whose %s source is a path on the node, so mounting it reaches the "+
-		"node's own filesystem. This is a fixed policy, not a permission that can be granted by "+
-		"a flag", what, binds, volume, source)
+		"node's own filesystem. A node path is mounted only under a directory the server's "+
+		"operator listed with --allow-pv-path, and this one is under none", what, binds, volume, source)
 }
 
 // checkBackingVolume refuses a PersistentVolume backed by a node path.
-func checkBackingVolume(ctx context.Context, typed kubernetes.Interface, volume, claim string) error {
+func (p WritePolicy) checkBackingVolume(ctx context.Context, typed kubernetes.Interface, volume, claim string) error {
 	pv, err := typed.CoreV1().PersistentVolumes().Get(ctx, volume, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
@@ -360,12 +435,12 @@ func checkBackingVolume(ctx context.Context, typed kubernetes.Interface, volume,
 	if err != nil {
 		return fmt.Errorf("read volume %q behind claim %q: %w", volume, claim, err)
 	}
-	return refuseNodePathBacking(pv, claim)
+	return p.refuseNodePathBacking(pv, claim)
 }
 
 // refuseNodePathBacking refuses a claim bound to a node-path pv.
-func refuseNodePathBacking(pv *corev1.PersistentVolume, claim string) error {
-	source := nodePathSource(pv)
+func (p WritePolicy) refuseNodePathBacking(pv *corev1.PersistentVolume, claim string) error {
+	source := p.nodePathSource(pv)
 	if source == "" {
 		return nil
 	}
@@ -553,7 +628,7 @@ func claimTemplateClass(template map[string]any) *string {
 // pod mounts by name (pending), or an existing claim a template's set would
 // reuse by name (<template>-<set>-<ordinal>), which is checked by the PV it
 // names or, while pending, by its own spec. A failed list is refused.
-func checkUnboundClaims(ctx context.Context, typed kubernetes.Interface, obj map[string]any, ns string, pending []*corev1.PersistentVolumeClaim) error {
+func (p WritePolicy) checkUnboundClaims(ctx context.Context, typed kubernetes.Interface, obj map[string]any, ns string, pending []*corev1.PersistentVolumeClaim) error {
 	templates := claimTemplates(obj)
 	if len(templates) == 0 && len(pending) == 0 {
 		return nil
@@ -592,7 +667,7 @@ func checkUnboundClaims(ctx context.Context, typed kubernetes.Interface, obj map
 			if claim.Spec.VolumeName != "" {
 				// A missing PV backs nothing.
 				if pv := byName[claim.Spec.VolumeName]; pv != nil {
-					if err := refuseNodePathBacking(pv, claim.Name); err != nil {
+					if err := p.refuseNodePathBacking(pv, claim.Name); err != nil {
 						return err
 					}
 				}
@@ -603,7 +678,7 @@ func checkUnboundClaims(ctx context.Context, typed kubernetes.Interface, obj map
 	}
 	for i := range pvs.Items {
 		pv := &pvs.Items[i]
-		source := nodePathSource(pv)
+		source := p.nodePathSource(pv)
 		if source == "" {
 			continue
 		}
@@ -1097,7 +1172,7 @@ func ResourceApplyHandler(conn *kube.Connector, policy WritePolicy) sdk.ToolHand
 			applier = ri.Namespace(ns)
 		}
 
-		if err := checkClaimedVolumes(ctx, cl.Typed, in.Manifest, ns); err != nil {
+		if err := policy.checkClaimedVolumes(ctx, cl.Typed, in.Manifest, ns); err != nil {
 			return nil, ResourceApplyOut{}, err
 		}
 
@@ -1122,7 +1197,7 @@ func ResourceApplyHandler(conn *kube.Connector, policy WritePolicy) sdk.ToolHand
 				if err := checkPodTemplate(existing.Object); err != nil {
 					return nil, ResourceApplyOut{}, err
 				}
-				if err := checkClaimedVolumes(ctx, cl.Typed, existing.Object, ns); err != nil {
+				if err := policy.checkClaimedVolumes(ctx, cl.Typed, existing.Object, ns); err != nil {
 					return nil, ResourceApplyOut{}, err
 				}
 			}
@@ -1132,7 +1207,7 @@ func ResourceApplyHandler(conn *kube.Connector, policy WritePolicy) sdk.ToolHand
 			if err != nil {
 				return nil, ResourceApplyOut{}, applyError(err, in.Force)
 			}
-			if err := checkApplyResult(ctx, cl.Typed, gvr, got.Object, ns); err != nil {
+			if err := policy.checkApplyResult(ctx, cl.Typed, gvr, got.Object, ns); err != nil {
 				return nil, ResourceApplyOut{}, err
 			}
 			if in.DryRun {
@@ -1151,7 +1226,7 @@ func ResourceApplyHandler(conn *kube.Connector, policy WritePolicy) sdk.ToolHand
 			if err != nil {
 				return nil, ResourceApplyOut{}, applyError(err, in.Force)
 			}
-			if err := checkApplyResult(ctx, cl.Typed, gvr, got.Object, ns); err != nil {
+			if err := policy.checkApplyResult(ctx, cl.Typed, gvr, got.Object, ns); err != nil {
 				return nil, ResourceApplyOut{}, fmt.Errorf("%s %s/%s WAS STORED, but the stored object, or the storage, "+
 					"service account or role bindings it references, no longer passes (or could not be re-read "+
 					"for) the checks its dry run passed. Review or delete it now: %w",
@@ -1178,11 +1253,11 @@ func ResourceApplyHandler(conn *kube.Connector, policy WritePolicy) sdk.ToolHand
 
 // checkApplyResult runs the manifest guards on the object an apply would
 // produce, and says so in the refusal.
-func checkApplyResult(ctx context.Context, cs kubernetes.Interface, gvr schema.GroupVersionResource, obj map[string]any, ns string) error {
+func (p WritePolicy) checkApplyResult(ctx context.Context, cs kubernetes.Interface, gvr schema.GroupVersionResource, obj map[string]any, ns string) error {
 	for _, check := range []func() error{
 		func() error { return checkConversionWebhook(gvr, obj) },
 		func() error { return checkPodTemplate(obj) },
-		func() error { return checkClaimedVolumes(ctx, cs, obj, ns) },
+		func() error { return p.checkClaimedVolumes(ctx, cs, obj, ns) },
 		func() error { return checkServiceAccountTokens(ctx, cs, obj, ns) },
 	} {
 		if err := check(); err != nil {

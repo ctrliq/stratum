@@ -404,6 +404,41 @@ control plane with `sudo /usr/local/bin/stratum etcdctl member promote <member I
 A cluster initialized with a non-default `spec.network.clusterDomain` cannot be
 rolled back to a release that predates custom-domain support.
 
+The cluster config is strict, so a release refuses, at load, a config that sets
+a key it does not read, and a control plane rolled back onto one would not
+start again. An upgrade records the release it replaces in its backup set, and
+`stratum rollback` refuses a control plane, before restoring anything, while
+its config sets a key that release does not read. The message names the key,
+the first release that reads it, and the release the set restores: remove the
+key from the config (both releases load it without the key), then roll back.
+A backup set with no record, because the release it restores predates the
+record, is refused for every such key, and so is one that restores a build
+that is not a release.
+
+Two such keys today are the `spec.vip.bgp` block and `spec.networkPolicy`.
+A control plane that announces the VIP over BGP cannot announce it once rolled
+back to a release that predates the block: that release's `bgp: true` never
+peered with anything. While a rolled-back control plane holds kube-vip's lease
+the VIP is unreachable, so roll back every control plane or none, and point
+clients at a control plane's own address meanwhile (`stratum ha-repoint`).
+
+Once `spec.networkPolicy` is removed, nothing is denied between the
+namespaces it listed until you add it back.
+
+!!! warning "The default deny fails open after a rollback to a release without it"
+    The operator's leader applies the network policies. A control plane
+    rolled back to a release without
+    [network policy](../networking-storage/index.md#network-policy) removes
+    the staged settings when it starts. Once it leads the operator, it deletes
+    the `stratum-network-policy` ConfigMap and every policy:
+    `stratum-default-deny`, the `stratum-allow-same-namespace-<namespace>`
+    policies and the policies for the cluster's own services. Traffic between
+    the listed namespaces is then allowed.
+
+    The policies for the cluster's own services return once the control plane
+    is upgraded again. The default deny returns once the block is back in
+    every control plane's config and `stratum up` has restarted on each.
+
 ### Rolling back across an etcd minor version
 
 When the upgrade moved etcd to a newer minor version, a rollback on a single
@@ -462,6 +497,7 @@ when it cannot confirm the member count. For an HA cluster, use
 | `containerd <installed version> is installed but the runtime serving /run/stratum/containerd/containerd.sock reports <running version> — …` | A containerd the supervisor did not start holds the socket. Remove it as described in [A containerd Stratum did not start](../runtime/index.md#a-containerd-stratum-did-not-start), then run the upgrade again. |
 | `kubelet <installed> is installed but node <name> reports kubelet <running>` | The kubelet did not come back on the new version. Check its log, `/var/lib/stratum/log/kubelet.log`. |
 | `the supervisor did not come back on <installed binary> with every component running within 3m0s (…)` | The upgrade keeps the new build and does not roll back. See [The supervisor restart](../appendices/upgrade-reference.md#the-supervisor-restart). |
+| `stratum rollback: this control plane restarts with … <path> (…), which sets <key> (…) …; nothing was changed` | The release the rollback restores does not read `<key>` and would refuse the config. Remove the key from the config, then roll back. See [Roll back a node](#roll-back-a-node). |
 | `the in-progress upgrade marker /var/lib/stratum/upgrade/in-progress.json …` | The marker of an interrupted upgrade cannot be read. Check the `*.bak-<stamp>` backups, then delete the file. |
 | `<node> hosts a CoreDNS replica and no other replica became Ready within 5m0s; …` | Get a CoreDNS replica Ready on another node, then re-run the cluster upgrade. |
 | `kube-system/stratum-upgrade-node-checks: check "<name>": …` | An entry in the post-upgrade checks is malformed. Nothing was changed. Fix the entry the message names; the rules are in [Post-upgrade node checks](../appendices/upgrade-reference.md#post-upgrade-node-checks). |

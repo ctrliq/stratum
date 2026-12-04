@@ -152,12 +152,12 @@ func TestApplyResultIsCheckedForBoundServiceAccountTokens(t *testing.T) {
 	cs := k8sfake.NewClientset(saClusterBinding("op-admin", saSubject("apps", "op")))
 	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 
-	err := checkApplyResult(t.Context(), cs, gvr, tokenDeployment(map[string]any{"serviceAccountName": "op"}), "apps")
+	err := WritePolicy{}.checkApplyResult(t.Context(), cs, gvr, tokenDeployment(map[string]any{"serviceAccountName": "op"}), "apps")
 	if err == nil || !strings.Contains(err.Error(), "ClusterRoleBinding op-admin") || !strings.Contains(err.Error(), "would store") {
 		t.Fatalf("err = %v, want the token refusal on the stored object", err)
 	}
 	fixed := tokenDeployment(map[string]any{"serviceAccountName": "op", "automountServiceAccountToken": false})
-	if err := checkApplyResult(t.Context(), cs, gvr, fixed, "apps"); err != nil {
+	if err := (WritePolicy{}).checkApplyResult(t.Context(), cs, gvr, fixed, "apps"); err != nil {
 		t.Fatalf("the fix the refusal names was refused: %v", err)
 	}
 }

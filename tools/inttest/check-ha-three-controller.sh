@@ -14,8 +14,20 @@ trap finish EXIT
 
 ha_bring_up
 
+# Every control plane, the joined ones too, carries both control-plane labels.
+# A failed read is never taken for a label that is there.
+cp_labels() {
+  local l
+  l=$(on cp1 "$K get node $1 -o jsonpath='{.metadata.labels}'" 2>/dev/null) &&
+    grep -qF '"stratum.ciq.com/control-plane":"true"' <<<"$l" &&
+    grep -qF '"node-role.kubernetes.io/control-plane":""' <<<"$l"
+}
+
 # Every control plane serves a certificate the VIP is in, and runs kube-vip.
 for n in $HA_NODES; do
+  if wait_for "$n's control-plane labels" 120 cp_labels "$n"; then pass "$n carries both control-plane labels"
+  else fail "$n lacks a control-plane label: $(on cp1 "$K get node $n -o jsonpath='{.metadata.labels}'" 2>&1)"
+  fi
   if san=$(on cp1 "python3 - $(ip_of "$n") $HA_VIP" <<'PY' 2>&1
 import socket, ssl, sys
 node, vip = sys.argv[1], sys.argv[2]

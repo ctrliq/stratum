@@ -61,6 +61,15 @@ expect "a local ./ action is accepted" 0 $WF "      - uses: ./.github/actions/pr
 expect "a docker:// image by digest is accepted" 0 $WF "      - uses: docker://alpine@$DIGEST"
 expect "a SHA-pinned composite step is accepted" 0 .github/actions/prep/action.yml "    - uses: 'some/action@$SHA'"
 
+# The config-key table names release tags, which hit the pin the day they are
+# written, but never a pinned revision.
+mkdir -p "$TREE/internal/cluster"
+KEYS=internal/cluster/configkeys.go
+expect "a release tag in the config-key table is accepted" 0 $KEYS 'Since: []string{"v10.0.0-stratum.0-rc.1"},'
+expect "a pinned revision in the config-key table is refused" 1 $KEYS "rev := \"$REV\"" "$KEYS pins x_revision literal"
+expect "the same version in another Go file is refused" 1 internal/cluster/config.go 'const v = "v10.0.0-stratum.0-rc.1"' "internal/cluster/config.go pins pnpm literal"
+rm -rf "$TREE/internal"
+
 # The release-notes test's fake release history may hit a pinned version, but
 # never a pinned revision.
 NOTES=tools/test-release-notes.sh

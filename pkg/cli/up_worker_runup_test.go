@@ -34,11 +34,24 @@ type joinCall struct {
 	// node and configNode are the spec.node runUp passed from the flags and
 	// from the config file.
 	node, configNode cluster.NodeSpec
+	// defaultTaints are the build's default join taints runUp passed.
+	defaultTaints []string
 }
 
 // runUpWorker runs runUp on a scratch host with prepareWorkerFn stubbed, and
 // returns the call runUp made (nil fields mean it never got that far).
 func runUpWorker(t *testing.T, o runUpOptions, config string, saved *cluster.NodeState) (*joinCall, error) {
+	t.Helper()
+	var call *joinCall
+	o.configPath, call = stubWorkerUp(t, config, saved)
+	o.worker = true
+	err := runUp(context.Background(), o)
+	return call, err
+}
+
+// stubWorkerUp gives a worker start a scratch host with prepareWorkerFn
+// stubbed, and returns its config file and the call the start will record.
+func stubWorkerUp(t *testing.T, config string, saved *cluster.NodeState) (string, *joinCall) {
 	t.Helper()
 	tmp := t.TempDir()
 	for _, sw := range []struct {
@@ -59,8 +72,8 @@ func runUpWorker(t *testing.T, o runUpOptions, config string, saved *cluster.Nod
 			t.Fatal(err)
 		}
 	}
-	o.configPath = filepath.Join(tmp, "config.yaml")
-	if err := os.WriteFile(o.configPath, []byte(config), 0o600); err != nil {
+	configPath := filepath.Join(tmp, "config.yaml")
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -77,13 +90,10 @@ func runUpWorker(t *testing.T, o runUpOptions, config string, saved *cluster.Nod
 	}
 	call := &joinCall{}
 	prepareWorkerFn = func(_ context.Context, w cluster.WorkerOptions) (*cluster.NodeState, error) {
-		*call = joinCall{called: true, server: w.Server, token: w.Token, caHash: w.CAHash, nodeIP: w.NodeIP, configNodeIP: w.ConfigNodeIP, serviceCIDR: w.ServiceCIDR, podCIDR: w.PodCIDR, domain: w.ClusterDomain, profile: w.Profile, dual: w.DualStack, selinuxOptOut: w.SELinuxOptOut, node: w.Node, configNode: w.ConfigNode}
+		*call = joinCall{called: true, server: w.Server, token: w.Token, caHash: w.CAHash, nodeIP: w.NodeIP, configNodeIP: w.ConfigNodeIP, serviceCIDR: w.ServiceCIDR, podCIDR: w.PodCIDR, domain: w.ClusterDomain, profile: w.Profile, dual: w.DualStack, selinuxOptOut: w.SELinuxOptOut, node: w.Node, configNode: w.ConfigNode, defaultTaints: w.DefaultTaints}
 		return &cluster.NodeState{Role: "worker", Hostname: "w1", Server: w.Server}, nil
 	}
-
-	o.worker = true
-	err := runUp(context.Background(), o)
-	return call, err
+	return configPath, call
 }
 
 const nodeIPConfig = "spec:\n  network:\n    nodeIP: 10.50.0.4\n"

@@ -70,6 +70,7 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `dashboard.tlsSecretName` | none: a certificate from the dashboard CA | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.enableNodeShell` | `true`; a profile can make it `false` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.tokenSecrets` | `true` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
+| `networkPolicy.defaultDeny.namespaces` | none: no default deny; 1 to 64 namespaces; read on control planes | [Network policy](../networking-storage/index.md#network-policy) |
 | `node.labels` | none | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
 | `node.runtimeHandlers` | none: pods run under runc | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
 | `node.taints` | none | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
@@ -80,17 +81,22 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `snapshots.nodeState.recipients` | none: no node-state bundle is taken; at most 16 | [Back up node state with every snapshot](../cluster-admin/snapshot-restore.md#back-up-node-state-with-every-snapshot) |
 | `snapshots.retain` | `5` | [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
 | `snapshots.s3` | none | [Where retention and the upload target come from](snapshot-reference.md#where-retention-and-the-upload-target-come-from) |
+| `storage.default` | `local-path`; `none` for no provisioner and no StorageClass | [local-path is the default StorageClass](../networking-storage/index.md#local-path-is-the-default-storageclass) |
 
 ## Kubernetes objects and labels
+
+For the rights each ServiceAccount, Role and binding grants, see
+[Identities and RBAC](rbac-matrix.md).
 
 | Name | Kind | See |
 |---|---|---|
 | `stratum.ciq.com/control-plane=true` | Node label | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `node-role.kubernetes.io/control-plane` | Node label on every control plane, with an empty value | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `runtime.stratum.ciq.com/<handler>=true` | Node label, one per runtime handler the node declares | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
-| `stratum.ciq.com/unverified=true:NoSchedule` | Node taint, the startup taint a node can join with | [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node) |
+| `stratum.ciq.com/unverified=true:NoSchedule` | Node taint, the startup taint a node can join with, and the hold on a reinstalled worker that rejoins | [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node) |
 | `stratum.ciq.com/verified` | Node annotation | [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node) |
 | `stratum.ciq.com/held`, `stratum.ciq.com/held-reason` | Node annotations | [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node) |
+| `stratum.ciq.com/release-forced`, `stratum.ciq.com/release-forced-reason` | Node annotations | [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node) |
 | `stratum.ciq.com/k8s-version` | Node annotation | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum.ciq.com/version` | Node annotation | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum.ciq.com/upgrade-in-progress` | Node annotation | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
@@ -98,6 +104,11 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `stratum-join-maintenance-fence` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding | [The join token's maintenance fence](../cluster-admin/hardening.md#the-join-tokens-maintenance-fence) |
 | `stratum-upgrade-<node>` | Job, in `kube-system` | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
 | `stratum.ciq.com/upgrade=<node>` | Job label | [What a cluster upgrade creates](upgrade-reference.md#what-a-cluster-upgrade-creates) |
+| `stratum:operator-l2`, `stratum:viewer` | ClusterRole, from the stack `node-mark` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum-node-maintenance` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, from the stack `node-mark` | [User roles](../cluster-admin/hardening.md#user-roles) |
+| `stratum-node-control-plane-label` | ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding | [Control-plane labels](../cluster-admin/hardening.md#control-plane-labels) |
+| `stratum:access-proxy` | ClusterRole, from the stack `node-mark` | [Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy) |
+| `stratum:operators-l2`, `stratum:viewers` | groups an access proxy's agent can act in | [Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy) |
 | `stratum.ciq.com/stack=<stack>` | label on objects applied from a manifest stack | [Deploying manifests](../cluster-admin/index.md#deploying-manifests) |
 | `<handler>`, one per `spec.runtimeClasses` name | RuntimeClass | [RuntimeClasses](../installation/configuration.md#runtimeclasses) |
 | `stratum-dashboard` | Namespace, Deployment and Service | [The dashboard](../cluster-admin/index.md#the-dashboard) |

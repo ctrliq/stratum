@@ -27,6 +27,10 @@ var ErrHoldStack = errors.New("hold the stack as it is")
 // deployer pass and share its deadline (perIterationTimeout) with every other
 // stack.
 type ClusterStack struct {
+	// Engine marks a stack the engine registers itself, under a name
+	// reserved from importers (stackpath.Engine). pkg/cli never sets it on
+	// an importer's stack.
+	Engine  bool
 	Name    string
 	Render  func(ctx context.Context, cfg *rest.Config) (map[string][]byte, error)
 	Observe func(ctx context.Context, cfg *rest.Config, o ClusterStackOutcome)
@@ -51,7 +55,11 @@ type ClusterStackOutcome struct {
 func CheckClusterStacks(stacks []ClusterStack) error {
 	seen := map[string]bool{}
 	for _, s := range stacks {
-		if err := stackpath.CheckName(s.Name); err != nil {
+		if s.Engine {
+			if !slices.Contains(stackpath.Engine, s.Name) {
+				return fmt.Errorf("cluster stack %q: not an engine stack name", s.Name)
+			}
+		} else if err := stackpath.CheckName(s.Name); err != nil {
 			return fmt.Errorf("cluster stack: %w", err)
 		}
 		if s.Render == nil {
@@ -119,8 +127,12 @@ func renderClusterStack(ctx context.Context, cfg *rest.Config, s ClusterStack) (
 	if err != nil {
 		return nil, err
 	}
+	check := stackpath.CheckIn
+	if s.Engine {
+		check = stackpath.CheckEngineIn
+	}
 	for _, rel := range sortedStringKeys(files) {
-		if err := stackpath.CheckIn(s.Name, rel); err != nil {
+		if err := check(s.Name, rel); err != nil {
 			return nil, err
 		}
 	}

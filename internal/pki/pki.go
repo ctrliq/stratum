@@ -339,7 +339,7 @@ func missingSANs(s CertSpec) ([]string, error) {
 // CN or O differs from the one LeafSpecs issues. A missing leaf is not drift.
 func SubjectDrift(host, nodeIP string) ([]string, error) {
 	var drifted []string
-	for _, s := range append(LeafSpecs(host, nodeIP, nil), frontProxyClientSpec) {
+	for _, s := range NodeLeafSpecs(host, nodeIP) {
 		c, err := readCertOptional(s.Name)
 		if err != nil {
 			return nil, fmt.Errorf("read %s.crt to check its subject: %w", s.Name, err)
@@ -453,6 +453,11 @@ func NewSAKeypair(name string) error {
 // frontProxyClientSpec is the one leaf signed by the front-proxy CA (a separate
 // trust domain), not the root CA.
 var frontProxyClientSpec = CertSpec{Name: "front-proxy-client", CN: "front-proxy-client", ClientAuth: true}
+
+// NodeLeafSpecs is every leaf a control plane holds, the front-proxy client included.
+func NodeLeafSpecs(host, nodeIP string) []CertSpec {
+	return append(LeafSpecs(host, nodeIP, nil), frontProxyClientSpec)
+}
 
 // APISANs are the apiserver-certificate names that come from the cluster rather
 // than the node: the extra IPs and the cluster DNS domain. A nil *APISANs, or an
