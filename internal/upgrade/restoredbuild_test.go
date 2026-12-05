@@ -85,17 +85,27 @@ func TestRollbackRefusesAControlPlaneWithABGPBlock(t *testing.T) {
 	}
 }
 
-// spec.networkPolicy is in the table too, as a key no release reads yet: a
-// config that sets it in any form is refused, a null or bare key included,
+// spec.networkPolicy is in the table too: with no record of the build the
+// set restores, a config that sets it in any form is refused, a null or bare key included,
 // which this build loads as no block and an earlier one refuses all the same,
 // and a config with both keys names both, with what removing each does.
+// firstRead is the real table's wording of which releases first read key.
+func firstRead(key string) string {
+	for _, k := range cluster.ConfigKeys() {
+		if k.Key == key {
+			return k.FirstRead()
+		}
+	}
+	panic("no config key " + key)
+}
+
 func TestRollbackRefusesAControlPlaneWithANetworkPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, config string
 		want         []string
 	}{
 		{"network policy", "spec:\n  networkPolicy:\n    defaultDeny:\n      namespaces: [tenant-a]\n",
-			[]string{"sets spec.networkPolicy (read by no release yet)", "Remove spec.networkPolicy from the file",
+			[]string{"sets spec.networkPolicy (" + firstRead("spec.networkPolicy") + ")", "Remove spec.networkPolicy from the file",
 				"until spec.networkPolicy is added back, nothing is denied between the namespaces"}},
 		{"an empty network policy block", "spec:\n  networkPolicy: {}\n",
 			[]string{"sets spec.networkPolicy (", "Remove spec.networkPolicy from the file"}},
@@ -104,7 +114,7 @@ func TestRollbackRefusesAControlPlaneWithANetworkPolicy(t *testing.T) {
 		{"a bare network policy key", "spec:\n  networkPolicy:\n",
 			[]string{"sets spec.networkPolicy (", "Remove spec.networkPolicy from the file"}},
 		{"both keys", bgpBlockConfig + "  networkPolicy:\n    defaultDeny:\n      namespaces: [tenant-a]\n",
-			[]string{"sets spec.vip.bgp (read by no release yet), spec.networkPolicy (read by no release yet),",
+			[]string{"sets spec.vip.bgp (" + firstRead("spec.vip.bgp") + "), spec.networkPolicy (" + firstRead("spec.networkPolicy") + "),",
 				"Remove spec.vip.bgp, spec.networkPolicy from the file", "announced over ARP",
 				"nothing is denied between the namespaces"}},
 	} {
