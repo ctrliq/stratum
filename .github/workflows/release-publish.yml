@@ -114,7 +114,7 @@ jobs:
           echo "SOURCE_COMMIT=$source" >> "$GITHUB_ENV"
       - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
         with:
-          cosign-release: v2.6.5
+          cosign-release: v2.6.6
       - name: verify the checksum index, executable and SBOM signatures
         run: |
           set -euo pipefail

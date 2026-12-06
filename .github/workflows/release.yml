@@ -199,7 +199,7 @@ jobs:
         with:
           # v2: cosign v3, installer v4's default, ignores sign-blob's
           # --output-signature/--output-certificate.
-          cosign-release: v2.6.5
+          cosign-release: v2.6.6
 
       - name: SBOM
         run: make sbom TARGET_ARCH=${{ matrix.arch }}
@@ -303,7 +303,7 @@ jobs:
         with:
           # v2: cosign v3, installer v4's default, ignores sign-blob's
           # --output-signature/--output-certificate.
-          cosign-release: v2.6.5
+          cosign-release: v2.6.6
       - name: registry login
         run: |
           set -euo pipefail
@@ -346,7 +346,7 @@ jobs:
         with:
           # v2: cosign v3, installer v4's default, ignores sign-blob's
           # --output-signature/--output-certificate.
-          cosign-release: v2.6.5
+          cosign-release: v2.6.6
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: sums-*
