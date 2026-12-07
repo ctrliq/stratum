@@ -42,7 +42,7 @@ config:
     default: rocky-linux-cloud/rocky-linux-9
   # The second worker's pair, so one cluster can mix the architectures
   # (WORKER1_ARCH in backends/gcp.sh). gcp.sh always passes it: the same pair
-  # as above for a single-architecture run.
+  # as above for a single-architecture run, unless WORKER1_OS_IMAGE is set.
   worker1MachineType:
     type: string
     default: e2-standard-4

@@ -50,7 +50,6 @@ _machine_type() {  # arch
 # for exactly that reason.
 _image() {  # arch
   if [[ $1 == "${ARCH:-amd64}" && -n ${OS_IMAGE:-} ]]; then echo "$OS_IMAGE"; return; fi
-  if [[ $1 == "${WORKER1_ARCH:-}" && -n ${WORKER1_OS_IMAGE:-} ]]; then echo "$WORKER1_OS_IMAGE"; return; fi
   [[ $1 == arm64 ]] \
     && echo "rocky-linux-cloud/rocky-linux-9-optimized-gcp-arm64" \
     || echo "rocky-linux-cloud/rocky-linux-9"
@@ -92,7 +91,7 @@ backend_up() {
     "machineType=$(_machine_type "$arch")" \
     "image=$(_image "$arch")" \
     "worker1MachineType=$(_machine_type "$w1")" \
-    "worker1Image=$(_image "$w1")" \
+    "worker1Image=${WORKER1_OS_IMAGE:-$(_image "$w1")}" \
     "sshUser=$SSH_USER" \
     "sshPublicKey=$SSH_PUBLIC_KEY"
 }

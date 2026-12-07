@@ -120,6 +120,17 @@ BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 WORKER1_AR
 called "pulumi config set worker1Image proj/arm-image" || fail "gcp mixed: WORKER1_OS_IMAGE was ignored"
 called "pulumi config set image rocky-linux-cloud/rocky-linux-9" || fail "gcp mixed: WORKER1_OS_IMAGE reached the ARCH nodes"
 
+# WORKER1_OS_IMAGE is worker 1's alone, also when WORKER1_ARCH equals ARCH.
+BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 WORKER1_ARCH=amd64 WORKER1_OS_IMAGE=proj/w1-image
+[[ $rc -eq 0 ]] || fail "gcp same-arch backend_up exited $rc:"$'\n'"$err"
+called "pulumi config set image rocky-linux-cloud/rocky-linux-9" || fail "gcp same-arch: WORKER1_OS_IMAGE reached the ARCH nodes"
+called "pulumi config set worker1Image proj/w1-image" || fail "gcp same-arch: WORKER1_OS_IMAGE was ignored"
+BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 WORKER1_ARCH=amd64 WORKER1_OS_IMAGE=proj/w1-image \
+  OS_IMAGE=proj/all-image
+[[ $rc -eq 0 ]] || fail "gcp same-arch backend_up exited $rc:"$'\n'"$err"
+called "pulumi config set image proj/all-image" || fail "gcp same-arch: OS_IMAGE did not reach the ARCH nodes"
+called "pulumi config set worker1Image proj/w1-image" || fail "gcp same-arch: OS_IMAGE overrode WORKER1_OS_IMAGE"
+
 BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 WORKER1_ARCH=riscv64
 [[ $rc -ne 0 && $err == *"WORKER1_ARCH"* ]] || fail "gcp: an unknown WORKER1_ARCH was not refused:"$'\n'"$err"
 ! called "pulumi up --yes --non-interactive" || fail "gcp: up ran with an unknown WORKER1_ARCH"
