@@ -607,6 +607,49 @@ across the operator's periodic re-apply, `stratum up` restarts and upgrades.
     until every agent has restarted. Choose the routing mode before the first
     controller starts.
 
+### Pin the devices on nodes with storage and InfiniBand networks
+
+GPU and storage nodes often have more interfaces than the one that carries
+Kubernetes traffic: a storage network, such as WEKA, and InfiniBand
+interfaces. Cilium's auto-detection can select those interfaces too. NodePorts
+then answer on their addresses, and Cilium's datapath handles their traffic.
+
+To keep Cilium on the Kubernetes interfaces, list them in `devices`. For
+example, the control planes use `ens1f0np0` and `ens2f0np0`, and the GPU
+workers use `eno1`:
+
+```yaml
+spec:
+  network:
+    cilium:
+      devices: [ens1f0np0, ens2f0np0, eno1]
+```
+
+Follow these rules:
+
+- List the interface that carries the node IP on every node. See the
+  warning "An explicit `devices` list must include the node IP's interface".
+- Do not list the storage or InfiniBand interfaces.
+- Give exact names. A trailing `+` matches every interface with that prefix,
+  also a port that you did not mean, such as an unused port with the same
+  prefix.
+- The list is cluster-wide. If node types name their Kubernetes interfaces
+  differently, list the names of every type. Each node uses the listed names
+  that it has and skips the others.
+- Make sure that no name is a Kubernetes interface on one node type and a
+  storage or InfiniBand interface on another. One cluster-wide list cannot
+  tell them apart.
+
+To see the devices that Cilium uses on a node, read the agent status on that
+node:
+
+```console
+$ kubectl -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName=<node> -o name
+$ kubectl -n kube-system exec <cilium-pod> -c cilium-agent -- cilium-dbg status | grep KubeProxyReplacement
+```
+
+The interfaces in brackets are the devices.
+
 ## Network policy
 
 Cilium enforces network policy. With the operator on, a cluster carries a

@@ -40,6 +40,15 @@ config:
   image:
     type: string
     default: rocky-linux-cloud/rocky-linux-9
+  # The second worker's pair, so one cluster can mix the architectures
+  # (WORKER1_ARCH in backends/gcp.sh). gcp.sh always passes it: the same pair
+  # as above for a single-architecture run.
+  worker1MachineType:
+    type: string
+    default: e2-standard-4
+  worker1Image:
+    type: string
+    default: rocky-linux-cloud/rocky-linux-9
   diskSize:
     type: integer
     # Controllers and workers alike. Conformance pulls the upstream e2e image and
@@ -214,13 +223,13 @@ resources:
     type: gcp:compute:Instance
     properties:
       name: ${clusterName}-worker-1
-      machineType: ${machineType}
+      machineType: ${worker1MachineType}
       zone: ${gcp:zone}
       tags: ["${clusterName}"]
       labels: ${commonLabels}
       bootDisk:
         initializeParams:
-          image: ${image}
+          image: ${worker1Image}
           size: ${diskSize}
       networkInterfaces:
         - network: ${network.name}

@@ -3,13 +3,17 @@ name: weekly
 # The slow suites that do not fit a night: the full e2e conformance matrix on
 # real infrastructure, and the kubelet skew extremes.
 #
-# ostests: branch x provider x arch (tools/ostests/matrix.sh) — three
+# ostests: branch x provider x arch (tools/ostests/matrix.sh) — four
 # branches on GCP — and every leg is ~3 hours of a five-node cluster, at
 # max-parallel 2. Weekly gives that room. The leaked-resource sweeper stays
 # nightly: a leaked cluster costs by the day, and the sweep is cheap.
 #
 # ostests runs conformance with run-conformance.sh (hydrophone at
 # --mode=certified-conformance).
+#
+# mixed-arch: one cluster per branch with amd64 and arm64 nodes, and the
+# cross-architecture pod, Service and DNS checks. It reuses the binaries the
+# ostests legs built, so it runs after them.
 on:
   schedule:
     - cron: '0 5 * * 0'
@@ -23,6 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       ostests: ${{ steps.ostests.outputs.matrix }}
+      mixed: ${{ steps.mixed.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # The ostests legs come from a generator rather than a matrix block, one
@@ -32,6 +37,8 @@ jobs:
       # tools/test-ostests-matrix.sh pins the GCP legs to what ran live.
       - id: ostests
         run: echo "matrix=$(tools/ostests/matrix.sh weekly)" >> "$GITHUB_OUTPUT"
+      - id: mixed
+        run: echo "matrix=$(tools/ostests/matrix.sh mixed)" >> "$GITHUB_OUTPUT"
 
   ostests:
     # Provisions real GCP clusters via provision.sh. The release-branch legs
@@ -41,8 +48,8 @@ jobs:
     strategy:
       fail-fast: false
       # 5 instances x 4 vCPUs x every leg, all ephemeral external IPs, in ONE
-      # shared GCP project. Uncapped, 3 branches x 2 arches is 30 instances /
-      # 120 vCPUs / 30 in-use IPs at once — over the default regional in-use-IP
+      # shared GCP project. Uncapped, 4 branches x 2 arches is 40 instances /
+      # 160 vCPUs / 40 in-use IPs at once — over the default regional in-use-IP
       # quota (8) before the second leg starts. Two legs at a time keeps the
       # footprint inside a small quota bump and out of other teams' way. A week
       # has room for that; a night did not.
@@ -161,6 +168,16 @@ jobs:
           make components TARGET_ARCH=${{ matrix.goarch }}
           make images     TARGET_ARCH=${{ matrix.goarch }}
           make package    TARGET_ARCH=${{ matrix.goarch }}
+
+      # The mixed-arch job takes its binaries from here: an arm64 one needs an
+      # arm64 runner, and this leg has just built it. That job runs in this
+      # same workflow run, after every leg, so two days cover it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stratum-${{ matrix.branch }}-${{ matrix.provider }}-${{ matrix.os }}-${{ matrix.goarch }}
+          path: .branch-src/dist/stratum
+          retention-days: 2
+          if-no-files-found: error
 
       # run-conformance.sh hard-exits if hydrophone is absent, so without this the
       # job dies after provisioning a five-node cluster and before producing any
@@ -294,6 +311,134 @@ jobs:
           if ! pulumi stack select "$CLUSTER_NAME"; then
             echo "::error::could not select stack '$CLUSTER_NAME', so nothing was destroyed." \
                  "This cluster is leaked — see the label/tag and names above"
+            exit 1
+          fi
+          pulumi destroy --yes --non-interactive --remove --stack "$CLUSTER_NAME"
+
+  mixed-arch:
+    # amd64 controllers and first worker, an arm64 second worker
+    # (tools/ostests/matrix.sh mixed), then tools/ostests/check-mixed-arch.sh.
+    # No conformance and no results upload: release-publish.yml takes one
+    # conformance result per architecture, named by it, and a mixed cluster is
+    # neither.
+    #
+    # It needs ostests for the binaries, not for its verdict, so it runs once
+    # every leg has finished, failed ones included. A leg whose build failed
+    # leaves no binary, and the download below fails on its name. Running
+    # after ostests at max-parallel 2 keeps the weekly at two clusters at once.
+    needs: [branches, ostests]
+    if: ${{ !cancelled() && vars.OSTESTS_ENABLED == 'true' && needs.branches.result == 'success' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.branches.outputs.mixed) }}
+    runs-on: ubuntu-latest
+    # Provisioning can take ~40m (see ostests above); the checks take minutes.
+    # Capped well under GitHub's 6h kill, which would skip the teardown.
+    timeout-minutes: 90
+    env:
+      CLUSTER_NAME: ske-${{ github.run_id }}-mixed-${{ strategy.job-index }}-${{ matrix.provider }}-${{ matrix.os }}
+      ARCH: ${{ matrix.goarch }}
+      OS_IMAGE: ${{ matrix.image }}
+      WORKER1_ARCH: ${{ matrix.worker1_arch }}
+      WORKER1_OS_IMAGE: ${{ matrix.worker1_image }}
+      PROVISION_BACKEND: ${{ matrix.provider }}
+      PROVIDER: ${{ matrix.provider }}
+      GCP_PROJECT: ${{ vars.OSTESTS_GCP_PROJECT }}
+      GCP_ZONE: ${{ vars.OSTESTS_GCP_ZONE }}
+    permissions:
+      contents: read
+      id-token: write        # Workload Identity Federation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7
+
+      # Same per-provider state bucket as the ostests job above.
+      - name: provider settings
+        env:
+          GCP_URL: ${{ vars.OSTESTS_PULUMI_BACKEND_URL }}
+        run: |
+          case "$PROVIDER" in
+            gcp)   url=$GCP_URL;   var=OSTESTS_PULUMI_BACKEND_URL ;;
+            *)     echo "::error::unknown provider '$PROVIDER'"; exit 1 ;;
+          esac
+          [ -n "$url" ] || { echo "::error::no Pulumi state URL configured for $PROVIDER — set the $var repository variable"; exit 1; }
+          echo "PULUMI_BACKEND_URL=$url" >> "$GITHUB_ENV"
+
+      - name: generate an ssh keypair
+        run: test -f ~/.ssh/id_ed25519 || ssh-keygen -t ed25519 -N '' -q -f ~/.ssh/id_ed25519
+
+      # The two binaries the ostests legs built for this branch.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: stratum-${{ matrix.branch }}-${{ matrix.provider }}-${{ matrix.os }}-${{ matrix.goarch }}
+          path: dist/${{ matrix.goarch }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: stratum-${{ matrix.branch }}-${{ matrix.provider }}-${{ matrix.os }}-${{ matrix.worker1_arch }}
+          path: dist/${{ matrix.worker1_arch }}
+
+      # check-mixed-arch.sh drives the cluster from this runner. The
+      # artifact's own kubectl, as in skew-extremes below: the build under
+      # test, pinned by construction.
+      - name: install the artifact's kubectl
+        run: |
+          set -euo pipefail
+          chmod +x "dist/$ARCH/stratum"
+          "dist/$ARCH/stratum" stage --root "$RUNNER_TEMP/stage" >/dev/null
+          sudo install -m0755 "$RUNNER_TEMP/stage/bin/kubectl" /usr/local/bin/kubectl
+          rm -rf "$RUNNER_TEMP/stage"
+          kubectl version --client
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.OSTESTS_GCP_SERVICE_ACCOUNT }}
+
+      - name: cross-architecture checks
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.OSTESTS_PULUMI_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          # Plain assignment first: under set -e a failing substitution inside
+          # another command's arguments would not stop the step.
+          kc=$(tools/ostests/provision.sh "dist/$ARCH/stratum" "dist/$WORKER1_ARCH/stratum")
+          KUBECONFIG=$kc tools/ostests/check-mixed-arch.sh
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        if: always()
+        with:
+          workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.OSTESTS_GCP_SERVICE_ACCOUNT }}
+
+      - name: teardown
+        # Same structure as the ostests job's teardown, and for its reasons.
+        if: always()
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.OSTESTS_PULUMI_PASSPHRASE }}
+        run: |
+          set -uo pipefail
+          cd "tools/ostests/$PROVIDER" || { echo "::error::tools/ostests/$PROVIDER missing — cannot run teardown"; exit 1; }
+
+          if ! stacks=$(pulumi stack ls --json 2>&1); then
+            echo "::error::cannot reach the Pulumi backend, so teardown could not run." \
+                 "Resources may be leaked — instances carry label ske-cluster=$CLUSTER_NAME;" \
+                 "the network and firewall rules carry no labels (GCP does not allow them there)," \
+                 "so find them by exact name: network $CLUSTER_NAME, firewalls" \
+                 "$CLUSTER_NAME-internal and $CLUSTER_NAME-ssh. Do not delete by prefix —" \
+                 "this project is shared"
+            echo "$stacks"
+            exit 1
+          fi
+
+          if ! grep -q "\"name\": *\"$CLUSTER_NAME\"" <<<"$stacks"; then
+            echo "no stack '$CLUSTER_NAME' — provisioning did not get far enough to create one"
+            exit 0
+          fi
+
+          if ! pulumi stack select "$CLUSTER_NAME"; then
+            echo "::error::could not select stack '$CLUSTER_NAME', so nothing was destroyed." \
+                 "This cluster is leaked — see the label and exact names above"
             exit 1
           fi
           pulumi destroy --yes --non-interactive --remove --stack "$CLUSTER_NAME"

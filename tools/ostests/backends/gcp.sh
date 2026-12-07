@@ -13,6 +13,8 @@
 #
 # Reads: $CLUSTER_NAME              stack name; names every resource, labels the instances
 #        $ARCH                      amd64 | arm64 -> machine type + image
+#        $WORKER1_ARCH              optional amd64 | arm64 for the second worker alone
+#        $WORKER1_OS_IMAGE          optional image for that worker
 #        $GCP_PROJECT $GCP_ZONE     project required; zone defaults us-central1-a
 #        $SSH_KEY                   default ~/.ssh/id_ed25519
 #        $SSH_USER                  default stratum
@@ -30,21 +32,26 @@ source "$(dirname "${BASH_SOURCE[0]}")/ssh-lib.sh"
 # live validation used (3-CP + worker, Rocky 9 aarch64, every node reporting
 # architecture=arm64). C4A is faster and more widely available and is a one-line
 # swap — after this is green, not before.
-_machine_type() {
-  [[ ${ARCH:-amd64} == arm64 ]] && echo "${GCP_MACHINE_TYPE:-t2a-standard-4}" \
-                                || echo "${GCP_MACHINE_TYPE:-e2-standard-4}"
+#
+# Both take the architecture of the node they are for. $GCP_MACHINE_TYPE and
+# $OS_IMAGE belong to $ARCH: on a mixed run they must not reach a worker of the
+# other architecture, where an amd64 image fails to boot, late.
+_machine_type() {  # arch
+  if [[ $1 == "${ARCH:-amd64}" && -n ${GCP_MACHINE_TYPE:-} ]]; then echo "$GCP_MACHINE_TYPE"; return; fi
+  [[ $1 == arm64 ]] && echo t2a-standard-4 || echo e2-standard-4
 }
 
 # $OS_IMAGE wins when set. It is part of provision.sh's contract and what the
 # weekly OS matrix varies, so ignoring it leaves the matrix inert: adding an
 # OS row changes nothing, silently.
 #
-# The caller must supply an image matching $ARCH. The matrix indexes its per-OS
-# entry by architecture for exactly that reason; an amd64 image on a T2A instance
-# fails to boot, and it fails late.
-_image() {
-  [[ -n ${OS_IMAGE:-} ]] && { echo "$OS_IMAGE"; return; }
-  [[ ${ARCH:-amd64} == arm64 ]] \
+# The caller must supply an image matching $ARCH, and $WORKER1_OS_IMAGE one
+# matching $WORKER1_ARCH. The matrix indexes its per-OS entry by architecture
+# for exactly that reason.
+_image() {  # arch
+  if [[ $1 == "${ARCH:-amd64}" && -n ${OS_IMAGE:-} ]]; then echo "$OS_IMAGE"; return; fi
+  if [[ $1 == "${WORKER1_ARCH:-}" && -n ${WORKER1_OS_IMAGE:-} ]]; then echo "$WORKER1_OS_IMAGE"; return; fi
+  [[ $1 == arm64 ]] \
     && echo "rocky-linux-cloud/rocky-linux-9-optimized-gcp-arm64" \
     || echo "rocky-linux-cloud/rocky-linux-9"
 }
@@ -52,6 +59,11 @@ _image() {
 backend_up() {
   _require_up_inputs || return 1
   : "${GCP_PROJECT:?gcp backend: GCP_PROJECT is required}"
+  local arch=${ARCH:-amd64} w1=${WORKER1_ARCH:-${ARCH:-amd64}} mt
+  case $w1 in
+    amd64|arm64) ;;
+    *) echo "gcp backend: WORKER1_ARCH must be amd64 or arm64, not '$w1'" >&2; return 1 ;;
+  esac
   # gs:// is the only scheme that works in CI — WIF mints GCP credentials and
   # nothing else.
   _require_state_backend gs:// "the job's only credentials are GCP WIF" || return 1
@@ -63,20 +75,24 @@ backend_up() {
   # here names the actual problem. Advisory only when gcloud is absent: pulumi
   # will surface the same failure, just less legibly.
   if command -v gcloud >/dev/null; then
-    gcloud compute machine-types describe "$(_machine_type)" \
-        --project "$GCP_PROJECT" --zone "${GCP_ZONE:-us-central1-a}" >/dev/null 2>&1 \
-      || { echo "gcp backend: machine type $(_machine_type) is not available in ${GCP_ZONE:-us-central1-a}" >&2
-           echo "             (T2A zones are limited — set GCP_ZONE to one that offers it)" >&2
-           return 1; }
+    for mt in $(printf '%s\n' "$(_machine_type "$arch")" "$(_machine_type "$w1")" | sort -u); do
+      gcloud compute machine-types describe "$mt" \
+          --project "$GCP_PROJECT" --zone "${GCP_ZONE:-us-central1-a}" >/dev/null 2>&1 \
+        || { echo "gcp backend: machine type $mt is not available in ${GCP_ZONE:-us-central1-a}" >&2
+             echo "             (T2A zones are limited — set GCP_ZONE to one that offers it)" >&2
+             return 1; }
+    done
   fi
 
-  echo "gcp: pulumi up ($CLUSTER_NAME, $ARCH, $(_machine_type))" >&2
+  echo "gcp: pulumi up ($CLUSTER_NAME, $arch, $(_machine_type "$arch"); worker 1 $w1, $(_machine_type "$w1"))" >&2
   _pulumi_up \
     "gcp:project=$GCP_PROJECT" \
     "gcp:zone=${GCP_ZONE:-us-central1-a}" \
     "clusterName=$CLUSTER_NAME" \
-    "machineType=$(_machine_type)" \
-    "image=$(_image)" \
+    "machineType=$(_machine_type "$arch")" \
+    "image=$(_image "$arch")" \
+    "worker1MachineType=$(_machine_type "$w1")" \
+    "worker1Image=$(_image "$w1")" \
     "sshUser=$SSH_USER" \
     "sshPublicKey=$SSH_PUBLIC_KEY"
 }

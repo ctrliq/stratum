@@ -60,6 +60,19 @@ On GCP that is the private IP, because the firewall permits intra-cluster traffi
 tag and a private address is in the apiserver cert SANs (`internal/pki/pki.go:239`) while the
 public one is not — a join pointed at a public IP fails TLS verification.
 
+### One cluster, two architectures
+
+`WORKER1_ARCH` puts the second worker on the other architecture. The program takes
+`worker1MachineType` and `worker1Image` for that worker, and `gcp.sh` fills them from the
+same arch mapping. `WORKER1_OS_IMAGE` overrides its image, as `OS_IMAGE` does for the
+other nodes.
+
+`provision.sh` asks each node for its architecture and copies the artifact built for it:
+the first argument for `ARCH`, the second for `WORKER1_ARCH`. A node with no matching
+artifact stops the run before any copy. The weekly's `mixed-arch` job uses this
+(`matrix.sh mixed`, then `check-mixed-arch.sh`). The local backend runs every container
+on one platform, so it cannot.
+
 ### State
 
 Pulumi requires an explicit state backend URL. Local file
@@ -82,15 +95,17 @@ Sunday window runs alongside the weekly:
 
 | workflow | job | concurrent clusters | notes |
 | --- | --- | --- | --- |
-| weekly | `ostests` | 2 | `max-parallel: 2` over branch × arch (3 branches × 2 arches) |
+| weekly | `ostests` | 2 | `max-parallel: 2` over branch × arch (4 branches × 2 arches) |
 | release | `conformance-test` | 2 | **no `max-parallel`**; one amd64 + one arm64 |
+| weekly | `mixed-arch` | 2 | `max-parallel: 2`, one per branch; runs after `ostests`, never beside it; 4 E2 + 1 T2A each |
 | weekly | `skew-extremes` | 1 | gated separately on `OSTESTS_WEEKLY_ENABLED`, currently off |
 
 With skew off, the worst realistic overlap on GCP is weekly + release = **20 instances /
 80 vCPUs / 20 in-use IPs / 800 GB**. Per architecture it is 3 legs, because the weekly's
 two legs may both be the same arch while release always contributes one of each:
-**60 vCPUs of E2 and 60 of T2A**. Skew flipping on adds one amd64 cluster to the same
-Sunday: 25 / 100 / 25 / 1000 GB.
+**60 vCPUs of E2 and 60 of T2A**. The `mixed-arch` legs take the place of the weekly's
+two `ostests` legs in that sum, never add to them, and fit inside it. Skew flipping on adds
+one amd64 cluster to the same Sunday: 25 / 100 / 25 / 1000 GB.
 
 Before enabling `OSTESTS_ENABLED`, request in the chosen region:
 

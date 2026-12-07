@@ -2,7 +2,7 @@
 # Emits the GitHub Actions matrices for the ostests jobs: which provider legs
 # exist, on which branches, with which images and runners.
 #
-# One place, because the same truth feeds three jobs and a hardcoded list in
+# One place, because the same truth feeds four jobs and a hardcoded list in
 # workflow YAML is a second place to forget (tools/inttest-matrix.sh makes the
 # same argument). GCP is the only cloud provider: OSTESTS_ENABLED gates the jobs
 # themselves. Release branches get GCP weekly and at release time, which is the
@@ -11,12 +11,13 @@
 #   matrix.sh weekly      {"include":[{branch, provider, os, image, goarch, runner}, ...]}
 #   matrix.sh release     {"include":[{provider, arch, runner}, ...]}
 #   matrix.sh providers   ["gcp"]   — the nightly sweep job's dimension
+#   matrix.sh mixed       {"include":[{branch, provider, os, goarch, image, worker1_arch, worker1_image}, ...]}
 #
-# Reads: build/branches.txt (weekly)
+# Reads: build/branches.txt (weekly, mixed)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-mode=${1:?usage: $0 weekly|release|providers}
+mode=${1:?usage: $0 weekly|release|providers|mixed}
 
 # shellcheck disable=SC2016  # the program is python, not shell
 python3 -c '
@@ -44,24 +45,39 @@ OS = {
                            "arm64": "rocky-linux-cloud/rocky-linux-9-optimized-gcp-arm64"}),
 }
 
+def branches():
+    # Same source of truth as the fences and the reproducible job: branches.txt.
+    with open("build/branches.txt") as fh:
+        return ["main"] + ["release-" + l.strip() for l in fh
+                           if l.strip() and not l.startswith("#")]
+
 if mode == "providers":
     print(json.dumps(providers, separators=(",", ":")))
 elif mode == "release":
     legs = [{"provider": p, "arch": a, "runner": r} for p in providers for a, r in ARCHES]
     print(json.dumps({"include": legs}, separators=(",", ":")))
 elif mode == "weekly":
-    # Same source of truth as the fences and the reproducible job: branches.txt.
-    with open("build/branches.txt") as fh:
-        branches = ["main"] + ["release-" + l.strip() for l in fh
-                               if l.strip() and not l.startswith("#")]
     legs = []
-    for b in branches:
+    for b in branches():
         for p in providers:
             key, images = OS[p]
             for a, r in ARCHES:
                 legs.append({"branch": b, "provider": p, "os": key,
                              "image": images[a], "goarch": a, "runner": r})
     print(json.dumps({"include": legs}, separators=(",", ":")))
+elif mode == "mixed":
+    # One cluster per branch that mixes the architectures: amd64 controllers
+    # and first worker, an arm64 second worker. It runs the cross-architecture
+    # checks only, never conformance: the publish gate takes one result per
+    # architecture, and a mixed cluster is neither.
+    legs = []
+    for b in branches():
+        for p in providers:
+            key, images = OS[p]
+            legs.append({"branch": b, "provider": p, "os": key,
+                         "goarch": "amd64", "image": images["amd64"],
+                         "worker1_arch": "arm64", "worker1_image": images["arm64"]})
+    print(json.dumps({"include": legs}, separators=(",", ":")))
 else:
-    sys.exit(f"matrix: unknown mode {mode!r} (weekly|release|providers)")
+    sys.exit(f"matrix: unknown mode {mode!r} (weekly|release|providers|mixed)")
 ' "$mode"
