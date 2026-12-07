@@ -631,8 +631,8 @@ Follow these rules:
   warning "An explicit `devices` list must include the node IP's interface".
 - Do not list the storage or InfiniBand interfaces.
 - Give exact names. A trailing `+` matches every interface with that prefix,
-  also a port that you did not mean, such as an unused port with the same
-  prefix.
+  including interfaces that you did not intend, such as an unused second port
+  on the same NIC.
 - The list is cluster-wide. If node types name their Kubernetes interfaces
   differently, list the names of every type. Each node uses the listed names
   that it has and skips the others.

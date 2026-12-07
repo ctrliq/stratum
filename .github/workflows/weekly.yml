@@ -41,8 +41,7 @@ jobs:
         run: echo "matrix=$(tools/ostests/matrix.sh mixed)" >> "$GITHUB_OUTPUT"
 
   ostests:
-    # Provisions real GCP clusters via provision.sh. The release-branch legs
-    # fail at the hydrophone install step until the pins are backported.
+    # Provisions real GCP clusters via provision.sh.
     needs: branches
     if: vars.OSTESTS_ENABLED == 'true'
     strategy:
@@ -178,6 +177,10 @@ jobs:
           path: .branch-src/dist/stratum
           retention-days: 2
           if-no-files-found: error
+          # "Re-run failed jobs" keeps the first attempt's artifacts. Without
+          # this, a re-run dies on a 409 for the name that attempt already
+          # uploaded, before it reaches conformance. Free on the first run.
+          overwrite: true
 
       # run-conformance.sh hard-exits if hydrophone is absent, so without this the
       # job dies after provisioning a five-node cluster and before producing any

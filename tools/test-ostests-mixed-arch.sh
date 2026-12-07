@@ -16,11 +16,11 @@ printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/sleep"
 
 # The amd64 server is 10.244.0.5 behind NodePort 30001, the arm64 server
 # 10.244.1.5 behind 30002. FAKE_WRONG and FAKE_SILENT name a URL part that gets
-# the other machine's answer, or none. The only Ready CoreDNS is on amd64 cp1,
-# so the check starts a copy on arm64 w1, at 10.244.1.53. FAKE_NXDOMAIN names
-# the DNS server that answers NXDOMAIN, with busybox's Server header: an IP, or
-# "service" for the cluster DNS Service, whose 10.96.0.10 contains the API's
-# 10.96.0.1.
+# the other machine's answer, or no answer and a wget error on stderr. The only
+# Ready CoreDNS is on amd64 cp1, so the check starts a copy on arm64 w1, at
+# 10.244.1.53. FAKE_NXDOMAIN names the DNS server that answers NXDOMAIN, with
+# busybox's Server header: an IP, or "service" for the cluster DNS Service,
+# whose 10.96.0.10 contains the API's 10.96.0.1.
 cat >"$WORK/bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_CALLS"
@@ -59,7 +59,10 @@ case "$*" in
       *10.244.1.5:* | *server-arm64.* | *:30002/) answer=aarch64 other=x86_64 ;;
       *) exit 1 ;;
     esac
-    [[ -n ${FAKE_SILENT:-} && $url == *"$FAKE_SILENT"* ]] && exit 1
+    if [[ -n ${FAKE_SILENT:-} && $url == *"$FAKE_SILENT"* ]]; then
+      echo 'wget: download timed out' >&2
+      exit 1
+    fi
     [[ -n ${FAKE_WRONG:-} && $url == *"$FAKE_WRONG"* ]] && answer=$other
     echo "$answer" ;;
   "-n stratum-mixed-arch exec client-"*" -- nslookup "*)
@@ -103,7 +106,7 @@ want_fail() {
   [[ $OUTPUT == *"$want"* ]] || { bad "$name did not report '$want':"; echo "$OUTPUT" >&2; }
   [[ $CALLS != *"delete namespace stratum-mixed-arch --wait=false"* ]] || bad "$name deleted the namespace it must leave"
   copy_deleted "$name"
-  (( fail == before )) && echo "  ok    $name fails"
+  if (( fail == before )); then echo "  ok    $name fails"; fi
 }
 
 run
@@ -124,8 +127,12 @@ want_fail "an answer from the wrong architecture" \
   "amd64 -> arm64 ClusterIP by name (http://server-arm64.stratum-mixed-arch.svc.cluster.local/): answered 'x86_64', want aarch64" \
   FAKE_WRONG=server-arm64.
 want_fail "no answer" "amd64 -> arm64 pod IP (http://10.244.1.5:8080/): no answer" FAKE_SILENT=10.244.1.5
+# The cluster is gone after a CI run, so the log must hold the reason.
+[[ $OUTPUT == *"    wget: download timed out"* ]] || { bad "no answer did not log wget's error:"; echo "$OUTPUT" >&2; }
 want_fail "an NXDOMAIN reply from the DNS Service" \
   "amd64: kubernetes.default.svc.cluster.local does not resolve through the cluster DNS Service" FAKE_NXDOMAIN=service
+[[ $OUTPUT == *"    ** server can't find kubernetes.default.svc.cluster.local: NXDOMAIN"* ]] \
+  || { bad "an NXDOMAIN reply from the DNS Service did not log the reply:"; echo "$OUTPUT" >&2; }
 want_fail "an NXDOMAIN reply from the arm64 CoreDNS copy" \
   "amd64: kubernetes.default.svc.cluster.local does not resolve through CoreDNS 10.244.1.53 on arm64 (w1, copy)" \
   FAKE_NXDOMAIN=10.244.1.53

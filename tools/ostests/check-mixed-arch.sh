@@ -103,7 +103,10 @@ dns=$(kubectl -n kube-system get pods -l k8s-app=kube-dns \
   done)
 [[ -n $dns ]] || fail "no Ready CoreDNS pod"
 
-trap 'kubectl -n kube-system delete pod -l "$DNS_COPY" --ignore-not-found --wait=false >/dev/null 2>&1 || true' EXIT
+# fetch writes each attempt's stderr here, apart from the body on stdout.
+# Every exit deletes it with the CoreDNS copy.
+FETCH_ERR=$(mktemp)
+trap 'kubectl -n kube-system delete pod -l "$DNS_COPY" --ignore-not-found --wait=false >/dev/null 2>&1 || true; rm -f -- "$FETCH_ERR"' EXIT
 copies=
 for i in "${!ARCHES[@]}"; do
   awk -v a="${ARCHES[$i]}" '$3 == a {f = 1} END {exit !f}' <<<"$dns" && continue
@@ -186,14 +189,21 @@ if [[ -n $copies ]]; then
   done
 fi
 
+# indent: stdin to stderr, each line indented, so a command's own output
+# stands apart from the check's log lines.
+indent() { sed 's/^/    /' >&2; }
+
 # fetch CLIENT_ARCH URL: the body the client gets, retried while a new
-# endpoint reaches every Cilium agent.
+# endpoint reaches every Cilium agent. If no attempt answers, it prints the
+# last attempt's stderr: CI deletes the cluster after the run, so the log is
+# the only evidence of why.
 fetch() {
   local out
   for _ in 1 2 3 4 5 6; do
-    out=$(kubectl -n "$NS" exec "client-$1" -- wget -qO- -T 5 "$2" 2>/dev/null) && { echo "$out"; return 0; }
+    out=$(kubectl -n "$NS" exec "client-$1" -- wget -qO- -T 5 "$2" 2>"$FETCH_ERR") && { echo "$out"; return 0; }
     sleep 5
   done
+  indent <"$FETCH_ERR"
   return 1
 }
 
@@ -225,7 +235,8 @@ done
 # resolves CLIENT_ARCH [SERVER]: the client resolves kubernetes.default to its
 # ClusterIP, through SERVER or through the pod's own resolver. Only an answer
 # line counts: nslookup prints the server's address on every reply, NXDOMAIN
-# too, and the DNS Service's 10.96.0.10 contains the API's 10.96.0.1.
+# too, and the DNS Service's 10.96.0.10 contains the API's 10.96.0.1. If no
+# reply has the answer, it prints the last reply, as fetch prints its error.
 api_ip=$(kubectl -n default get service kubernetes -o jsonpath='{.spec.clusterIP}')
 name=kubernetes.default.svc.$domain
 resolves() {
@@ -235,6 +246,7 @@ resolves() {
     awk -v ip="$api_ip" '$1 == "Address:" && $2 == ip {f = 1} END {exit !f}' <<<"$out" && return 0
     sleep 5
   done
+  indent <<<"$out"
   return 1
 }
 

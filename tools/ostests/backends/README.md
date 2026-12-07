@@ -90,14 +90,15 @@ secret.
 ### Quota (the GCP project is shared)
 
 Each cluster is 5 instances × 4 vCPUs, 5 ephemeral external IPs, and 5 × 40 GB of boot
-disk. Three jobs provision them, and **they can overlap** — an `-rc` tag cut during the
-Sunday window runs alongside the weekly:
+disk. Four jobs provision them, and **they can overlap**. For example, an `-rc` tag cut
+during the Sunday window runs alongside the weekly. Only `ostests` and `mixed-arch` never
+overlap, because `mixed-arch` runs only after `ostests`:
 
 | workflow | job | concurrent clusters | notes |
 | --- | --- | --- | --- |
 | weekly | `ostests` | 2 | `max-parallel: 2` over branch × arch (4 branches × 2 arches) |
-| release | `conformance-test` | 2 | **no `max-parallel`**; one amd64 + one arm64 |
 | weekly | `mixed-arch` | 2 | `max-parallel: 2`, one per branch; runs after `ostests`, never beside it; 4 E2 + 1 T2A each |
+| release | `conformance-test` | 2 | **no `max-parallel`**; one amd64 + one arm64 |
 | weekly | `skew-extremes` | 1 | gated separately on `OSTESTS_WEEKLY_ENABLED`, currently off |
 
 With skew off, the worst realistic overlap on GCP is weekly + release = **20 instances /
@@ -120,16 +121,15 @@ T2A also exists in only a handful of zones — the gcp backend preflights the
 machine-type/zone pair and fails with the real reason rather than letting the arm64 leg
 read as flaky.
 
-### Backport the hydrophone pins first
+### Backport harness pins first
 
-The weekly builds **each branch from its own checkout**, while taking the provisioning
-harness from the workflow ref so old release branches do not need every harness change
-backported before they can be tested. The hydrophone install still reads the tested branch's
-`build/versions.mk`. `hydrophone_version` and `hydrophone_sha256_linux_{amd64,arm64}` exist only
-on this branch today — until those pins are backported to every branch in
-`build/branches.txt`, every release-branch leg (4 of the 6) fails at the install step
-before provisioning anything, and so does the release conformance gate for any v1.35.x /
-v1.36.x patch tag.
+The weekly builds **each branch from its own checkout**. It takes the provisioning harness
+from the workflow ref, so it can test an old release branch that lacks recent harness
+changes. The hydrophone install still reads the tested branch's `build/versions.mk`. A pin
+that the harness needs must therefore reach every branch in `build/branches.txt` before the
+harness uses it. If a branch lacks the pin, every leg of that branch fails at the install
+step before it provisions anything. The release conformance gate fails the same way for a
+patch tag cut from that branch.
 
 ### Teardown is not here
 
