@@ -50,7 +50,7 @@ quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1
 
 # Default StorageClass provisioner.
 # renovate: datasource=docker depName=rancher/local-path-provisioner
-docker.io/rancher/local-path-provisioner:v0.0.37@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f
+docker.io/rancher/local-path-provisioner:v0.0.38@sha256:fda898fc822433e0e6372c66eca1959c135d666a1677123782b6ce5364a2769c
 
 # local-path's helper image, and the nsenter image for the node Jobs that cert
 # rotation and cluster upgrade run (internal/version.NsenterImage). Those Jobs
