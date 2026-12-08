@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "outcome": "saved",
+  "dir": "/var/backups/etcd",
+  "snapshot": {
+    "path": "/var/backups/etcd/x.db",
+    "name": "x.db"
+  },
+  "uploads": [
+    {
+      "artifact": "snapshot",
+      "bucket": "b",
+      "prefix": "snaps",
+      "key": "snaps/x.db",
+      "result": "succeeded"
+    },
+    {
+      "artifact": "node-state",
+      "bucket": "b",
+      "prefix": "snaps/node-state",
+      "key": "snaps/node-state/node-state-cp1--x.bundle",
+      "result": "succeeded"
+    }
+  ],
+  "nodeState": {
+    "result": "saved",
+    "path": "/var/backups/etcd/node-state/node-state-cp1--x.bundle"
+  },
+  "failure": null,
+  "pruneWarnings": 0
+}
