@@ -29,7 +29,7 @@
 go_version = 1.26.11
 
 # renovate: datasource=docker depName=alpine versioning=docker
-alpine_version = 3.24
+alpine_version = 3.25
 
 default_buildimage = docker.io/library/golang:$(go_version)-alpine$(alpine_version)
 
