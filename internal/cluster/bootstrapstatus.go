@@ -135,9 +135,12 @@ func pendingFix(code, node, csrs string) string {
 			"run stratum uninstall --yes, join again, and delete %[2]s on a control plane (stratum kubectl delete csr %[2]s)."+uninstallNodeWarning(node)+
 			" Approve it by hand only if it comes from this machine being re-provisioned, never to let a different host take the name %[1]s.", node, csrs)
 	case k8sutil.NodeClientPendingClaimedByRequest:
-		return fmt.Sprintf(" Another host is joining under the name %s right now. Give one of them a unique hostname "+
+		return fmt.Sprintf(" Another certificate request claims the name %[1]s: either another host is joining under it, "+
+			"or this machine's earlier join. If another host, give one of them a unique hostname "+
 			"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes on it, join it again, and delete its request on a control plane "+
-			"(stratum kubectl delete csr <csr>).", node) + uninstallNodeWarning(node)
+			"(stratum kubectl delete csr <csr>).", node) + uninstallNodeWarning(node) +
+			fmt.Sprintf(" If this machine was re-provisioned, follow the operator's reason: approve by hand only for this same machine, "+
+				"never to let a different host take the name %s.", node)
 	case k8sutil.NodeClientPendingHeldByClaim:
 		return fmt.Sprintf(" Do what the operator says only if this is the same machine re-provisioned and its old credential is unusable; "+
 			"if another host holds the name %s, give this host a unique hostname (hostnamectl set-hostname <new-name>), "+

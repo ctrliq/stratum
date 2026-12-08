@@ -247,7 +247,9 @@ func TestBootstrapStatusTailorsTheFixToTheReasonCode(t *testing.T) {
 		want, none []string
 	}{
 		{k8sutil.NodeClientPendingRegistered, []string{"hostnamectl set-hostname", "re-provisioned"}, []string{"right now"}},
-		{k8sutil.NodeClientPendingClaimedByRequest, []string{"joining under the name ubuntu right now", "hostnamectl set-hostname"}, nil},
+		{k8sutil.NodeClientPendingClaimedByRequest, []string{"Another certificate request claims the name ubuntu",
+			"this machine's earlier join", "hostnamectl set-hostname", "stratum uninstall --yes", "follow the operator's reason",
+			"only for this same machine, never to let a different host take the name ubuntu"}, []string{"right now"}},
 		{k8sutil.NodeClientPendingHeldByClaim, []string{"old credential is unusable", "re-provisioned"}, []string{"right now"}},
 		{k8sutil.NodeClientPendingTokenLookup, []string{"temporary"}, []string{"hostnamectl"}},
 		{"", nil, []string{"hostnamectl", "right now", "temporary"}},
