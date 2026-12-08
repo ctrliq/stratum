@@ -99,6 +99,7 @@ type saveRow struct {
 	recipientsErr bool
 	noRecipients  bool
 	signal        bool
+	brokenStdout  bool
 	// save fills the result as the engine does; stop is the save's own context error after a signal.
 	save      func(r *etcdsnap.SaveResult, stop error) (string, error)
 	text      string
@@ -302,6 +303,15 @@ func runSaveRowHere(t *testing.T, row saveRow, asJSON bool) saveRun {
 	}
 	run.Stdout = captureStdout(t, func() {
 		run.Stderr = captureStderr(t, func() {
+			if row.brokenStdout {
+				f, err := os.Open(os.DevNull)
+				if err != nil {
+					t.Fatal(err)
+				}
+				old := os.Stdout
+				os.Stdout = f
+				defer func() { os.Stdout = old; _ = f.Close() }()
+			}
 			root := NewRootCommand()
 			root.SetArgs(args)
 			run.Exit = ExitCode(root.Execute(), os.Stderr)
@@ -320,7 +330,9 @@ func TestSnapshotSaveSignalChild(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("no row %q", name)
 	}
-	run := runSaveRowHere(t, saveRows[i], os.Getenv("STRATUM_SAVE_ROW_JSON") != "")
+	row := saveRows[i]
+	row.brokenStdout = os.Getenv("STRATUM_SAVE_ROW_BROKEN") != ""
+	run := runSaveRowHere(t, row, os.Getenv("STRATUM_SAVE_ROW_JSON") != "")
 	b, err := json.Marshal(run)
 	if err != nil {
 		t.Fatal(err)
@@ -348,6 +360,9 @@ func runSaveRow(t *testing.T, row saveRow, asJSON bool) saveRun {
 	env = append(env, "STRATUM_SAVE_ROW="+row.name, "STRATUM_SAVE_ROW_OUT="+out)
 	if asJSON {
 		env = append(env, "STRATUM_SAVE_ROW_JSON=1")
+	}
+	if row.brokenStdout {
+		env = append(env, "STRATUM_SAVE_ROW_BROKEN=1")
 	}
 	cmd.Env = env
 	if b, err := cmd.CombinedOutput(); err != nil {
@@ -441,6 +456,20 @@ func TestSnapshotSaveJSONEveryOutcome(t *testing.T) {
 				var pretty bytes.Buffer
 				_ = json.Indent(&pretty, []byte(line), "", "  ")
 				t.Errorf("stdout differs from fixture %s.json; got:\n%s", row.name, pretty.String())
+			}
+		})
+	}
+}
+
+func TestSnapshotSaveJSONFailsWhenTheDocumentCannotBeWritten(t *testing.T) {
+	for _, name := range []string{"saved-uploaded", "stopped-after-snapshot"} {
+		t.Run(name, func(t *testing.T) {
+			i := slices.IndexFunc(saveRows, func(r saveRow) bool { return r.name == name })
+			row := saveRows[i]
+			row.brokenStdout = true
+			run := runSaveRow(t, row, true)
+			if run.Exit != 1 || !strings.Contains(run.Stderr, "stratum: ") {
+				t.Errorf("exit %d, stderr %q; want exit 1 and the write error on stderr", run.Exit, run.Stderr)
 			}
 		})
 	}

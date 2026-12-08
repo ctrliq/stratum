@@ -76,7 +76,9 @@ func newSnapshotSaveCommand() *cobra.Command {
 				stdout, res = os.Stderr, &etcdsnap.SaveResult{}
 				defer func() {
 					doc := snapshotSaveDocument(cfg.Dir, res, cfgErr, recipientsErr, err)
-					if eerr := json.NewEncoder(cmd.OutOrStdout()).Encode(doc); eerr != nil && err == nil {
+					var stop *cleanStopExit
+					eerr := json.NewEncoder(cmd.OutOrStdout()).Encode(doc)
+					if eerr != nil && (err == nil || errors.As(err, &stop)) {
 						err = eerr
 					}
 				}()
