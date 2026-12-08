@@ -28,7 +28,7 @@ func TestWaitOwnNodeRegisteredSaysBootstrapHasNotFinished(t *testing.T) {
 				kubeletKubeconfigNaming(t, filepath.Join(t.TempDir(), "kubelet-client-current.pem"))
 			}
 			err := WaitOwnNodeRegistered("ubuntu", 10*time.Millisecond)
-			if err == nil || !strings.Contains(err.Error(), "TLS bootstrap has not finished") ||
+			if err == nil || !strings.Contains(err.Error(), "TLS bootstrap has not finished") || strings.Contains(err.Error(), "not approved") ||
 				strings.Contains(err.Error(), "invalid configuration") || !strings.Contains(err.Error(), "node ubuntu did not register within") {
 				t.Fatalf("error = %v, want the wrapped TLS bootstrap message", err)
 			}

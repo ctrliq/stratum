@@ -37,7 +37,7 @@ const (
 )
 
 // ErrNoKubeletClientCert is returned until TLS bootstrap issues the kubelet its certificate.
-var ErrNoKubeletClientCert = errors.New("the kubelet has no client certificate yet: TLS bootstrap has not finished (its certificate signing request is not approved)")
+var ErrNoKubeletClientCert = errors.New("the kubelet has no client certificate yet: TLS bootstrap has not finished")
 
 // KubeletClientCertMissing takes the cert path from kubelet.kubeconfig, which may move it.
 func KubeletClientCertMissing() bool {
