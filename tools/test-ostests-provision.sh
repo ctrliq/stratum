@@ -228,6 +228,7 @@ backend_tunnel() { :; }
 backend_ssh() {
   case $2 in
     *dnf*|*setsid*) echo 'Google Compute Engine  29 kB/s | 8.5 kB  00:00' ;;
+    *'uname -m'*) echo x86_64 ;;
     *'token create'*) echo 'stratum up --join https://10.0.0.1:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:00 --certificate-key-file /run/k' ;;
     *'get nodes --no-headers'*) echo 1 ;;
     *admin.conf*) echo 'server: https://10.0.0.1:6443' ;;
@@ -240,5 +241,47 @@ out=$(PATH="$tree/bin:$PATH" PROVISION_BACKEND=noisy CLUSTER_NAME=t ARCH=amd64 \
 [[ $out == "$tree/_output/ostests/t/admin.conf" ]] \
   || fail "provision.sh stdout is not just the kubeconfig path: $out"
 grep -q 'server: https://127.0.0.1:16443' "$out" || fail 'kubeconfig server not rewritten'
+
+# Each node gets the artifact for its own architecture, asked from the node
+# itself. A node with no artifact for its architecture stops the run before any
+# copy: the wrong binary dies as `exec format error` after the cluster is paid for.
+cat >"$tree/tools/ostests/backends/mixed.sh" <<'EOF'
+backend_up()     { printf 'controller cp1 10.0.0.1\nworker w1 10.0.0.2\n'; }
+backend_ready()  { :; }
+backend_scp()    { echo "$2 $1" >>"$SCP_LOG"; }
+backend_tunnel() { :; }
+backend_ssh() {
+  case $1:$2 in
+    cp1:*'uname -m'*) echo x86_64 ;;
+    w1:*'uname -m'*) echo aarch64 ;;
+    *'token create'*) printf '%s\n' \
+      'stratum up --join https://10.0.0.1:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:00 --certificate-key-file /run/k' \
+      'stratum up --worker --server https://10.0.0.1:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:00' ;;
+    *'get nodes --no-headers'*) echo 2 ;;
+    *admin.conf*) echo 'server: https://10.0.0.1:6443' ;;
+  esac
+}
+EOF
+: >"$tree/artifact-arm64"
+export SCP_LOG=$TEST_TMP/scp
+: >"$SCP_LOG"
+PATH="$tree/bin:$PATH" PROVISION_BACKEND=mixed CLUSTER_NAME=m ARCH=amd64 WORKER1_ARCH=arm64 \
+  "$tree/tools/ostests/provision.sh" "$tree/artifact" "$tree/artifact-arm64" >/dev/null 2>"$TEST_TMP/provision-err" \
+  || fail "provision.sh failed against the mixed stub backend: $(tail -3 "$TEST_TMP/provision-err")"
+grep -qxF "cp1 $tree/artifact" "$SCP_LOG" || fail "the amd64 node did not get the ARCH artifact: $(cat "$SCP_LOG")"
+grep -qxF "w1 $tree/artifact-arm64" "$SCP_LOG" || fail "the arm64 node did not get the WORKER1_ARCH artifact: $(cat "$SCP_LOG")"
+[[ $(wc -l <"$SCP_LOG" | tr -d ' ') == 2 ]] || fail "expected one copy per node: $(cat "$SCP_LOG")"
+
+: >"$SCP_LOG"
+PATH="$tree/bin:$PATH" PROVISION_BACKEND=mixed CLUSTER_NAME=m ARCH=amd64 \
+  "$tree/tools/ostests/provision.sh" "$tree/artifact" >/dev/null 2>"$TEST_TMP/provision-err" \
+  && fail "provision.sh copied to an arm64 node with only an amd64 artifact"
+grep -q "w1 is arm64" "$TEST_TMP/provision-err" || fail "the missing-artifact refusal did not name the node: $(tail -3 "$TEST_TMP/provision-err")"
+[[ ! -s $SCP_LOG ]] || fail "provision.sh copied before refusing: $(cat "$SCP_LOG")"
+
+PATH="$tree/bin:$PATH" PROVISION_BACKEND=mixed CLUSTER_NAME=m ARCH=amd64 WORKER1_ARCH=arm64 \
+  "$tree/tools/ostests/provision.sh" "$tree/artifact" >/dev/null 2>"$TEST_TMP/provision-err" \
+  && fail "provision.sh accepted WORKER1_ARCH without its artifact"
+grep -q "WORKER1_ARCH" "$TEST_TMP/provision-err" || fail "the missing second artifact was not named: $(tail -3 "$TEST_TMP/provision-err")"
 
 echo 'test-ostests-provision: ok'

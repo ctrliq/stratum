@@ -50,6 +50,27 @@ for l in legs:
         assert l["image"] == "rocky-linux-cloud/rocky-linux-9-optimized-gcp-arm64", l
 ' "$branches" || fail "the weekly matrix is not the gcp-only matrix the e2e job ran live"
 
+# --- mixed --------------------------------------------------------------------
+
+# One leg per branch the weekly tests: amd64 controllers and first worker, an
+# arm64 second worker, each with its own architecture's image. An amd64 image
+# on the arm64 worker fails to boot, late.
+gen mixed "${dropped[@]}" | python3 -c '
+import json, sys
+legs = json.load(sys.stdin)["include"]
+branches = int(sys.argv[1])
+assert len(legs) == 1 + branches, f"{len(legs)} legs, want {1 + branches}"
+assert len({l["branch"] for l in legs}) == len(legs), "a branch has two legs"
+assert {l["branch"] for l in legs} >= {"main"}, "main is missing"
+for l in legs:
+    for k in ("branch", "provider", "os", "goarch", "image", "worker1_arch", "worker1_image"):
+        assert l.get(k), f"{k} missing or empty in {l}"
+    assert l["provider"] == "gcp" and l["os"] == "rocky-9", l
+    assert l["goarch"] == "amd64" and l["image"] == "rocky-linux-cloud/rocky-linux-9", l
+    assert l["worker1_arch"] == "arm64", l
+    assert l["worker1_image"] == "rocky-linux-cloud/rocky-linux-9-optimized-gcp-arm64", l
+' "$branches" || fail "the mixed matrix is not one amd64 + arm64 leg per branch"
+
 # --- release ------------------------------------------------------------------
 
 want_release='{"include":[{"provider":"gcp","arch":"amd64","runner":"ubuntu-latest"},{"provider":"gcp","arch":"arm64","runner":"ubuntu-24.04-arm"}]}'
