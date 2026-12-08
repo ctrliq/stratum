@@ -66,6 +66,7 @@ const (
 	saveRaw       = "RAW-STORE-ERROR-TEXT"
 	saveProgress  = "etcdctl: snapshot progress\n"
 	saveStopLine  = "stratum: snapshot save stopped (signal received)\n"
+	saveWarn      = "  WARN: S3 snapshot prune: denied\n"
 	savedLine     = "snapshot saved: " + saveSnap + "\n"
 	uploadedLines = "uploaded to s3 bucket \"b\" (prefix \"snaps\")\nnode state uploaded to s3 bucket \"b\" (prefix \"snaps/node-state\")\n"
 )
@@ -91,7 +92,7 @@ func uploadFailed(ctxErr error) error {
 }
 
 type saveRow struct {
-	name, fixture string
+	name          string
 	args          []string
 	s3            bool
 	cfgErr        bool
@@ -108,7 +109,7 @@ type saveRow struct {
 
 var saveRows = []saveRow{
 	{
-		name: "saved-uploaded", fixture: "saved-uploaded", s3: true,
+		name: "saved-uploaded", s3: true,
 		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
 			r.Path, r.Upload, r.NodeState = saveSnap, snapUpload(""), savedBundle(bundleUpload(""))
 			return saveSnap, nil
@@ -116,7 +117,16 @@ var saveRows = []saveRow{
 		text: saveProgress + savedLine + uploadedLines, outcome: "saved", nodeState: "saved",
 	},
 	{
-		name: "saved-local-only", fixture: "saved-local-only",
+		name: "saved-prune-warnings", s3: true,
+		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
+			r.Path, r.Upload, r.NodeState = saveSnap, snapUpload(""), savedBundle(bundleUpload(""))
+			r.PruneWarnings = 2
+			return saveSnap, nil
+		},
+		text: saveProgress + saveWarn + saveWarn + savedLine + uploadedLines, outcome: "saved", nodeState: "saved",
+	},
+	{
+		name: "saved-local-only",
 		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
 			r.Path, r.NodeState = saveSnap, savedBundle(nil)
 			return saveSnap, nil
@@ -140,7 +150,7 @@ var saveRows = []saveRow{
 		text: saveProgress + savedLine, outcome: "saved", nodeState: "not-configured",
 	},
 	{
-		name: "upload-denied", fixture: "upload-denied", s3: true,
+		name: "upload-denied", s3: true,
 		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
 			r.Path, r.Upload, r.NodeState = saveSnap, snapUpload("denied"), savedBundle(bundleUpload(""))
 			return saveSnap, uploadFailed(nil)
@@ -148,7 +158,7 @@ var saveRows = []saveRow{
 		text: saveProgress, exit: 1, outcome: "incomplete", nodeState: "saved",
 	},
 	{
-		name: "upload-timeout", fixture: "upload-timeout", s3: true,
+		name: "upload-timeout", s3: true,
 		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
 			r.Path, r.Upload, r.NodeState = saveSnap, snapUpload("timeout"), savedBundle(bundleUpload(""))
 			return saveSnap, uploadFailed(nil)
@@ -156,7 +166,7 @@ var saveRows = []saveRow{
 		text: saveProgress, exit: 1, outcome: "incomplete", nodeState: "saved",
 	},
 	{
-		name: "node-state-incomplete", fixture: "node-state-incomplete", s3: true,
+		name: "node-state-incomplete", s3: true,
 		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
 			r.Path, r.Upload = saveSnap, snapUpload("")
 			r.NodeState = &etcdsnap.NodeStateResult{Result: etcdsnap.NodeStateFailed, Condition: etcdsnap.NodeStateSaveFailed}
@@ -183,7 +193,7 @@ var saveRows = []saveRow{
 		text: saveProgress + savedLine, exit: 1, outcome: "incomplete", nodeState: "failed",
 	},
 	{
-		name: "upload-and-node-state-failed", fixture: "upload-and-node-state-failed", s3: true,
+		name: "upload-and-node-state-failed", s3: true,
 		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
 			r.Path, r.Upload = saveSnap, snapUpload("denied")
 			r.NodeState = &etcdsnap.NodeStateResult{Result: etcdsnap.NodeStateFailed, Condition: etcdsnap.NodeStateSaveFailed}
@@ -192,25 +202,25 @@ var saveRows = []saveRow{
 		text: saveProgress + savedLine, exit: 1, outcome: "incomplete", nodeState: "failed",
 	},
 	{
-		name: "save-failed", fixture: "save-failed", s3: true,
+		name: "save-failed", s3: true,
 		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
 			return "", errors.New("etcd snapshot save: " + saveRaw)
 		},
 		text: saveProgress, exit: 1, outcome: "failed", nodeState: "not-attempted",
 	},
 	{
-		name: "config-unreadable", fixture: "config-unreadable", cfgErr: true,
+		name: "config-unreadable", cfgErr: true,
 		exit: 1, outcome: "failed", nodeState: "not-attempted",
 	},
 	{
-		name: "stopped-before-snapshot", fixture: "stopped-before-snapshot", s3: true, signal: true,
+		name: "stopped-before-snapshot", s3: true, signal: true,
 		save: func(r *etcdsnap.SaveResult, stop error) (string, error) {
 			return "", fmt.Errorf("etcd snapshot save: %w", stop)
 		},
 		text: saveProgress + saveStopLine, outcome: "stopped", nodeState: "not-attempted",
 	},
 	{
-		name: "upload-cancelled-by-stop", fixture: "upload-cancelled-by-stop", s3: true, signal: true,
+		name: "upload-cancelled-by-stop", s3: true, signal: true,
 		save: func(r *etcdsnap.SaveResult, stop error) (string, error) {
 			r.Path, r.Upload = saveSnap, snapUpload("cancelled")
 			r.NodeState = &etcdsnap.NodeStateResult{Result: etcdsnap.NodeStateStopped}
@@ -219,7 +229,15 @@ var saveRows = []saveRow{
 		text: saveProgress + saveStopLine, outcome: "stopped", nodeState: "stopped",
 	},
 	{
-		name: "stopped-after-snapshot", fixture: "stopped-after-snapshot", s3: true, signal: true,
+		name: "upload-cancelled-by-stop-without-bundle", args: []string{"--no-node-state"}, s3: true, signal: true,
+		save: func(r *etcdsnap.SaveResult, stop error) (string, error) {
+			r.Path, r.Upload = saveSnap, snapUpload("cancelled")
+			return saveSnap, uploadFailed(stop)
+		},
+		text: saveProgress + saveStopLine, outcome: "stopped", nodeState: "not-configured",
+	},
+	{
+		name: "stopped-after-snapshot", s3: true, signal: true,
 		save: func(r *etcdsnap.SaveResult, stop error) (string, error) {
 			r.Path, r.Upload = saveSnap, snapUpload("")
 			r.NodeState = &etcdsnap.NodeStateResult{Result: etcdsnap.NodeStateStopped}
@@ -274,7 +292,9 @@ func runSaveRowHere(t *testing.T, row saveRow, asJSON bool) saveRun {
 			r = o.Result
 		}
 		*r = etcdsnap.SaveResult{Dir: o.Dir}
-		return row.save(r, stop)
+		p, err := row.save(r, stop)
+		fmt.Fprint(w, strings.Repeat(saveWarn, r.PruneWarnings))
+		return p, err
 	}
 	args := append([]string{"snapshot", "save"}, row.args...)
 	if asJSON {
@@ -409,10 +429,7 @@ func TestSnapshotSaveJSONEveryOutcome(t *testing.T) {
 			if row.exit != 0 && !strings.Contains(run.Stderr, saveRaw) {
 				t.Errorf("stderr lacks the raw error, which still prints there:\n%s", run.Stderr)
 			}
-			if row.fixture == "" {
-				return
-			}
-			want, err := os.ReadFile(filepath.Join(saveFixtureDir, row.fixture+".json"))
+			want, err := os.ReadFile(filepath.Join(saveFixtureDir, row.name+".json"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -423,7 +440,7 @@ func TestSnapshotSaveJSONEveryOutcome(t *testing.T) {
 			if compact.String() != line {
 				var pretty bytes.Buffer
 				_ = json.Indent(&pretty, []byte(line), "", "  ")
-				t.Errorf("stdout differs from fixture %s.json; got:\n%s", row.fixture, pretty.String())
+				t.Errorf("stdout differs from fixture %s.json; got:\n%s", row.name, pretty.String())
 			}
 		})
 	}
@@ -472,10 +489,9 @@ func TestShippedSaveFixturesMatchTheContract(t *testing.T) {
 		}
 	}
 	for _, row := range saveRows {
-		if row.fixture != "" {
-			want = append(want, row.fixture)
-		}
+		want = append(want, row.name)
 	}
+	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("fixtures %v, want one per outcome row %v", got, want)
