@@ -65,6 +65,10 @@ for c in json.load(sys.stdin)["items"]:
 }
 has_pending_rejoin() { [[ -n $(pending_rejoin) ]]; }
 
+# The worker's TLS bootstrap status lines (internal/cluster/bootstrapstatus.go) in its log.
+STATUS_LINES='^stratum: (this host.s join token|cannot list certificate signing requests|certificate request |[0-9]+ requests for node|the certificate signing request list|no certificate request )'
+status_lines() { on cp2 "grep -cE \"$STATUS_LINES\" /tmp/stratum.log" 2>/dev/null || true; }
+
 node_up cp1
 wait_for "cp1 to start" 600 node_started cp1 || { node_log cp1; exit 1; }
 wait_for "the VIP to answer" 300 api_via "$HA_VIP" cp1 || { node_log cp1; exit 1; }
@@ -103,6 +107,11 @@ IFS=$'\t' read -r csr why <<<"$(pending_rejoin)"
 # Which refusal it records depends on whether the first join's CSR is still
 # there, so only the name is asserted.
 assert_contains "the operator leaves a join token's CSR for a registered name to a person" "cp2" "$why"
+# The worker polls every 15 seconds and prints the operator's reason once it is on the CSR.
+waiting_line="stratum: certificate request $csr for node cp2 is waiting: $why."
+worker_says_why() { on cp2 "grep -qF -e $(printf %q "$waiting_line") /tmp/stratum.log" 2>/dev/null; }
+wait_for "the worker to print its CSR and the operator's reason" 90 worker_says_why ||
+  { fail "the worker never printed: $waiting_line"; node_log cp2; }
 if tainted; then fail "a pending CSR alone held the node: $(taints)"; else pass "a CSR nobody approved does not hold the node"; fi
 
 # --- approving it holds the node ------------------------------------------------
@@ -115,6 +124,11 @@ assert_contains "the hold names the CSR that was approved" "$csr" "$(annotation 
 wait_for "the reinstalled worker to start" 600 node_started cp2 || { node_log cp2; exit 1; }
 wait_for "2 nodes Ready again" 600 ready_at_least cp1 2 || { on cp1 "$K get nodes -o wide" || true; exit 1; }
 assert_eq "the worker rejoined onto the Node that was there" "$uid_before" "$(node_uid)"
+# A Ready node has its certificate; the status task stops within one 15-second poll.
+sleep 20
+lines_then=$(status_lines)
+sleep 45
+assert_eq "the worker prints no TLS bootstrap status once it has its certificate" "$lines_then" "$(status_lines)"
 
 on cp1 "$K run held --image=$BB --restart=Never --overrides='{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"cp2\"},\"terminationGracePeriodSeconds\":0}}' --command -- sleep 3600" >/dev/null
 unschedulable() { on cp1 "$K get pod held -o jsonpath='{.status.conditions[?(@.type==\"PodScheduled\")].message}'" 2>/dev/null; }
