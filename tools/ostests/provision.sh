@@ -5,9 +5,12 @@
 # Contract:
 #
 #   Input   $1              path to the packaged artifact (dist/stratum)
+#           $2              with $WORKER1_ARCH, the artifact built for that architecture
 #           $CLUSTER_NAME   unique per run; names every resource, labels the instances
 #           $ARCH           amd64 | arm64
 #           $OS_IMAGE       OS image (tools/ostests/<backend>/Pulumi.yaml)
+#           $WORKER1_ARCH   optional: the second worker runs this architecture
+#                           instead (gcp backend only), with $WORKER1_OS_IMAGE
 #   Output  a kubeconfig path on stdout, admin credentials for a cluster of
 #           >= 3 controllers and >= 2 workers, reachable from this runner
 #   Cleanup the CALLER destroys (pulumi destroy in an always() step); this script
@@ -30,10 +33,12 @@ set -euo pipefail
 # to stderr, so a remote command's chatter (dnf's progress lines) cannot corrupt it.
 exec 3>&1 1>&2
 
-ARTIFACT=${1:?usage: $0 <path-to-packaged-stratum>}
+ARTIFACT=${1:?usage: $0 <path-to-packaged-stratum> [<artifact for WORKER1_ARCH>]}
+WORKER1_ARTIFACT=${2:-}
 : "${CLUSTER_NAME:?CLUSTER_NAME is required — it names every resource and labels the instances}"
 : "${ARCH:=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')}"
 : "${OS_IMAGE:=}"
+: "${WORKER1_ARCH:=}"
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 BACKEND=${PROVISION_BACKEND:-gcp}
@@ -50,6 +55,10 @@ log() { echo "provision: $*" >&2; }
 die() { echo "provision: $*" >&2; exit 1; }
 
 [[ -r $ARTIFACT ]] || die "cannot read artifact '$ARTIFACT' (run 'make package' first)"
+if [[ -n $WORKER1_ARCH && $WORKER1_ARCH != "$ARCH" ]]; then
+  [[ -n $WORKER1_ARTIFACT && -r $WORKER1_ARTIFACT ]] \
+    || die "WORKER1_ARCH=$WORKER1_ARCH needs the artifact built for $WORKER1_ARCH as the second argument"
+fi
 
 # Test for the file separately from sourcing it, so the two failures stay
 # distinguishable. Sourcing under `2>/dev/null` reports a backend with a syntax
@@ -77,7 +86,7 @@ q() { printf '%q' "$1"; }
 
 # ---------------------------------------------------------------- provisioning
 
-log "backend=$BACKEND cluster=$CLUSTER_NAME arch=$ARCH"
+log "backend=$BACKEND cluster=$CLUSTER_NAME arch=$ARCH${WORKER1_ARCH:+ worker1-arch=$WORKER1_ARCH}"
 NODES=$(backend_up) || die "backend_up failed"
 [[ -n $NODES ]] || die "backend_up produced no nodes"
 
@@ -157,11 +166,31 @@ log "SELinux policy packages present on every SELinux node"
 
 # ----------------------------------------------------------------- distribute
 
+# Each node gets the artifact built for its own architecture, as the node itself
+# reports it. All of them are resolved before the first copy: a wrong binary
+# dies as `exec format error` only at `stratum up`, after every copy is paid for.
+NODE_ARTIFACT=()
+for h in "${ALL_H[@]}"; do
+  machine=$(backend_ssh "$h" 'uname -m' </dev/null) || die "could not read the architecture of node $h"
+  case $machine in
+    *x86_64*)  node_arch=amd64 ;;
+    *aarch64*) node_arch=arm64 ;;
+    *)         die "node $h reports machine '$machine', which no artifact is built for" ;;
+  esac
+  if [[ $node_arch == "$ARCH" ]]; then
+    NODE_ARTIFACT+=("$ARTIFACT")
+  elif [[ $node_arch == "$WORKER1_ARCH" ]]; then
+    NODE_ARTIFACT+=("$WORKER1_ARTIFACT")
+  else
+    die "node $h is $node_arch, and no artifact was given for $node_arch (ARCH=$ARCH${WORKER1_ARCH:+, WORKER1_ARCH=$WORKER1_ARCH})"
+  fi
+done
+
 # In parallel: this is a large binary per node and the serial version dominates
 # the runtime of the whole script.
 log "copying artifact to $TOTAL node(s)"
 pids=()
-for h in "${ALL_H[@]}"; do backend_scp "$ARTIFACT" "$h" "$REMOTE_BIN" & pids+=($!); done
+for i in "${!ALL_H[@]}"; do backend_scp "${NODE_ARTIFACT[$i]}" "${ALL_H[$i]}" "$REMOTE_BIN" & pids+=($!); done
 rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done
 (( rc == 0 )) || die "copying the artifact failed on at least one node"
 
