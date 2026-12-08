@@ -1,18 +1,156 @@
 package k8sutil
 
-// The annotations the operator writes on a bootstrap CSR it leaves pending, so
-// `kubectl describe csr` and the waiting worker show which node it asks for and why.
+import (
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	certv1 "k8s.io/api/certificates/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/ctrliq/stratum/internal/version"
+)
+
+// Written by the operator on a pending bootstrap CSR, for kubectl users and the waiting worker.
 const (
 	NodeClientPendingAnnotation     = "stratum.ciq.com/node-client-pending"
 	NodeClientPendingCodeAnnotation = "stratum.ciq.com/node-client-pending-code"
 	NodeClientRequestedAnnotation   = "stratum.ciq.com/requested-node"
 )
 
-// The values of NodeClientPendingCodeAnnotation: why a request waits, as the
-// worker picks its advice from it rather than from the free text.
+// Reason codes, so the worker picks its advice without parsing the operator's free text.
 const (
 	NodeClientPendingRegistered       = "registered"
 	NodeClientPendingClaimedByRequest = "claimed-by-request"
 	NodeClientPendingHeldByClaim      = "held-by-claim"
 	NodeClientPendingTokenLookup      = "token-lookup"
 )
+
+var ErrNoKubeletClientCert = errors.New("the kubelet has no client certificate yet: TLS bootstrap has not finished (its certificate signing request is not approved)")
+
+// The certificate path is read from kubelet.kubeconfig, which may name one outside the default.
+func KubeletClientCertMissing() bool {
+	path := filepath.Join(version.KubeconfigDir, "kubelet.kubeconfig")
+	cfg, err := clientcmd.LoadFromFile(path)
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	if err := clientcmd.ResolveLocalPaths(cfg); err != nil {
+		return false
+	}
+	current := cfg.Contexts[cfg.CurrentContext]
+	if current == nil {
+		return false
+	}
+	user := cfg.AuthInfos[current.AuthInfo]
+	if user == nil || user.ClientCertificate == "" || len(user.ClientCertificateData) != 0 {
+		return false
+	}
+	_, err = os.Stat(user.ClientCertificate)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+const (
+	BootstrapCSRPending  = "pending"
+	BootstrapCSRApproved = "approved"
+	BootstrapCSRDenied   = "denied"
+)
+
+// Reason is the operator's pending reason, or the message of a denial or failure.
+type BootstrapCSR struct {
+	Name     string
+	Created  time.Time
+	Decision string
+	Reason   string
+	Code     string
+}
+
+// Bounds one poll's list on a cluster with many CSRs.
+const (
+	bootstrapCSRPageSize = 500
+	bootstrapCSRMaxPages = 10
+)
+
+func BootstrapClient() (kubernetes.Interface, string, error) {
+	raw, err := clientcmd.LoadFromFile(version.BootstrapKubeconfig)
+	if err != nil {
+		return nil, "", err
+	}
+	current := raw.Contexts[raw.CurrentContext]
+	if current == nil || raw.AuthInfos[current.AuthInfo] == nil {
+		return nil, "", fmt.Errorf("%s names no join token", version.BootstrapKubeconfig)
+	}
+	id, _, ok := strings.Cut(raw.AuthInfos[current.AuthInfo].Token, ".")
+	if !ok || id == "" {
+		return nil, "", fmt.Errorf("the join token in %s is not of the form <id>.<secret>", version.BootstrapKubeconfig)
+	}
+	cfg, err := clientcmd.NewDefaultClientConfig(*raw, &clientcmd.ConfigOverrides{}).ClientConfig()
+	if err != nil {
+		return nil, "", err
+	}
+	cfg.Timeout = 15 * time.Second
+	cs, err := kubernetes.NewForConfig(cfg)
+	return cs, id, err
+}
+
+func OwnBootstrapCSRs(ctx context.Context, cs kubernetes.Interface, tokenID, node string) (csrs []BootstrapCSR, cutOff bool, err error) {
+	opts := metav1.ListOptions{
+		FieldSelector: "spec.signerName=" + certv1.KubeAPIServerClientKubeletSignerName,
+		Limit:         bootstrapCSRPageSize,
+	}
+	for page := 0; ; page++ {
+		if page == bootstrapCSRMaxPages {
+			cutOff = true
+			break
+		}
+		list, err := cs.CertificatesV1().CertificateSigningRequests().List(ctx, opts)
+		if err != nil {
+			return nil, false, err
+		}
+		for i := range list.Items {
+			if c, ok := ownBootstrapCSR(&list.Items[i], tokenID, node); ok {
+				csrs = append(csrs, c)
+			}
+		}
+		if opts.Continue = list.Continue; opts.Continue == "" {
+			break
+		}
+	}
+	sort.SliceStable(csrs, func(i, j int) bool { return csrs[i].Created.Before(csrs[j].Created) })
+	return csrs, cutOff, nil
+}
+
+func ownBootstrapCSR(csr *certv1.CertificateSigningRequest, tokenID, node string) (BootstrapCSR, bool) {
+	if csr.Spec.Username != "system:bootstrap:"+tokenID {
+		return BootstrapCSR{}, false
+	}
+	block, _ := pem.Decode(csr.Spec.Request)
+	if block == nil {
+		return BootstrapCSR{}, false
+	}
+	req, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil || req.Subject.CommonName != "system:node:"+node {
+		return BootstrapCSR{}, false
+	}
+	c := BootstrapCSR{Name: csr.Name, Created: csr.CreationTimestamp.Time, Decision: BootstrapCSRPending,
+		Reason: csr.Annotations[NodeClientPendingAnnotation], Code: csr.Annotations[NodeClientPendingCodeAnnotation]}
+	for _, cond := range csr.Status.Conditions {
+		switch cond.Type {
+		case certv1.CertificateDenied, certv1.CertificateFailed:
+			return BootstrapCSR{Name: c.Name, Created: c.Created, Decision: BootstrapCSRDenied, Reason: cond.Message}, true
+		case certv1.CertificateApproved:
+			c.Decision, c.Reason, c.Code = BootstrapCSRApproved, "", ""
+		}
+	}
+	return c, true
+}
