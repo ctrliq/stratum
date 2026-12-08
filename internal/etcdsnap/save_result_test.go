@@ -8,8 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/ctrliq/stratum/internal/etcdsnap"
 	"github.com/ctrliq/stratum/internal/objstore"
@@ -44,6 +44,26 @@ func acceptS3(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// uploadTimeout passes its deadline only when expired, so the etcdctl run's speed cannot matter.
+type uploadTimeout struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func (c *uploadTimeout) Done() <-chan struct{} { return c.done }
+
+func (c *uploadTimeout) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *uploadTimeout) expire() { c.once.Do(func() { close(c.done) }) }
+
 func stubTarget(t *testing.T, prefix string, h http.HandlerFunc) *objstore.Target {
 	t.Helper()
 	srv := httptest.NewServer(h)
@@ -60,7 +80,7 @@ func TestSaveContextFillsResult(t *testing.T) {
 		retain  int
 		prefix  string
 		handler func(cancel context.CancelFunc) http.HandlerFunc
-		timeout time.Duration
+		timeout bool
 		check   func(t *testing.T, dir, path string, r etcdsnap.SaveResult)
 	}
 	snapshotUpload := func(t *testing.T, r etcdsnap.SaveResult, path, prefix, cond string) {
@@ -137,10 +157,11 @@ func TestSaveContextFillsResult(t *testing.T) {
 			},
 		},
 		{
-			name: "upload timed out", noState: true, timeout: time.Second,
-			handler: func(context.CancelFunc) http.HandlerFunc {
+			name: "upload timed out", noState: true, timeout: true,
+			handler: func(expire context.CancelFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
 					_, _ = io.Copy(io.Discard, r.Body)
+					expire()
 					<-r.Context().Done()
 				}
 			},
@@ -231,8 +252,9 @@ func TestSaveContextFillsResult(t *testing.T) {
 			fakeEtcdctl(t, body)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			if c.timeout > 0 {
-				ctx, cancel = context.WithTimeout(ctx, c.timeout)
+			if c.timeout {
+				ut := &uploadTimeout{Context: context.Background(), done: make(chan struct{})}
+				ctx, cancel = ut, ut.expire
 				defer cancel()
 			}
 			opts := etcdsnap.SaveOptions{Dir: dir, Host: "cp1", Retain: c.retain}
