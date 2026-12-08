@@ -342,15 +342,15 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 	}
 	// A save that was stopped after its snapshot has no bundle, and says so:
 	// returning the snapshot alone would report a backup set that is not one.
+	nsName := nodeStateNameFor(hn, stamp, name, o.Name != "")
 	if cerr := ctx.Err(); cerr != nil {
 		stopped := nodeStateResult{save: cerr}
 		if evidence != nil {
 			evidence.recordNodeState(stopped)
 		}
-		res.NodeState = &NodeStateResult{Result: NodeStateStopped}
+		res.NodeState = stopped.result(NodeStateTarget(o.S3), nsName)
 		return path, errors.Join(uploadErr, NodeStateIncomplete(stopped.err()))
 	}
-	nsName := nodeStateNameFor(hn, stamp, name, o.Name != "")
 	ns := saveNodeState(ctx, w, dir, hn, nsName, name, o.NodeState, o.S3, o.Retain)
 	for _, perr := range ns.prune {
 		fmt.Fprintf(w, "  WARN: %v\n", perr)

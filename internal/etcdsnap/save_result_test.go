@@ -186,6 +186,23 @@ func TestSaveContextFillsResult(t *testing.T) {
 			},
 		},
 		{
+			name: "deadline passed during the upload", timeout: true,
+			handler: func(expire context.CancelFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					expire()
+					<-r.Context().Done()
+				}
+			},
+			check: func(t *testing.T, _, path string, r etcdsnap.SaveResult) {
+				snapshotUpload(t, r, path, "", "timeout")
+				want := etcdsnap.NodeStateResult{Result: etcdsnap.NodeStateFailed, Condition: etcdsnap.NodeStateSaveFailed}
+				if r.NodeState == nil || *r.NodeState != want {
+					t.Errorf("NodeState = %+v, want %+v: a deadline is a failure, not a stop", r.NodeState, want)
+				}
+			},
+		},
+		{
 			name: "bundle not saved", breakNS: true,
 			check: func(t *testing.T, _, _ string, r etcdsnap.SaveResult) {
 				want := etcdsnap.NodeStateResult{Result: etcdsnap.NodeStateFailed, Condition: etcdsnap.NodeStateSaveFailed}
