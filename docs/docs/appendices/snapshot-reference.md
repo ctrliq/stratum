@@ -209,17 +209,23 @@ Every path, with the same exit code as in text mode:
 | snapshot config unreadable | `failed` | `null` | `[]` | `not-attempted` | 1 |
 | etcd snapshot failed | `failed` | `null` | `[]` | `not-attempted` | 1 |
 | stopped by a signal before the snapshot | `stopped` | `null` | `[]` | `not-attempted` | 0 |
-| stopped by a signal after the snapshot | `stopped` | set | as each upload ended (`cancelled` if cut) | `stopped` | 0 |
+| stopped by a signal after the snapshot, bundle asked for | `stopped` | set | as each upload ended (`cancelled` if cut) | `stopped` | 0 |
+| stopped by a signal during the snapshot upload, no bundle asked for | `stopped` | set | snapshot `failed`, `cancelled` | `not-configured` | 0 |
+| a signal after the snapshot, no bundle asked for and no upload running | `saved` | set | as the upload ended, or `[]` | `not-configured` | 0 |
 | saved, no S3 target | `saved` | set | `[]` | `saved` or `not-configured` | 0 |
 | saved and uploaded | `saved` | set | all `succeeded` | `saved` or `not-configured` | 0 |
 | saved, snapshot upload failed | `incomplete` | set | snapshot `failed` | its own result | 1 |
-| saved, node-state bundle failed | `incomplete` | set | snapshot `succeeded`; node-state `failed` if its upload failed | `failed` | 1 |
+| saved, node-state bundle failed | `incomplete` | set | `[]` with no S3 target; else snapshot `succeeded`, and node-state `failed` if its upload failed | `failed` | 1 |
 | saved, snapshot upload and bundle both failed | `incomplete` | set | snapshot `failed` | `failed` | 1 |
 
 `schemaVersion` changes only when a change breaks readers; new fields keep the
-number. One document per row is shipped under
-`docs/docs/appendices/snapshot-save-fixtures/`, and the tests check each
-against the binary's output (pkg/cli/snapshot_save_json_test.go).
+number. A signal that arrives once the save has nothing left to stop changes
+nothing, so the save reports `saved` and exits 0, as text mode does.
+
+Documents for these paths, for prune warnings and for each node-state
+condition are shipped under `docs/docs/appendices/snapshot-save-fixtures/`,
+and the tests check each against the binary's output
+(pkg/cli/snapshot_save_json_test.go).
 
 `snapshot list -o json` prints the [backup evidence](../cluster-admin/backup-evidence.md),
 with `schemaVersion` `1`. It is not the text table in another format:
