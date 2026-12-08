@@ -396,3 +396,12 @@ StorageClass. `stratum upgrade` refuses a control plane whose config has such a
 value, before it changes anything: set `none` to keep the cluster as it runs,
 then upgrade. See
 [local-path is the default StorageClass](../networking-storage/index.md#local-path-is-the-default-storageclass).
+
+`stratum up` now refuses a new node whose kernel cannot load the modules
+Cilium's iptables rules use, and names the missing ones. A node that was
+brought up before gets a warning and starts. Rocky Linux 10 and RHEL 10 ship
+the modules in `kernel-modules-extra`, which a cloud image does not include.
+Without them Cilium took the kubelet's probes for traffic from outside the
+cluster, and a network policy that admits the node, the default deny included,
+dropped them. See
+[Required packages](../installation/index.md#required-packages).
