@@ -243,7 +243,7 @@ func (r nodeStateResult) result(target *objstore.Target, name string) *NodeState
 
 // Save takes a local snapshot, optionally uploads it to S3, then prunes both
 // locations to Retain. Returns the local path. Its warnings go through the
-// writer it is handed first: the CLI passes os.Stdout byte-identically, the
+// writer it is handed first: the CLI passes os.Stdout (os.Stderr under -o json), the
 // scheduled loop the daemon's log stream, and the snapshot_save tool a buffer.
 func Save(w io.Writer, o SaveOptions) (string, error) { return SaveContext(context.Background(), w, o) }
 

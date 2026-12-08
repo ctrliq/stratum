@@ -412,7 +412,7 @@ func listEnd(err error) ListEnd {
 	return ListEnd(Condition(err))
 }
 
-// Condition names how any S3 call failed, never with raw text: denied, timeout, cancelled or failed.
+// Condition names how an S3 call failed without raw text: denied, timeout, cancelled or failed.
 func Condition(err error) string {
 	switch {
 	case err == nil:

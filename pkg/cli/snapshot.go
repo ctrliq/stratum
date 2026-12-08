@@ -149,9 +149,7 @@ func newSnapshotSaveCommand() *cobra.Command {
 	return cmd
 }
 
-// snapshotJSONOutput is the one machine-readable output format `snapshot save`
-// and `snapshot list` take. List prints the engine's backup evidence, the same
-// rows the backup_evidence MCP tool serves.
+// One format name for save and list, so callers ask both commands for JSON the same way.
 const snapshotJSONOutput = "json"
 
 // A schema version changes only when a change breaks readers; new fields keep it.
@@ -219,8 +217,7 @@ func snapshotSaveUpload(artifact string, u *etcdsnap.UploadResult) snapshotSaveU
 	return out
 }
 
-// snapshotSaveDocument restates a save's result; err is what the command returns, so the
-// outcome follows the same paths as the exit code.
+// Takes the command's returned err, so the outcome follows the same paths as the exit code.
 func snapshotSaveDocument(dir string, res *etcdsnap.SaveResult, cfgErr, recipientsErr, err error) snapshotSaveJSON {
 	doc := snapshotSaveJSON{SchemaVersion: snapshotSaveSchemaVersion, Dir: dir, Uploads: []snapshotSaveUploadJSON{},
 		PruneWarnings: res.PruneWarnings}
