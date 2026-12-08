@@ -871,6 +871,9 @@ it, and join it again:
 # /usr/local/bin/stratum uninstall --yes
 ```
 
+Uninstall then prints a `kubectl delete node` command with the shared name. Do
+not run it: that Node belongs to the other host.
+
 Then delete its stuck request on a control plane:
 
 ```console

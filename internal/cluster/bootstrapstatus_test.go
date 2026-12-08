@@ -261,6 +261,25 @@ func TestBootstrapStatusTailorsTheFixToTheReasonCode(t *testing.T) {
 	}
 }
 
+func TestBootstrapStatusWarnsNotToDeleteTheOtherHostsNode(t *testing.T) {
+	const warning = "uninstall then prints kubectl delete node ubuntu: do not run it, that Node belongs to the other host"
+	approved := certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"}
+	cases := map[string]*certv1.CertificateSigningRequest{
+		"registered": kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("x", k8sutil.NodeClientPendingRegistered)),
+		"claimed":    kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("x", k8sutil.NodeClientPendingClaimedByRequest)),
+		"held":       kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("x", k8sutil.NodeClientPendingHeldByClaim)),
+		"approved":   kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil, approved),
+	}
+	for name, csr := range cases {
+		t.Run(name, func(t *testing.T) {
+			out := runBootstrapStatus(t, 1, nil, csr)
+			if strings.Count(out, "stratum uninstall --yes") != strings.Count(out, warning) || !strings.Contains(out, warning) {
+				t.Errorf("each uninstall step needs the warning %q:\n%s", warning, out)
+			}
+		})
+	}
+}
+
 func TestRestampReportsUnfinishedBootstrap(t *testing.T) {
 	oldDir, oldWait, oldAfter := version.KubeconfigDir, waitOwnNodeRegistered, ownNodeRegistrationWarnAfter
 	t.Cleanup(func() {
