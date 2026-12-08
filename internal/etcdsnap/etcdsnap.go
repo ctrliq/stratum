@@ -187,6 +187,58 @@ type SaveOptions struct {
 	// pruned with the snapshot. A bundle that fails leaves the snapshot
 	// saved, and the save returns the bundle's error beside the path.
 	NodeState *NodeState
+	// Result, when set, receives what the save did as data; the returned error is unchanged.
+	Result *SaveResult
+}
+
+// SaveResult is what one save did, with typed conditions and no raw error text.
+type SaveResult struct {
+	Dir, Path     string
+	Upload        *UploadResult
+	NodeState     *NodeStateResult
+	PruneWarnings int
+}
+
+// UploadResult is one S3 upload; an empty Condition means it succeeded.
+type UploadResult struct {
+	Bucket, Prefix, Key string
+	Condition           string
+}
+
+// NodeStateResult is the node-state bundle a save took, or why it has none.
+type NodeStateResult struct {
+	Path              string
+	Result, Condition string
+	Upload            *UploadResult
+}
+
+// NodeStateResult's Result values, then its Condition values when Result is failed.
+const (
+	NodeStateSaved        = "saved"
+	NodeStateFailed       = "failed"
+	NodeStateStopped      = "stopped"
+	NodeStateSaveFailed   = "save-failed"
+	NodeStateUploadFailed = "upload-failed"
+)
+
+func uploadResult(t *objstore.Target, name string, err error) *UploadResult {
+	return &UploadResult{Bucket: t.Bucket, Prefix: t.Prefix, Key: t.Key(name), Condition: objstore.Condition(err)}
+}
+
+func (r nodeStateResult) result(target *objstore.Target, name string) *NodeStateResult {
+	out := &NodeStateResult{Path: r.path, Result: NodeStateSaved}
+	if r.uploaded {
+		out.Upload = uploadResult(target, name, r.upload)
+	}
+	switch {
+	case errors.Is(r.save, context.Canceled) || errors.Is(r.upload, context.Canceled):
+		out.Result = NodeStateStopped
+	case r.save != nil:
+		out.Result, out.Condition = NodeStateFailed, NodeStateSaveFailed
+	case r.upload != nil:
+		out.Result, out.Condition = NodeStateFailed, NodeStateUploadFailed
+	}
+	return out
 }
 
 // Save takes a local snapshot, optionally uploads it to S3, then prunes both
@@ -216,6 +268,11 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 		name = ScheduledName(hn, stamp)
 	}
 	path := filepath.Join(dir, name)
+	res := o.Result
+	if res == nil {
+		res = &SaveResult{}
+	}
+	*res = SaveResult{Dir: dir}
 	// The scheduled save records each attempt as it happens, so evidence of
 	// a snapshot that exists locally survives a failed remote copy and
 	// evidence of a failed tick survives the process. A save that is not
@@ -236,10 +293,12 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 	if evidence != nil {
 		evidence.recordSave(nil)
 	}
+	res.Path = path
 	remote := o.S3
 	var uploadErr error
 	if remote.Enabled() {
 		upload := remote.Upload(ctx, path, name)
+		res.Upload = uploadResult(remote, name, upload)
 		if evidence != nil {
 			// The upload attempt is recorded however it went, beside the
 			// save attempt that already says the local artifact exists.
@@ -263,6 +322,7 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 				o.PruneWarn(perr)
 			}
 			pruneErrs = append(pruneErrs, perr)
+			res.PruneWarnings++
 		}
 		if evidence != nil {
 			// The prune attempt is recorded beside the save and the upload,
@@ -287,9 +347,11 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 		if evidence != nil {
 			evidence.recordNodeState(stopped)
 		}
+		res.NodeState = &NodeStateResult{Result: NodeStateStopped}
 		return path, errors.Join(uploadErr, NodeStateIncomplete(stopped.err()))
 	}
-	ns := saveNodeState(ctx, w, dir, hn, nodeStateNameFor(hn, stamp, name, o.Name != ""), name, o.NodeState, o.S3, o.Retain)
+	nsName := nodeStateNameFor(hn, stamp, name, o.Name != "")
+	ns := saveNodeState(ctx, w, dir, hn, nsName, name, o.NodeState, o.S3, o.Retain)
 	for _, perr := range ns.prune {
 		fmt.Fprintf(w, "  WARN: %v\n", perr)
 		if o.PruneWarn != nil {
@@ -298,10 +360,12 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 		if evidence != nil {
 			evidence.warnings = append(evidence.warnings, fmt.Sprintf("WARN: %v", perr))
 		}
+		res.PruneWarnings++
 	}
 	if evidence != nil {
 		evidence.recordNodeState(ns)
 	}
+	res.NodeState = ns.result(NodeStateTarget(o.S3), nsName)
 	if nerr := ns.err(); nerr != nil {
 		return path, errors.Join(uploadErr, NodeStateIncomplete(nerr))
 	}
