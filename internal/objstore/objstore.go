@@ -406,23 +406,31 @@ list:
 // construction: it names the condition — a denial, a timeout, a cancellation,
 // a failure — and never carries the store's raw error text.
 func listEnd(err error) ListEnd {
+	if err == nil {
+		return ListEndedComplete
+	}
+	return ListEnd(Condition(err))
+}
+
+// Condition names how any S3 call failed, never with raw text: denied, timeout, cancelled or failed.
+func Condition(err error) string {
 	switch {
 	case err == nil:
-		return ListEndedComplete
+		return ""
 	case errors.Is(err, context.Canceled):
-		return ListEndedCancelled
+		return string(ListEndedCancelled)
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded):
-		return ListEndedTimeout
+		return string(ListEndedTimeout)
 	}
 	var re *awshttp.ResponseError
 	if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusForbidden {
-		return ListEndedDenied
+		return string(ListEndedDenied)
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
-		return ListEndedTimeout
+		return string(ListEndedTimeout)
 	}
-	return ListEndedFailed
+	return string(ListEndedFailed)
 }
 
 // Prune deletes objects whose base name owned accepts, keeping the newest
