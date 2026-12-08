@@ -36,9 +36,10 @@ const (
 	NodeClientPendingTokenLookup      = "token-lookup"
 )
 
+// ErrNoKubeletClientCert is returned until TLS bootstrap issues the kubelet its certificate.
 var ErrNoKubeletClientCert = errors.New("the kubelet has no client certificate yet: TLS bootstrap has not finished (its certificate signing request is not approved)")
 
-// The certificate path is read from kubelet.kubeconfig, which may name one outside the default.
+// KubeletClientCertMissing takes the cert path from kubelet.kubeconfig, which may move it.
 func KubeletClientCertMissing() bool {
 	path := filepath.Join(version.KubeconfigDir, "kubelet.kubeconfig")
 	cfg, err := clientcmd.LoadFromFile(path)
@@ -81,6 +82,7 @@ const (
 	bootstrapCSRMaxPages = 10
 )
 
+// BootstrapClient returns a client on the join token and the token's id.
 func BootstrapClient() (kubernetes.Interface, string, error) {
 	raw, err := clientcmd.LoadFromFile(version.BootstrapKubeconfig)
 	if err != nil {
@@ -103,6 +105,7 @@ func BootstrapClient() (kubernetes.Interface, string, error) {
 	return cs, id, err
 }
 
+// OwnBootstrapCSRs lists tokenID's node-client CSRs for node; cutOff means the page cap was hit.
 func OwnBootstrapCSRs(ctx context.Context, cs kubernetes.Interface, tokenID, node string) (csrs []BootstrapCSR, cutOff bool, err error) {
 	opts := metav1.ListOptions{
 		FieldSelector: "spec.signerName=" + certv1.KubeAPIServerClientKubeletSignerName,
