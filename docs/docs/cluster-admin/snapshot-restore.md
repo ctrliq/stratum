@@ -28,6 +28,9 @@ copied from disk. The supervisor on each control plane takes one every 12
 hours. When an S3 target is configured, Stratum uploads each snapshot as well
 as keeping it locally.
 
+`snapshot save -o json` prints the result as one JSON document instead; see
+[Machine-readable save output](../appendices/snapshot-reference.md#machine-readable-save-output).
+
 ### Where snapshots go
 
 Stratum writes snapshots to the *snapshot directory*, `/var/backups/etcd`
