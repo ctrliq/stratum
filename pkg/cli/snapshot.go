@@ -497,7 +497,7 @@ func openSnapshotDir(dir string) (_ *os.Root, err error) {
 		return nil, fmt.Errorf("snapshot dir %s is writable by group or others (%04o); chmod it to 0700 or pick another spec.snapshots.dir", dir, fi.Mode().Perm())
 	}
 	// The owner can swap files in a dir whatever its mode.
-	if uid, ok := fileowner.UID(fi); ok && uid != geteuid() {
+	if uid, ok := fileowner.UID(fi); !ok || uid != geteuid() {
 		return nil, fmt.Errorf("snapshot dir %s is owned by uid %d, not by the user running restore (uid %d)", dir, uid, geteuid())
 	}
 	return root, nil

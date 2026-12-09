@@ -165,7 +165,7 @@ dashboard. The `noui` tag only swaps the dashboard's embed file, whose imports
 are standard library, so today both builds link the same third-party packages.
 
 CI runs the same gate in the `licenses` job of
-`.github/workflows/ci.yml:186-205`, after `tools/test-lint-licenses.sh`, the
+`.github/workflows/ci.yml:162-181`, after `tools/test-lint-licenses.sh`, the
 hermetic test that proves the gate fails, warns and passes what it claims to.
 `make lint` also runs that test (`Makefile:364`).
 

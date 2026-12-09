@@ -17,11 +17,19 @@ var execProcess = func(string, []string, []string) error {
 	return errors.New("replacing the running process is not supported on Windows")
 }
 
-// jobs holds the Job Object of each running component, keyed by the pid of
-// its first process.
+// group is a running component's Job Object and a handle to its first
+// process. The process handle keeps the pid from being reused while the
+// entry exists.
+type group struct {
+	job, proc windows.Handle
+}
+
+// jobs holds each running component's group, keyed by the pid of its first
+// process. jobsMu is held across every use of a handle, so one cannot be
+// closed, and its value reused, under a call that is still using it.
 var (
 	jobsMu sync.Mutex
-	jobs   = map[int]windows.Handle{}
+	jobs   = map[int]group{}
 )
 
 func setGroup(cmd *exec.Cmd) {
@@ -52,26 +60,27 @@ func adoptGroup(cmd *exec.Cmd) error {
 		_ = windows.CloseHandle(job)
 		return fmt.Errorf("open process %d: %w", pid, err)
 	}
-	err = windows.AssignProcessToJobObject(job, proc)
-	_ = windows.CloseHandle(proc)
-	if err != nil {
+	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
+		_ = windows.CloseHandle(proc)
 		_ = windows.CloseHandle(job)
 		return fmt.Errorf("assign process %d to its job object: %w", pid, err)
 	}
 	jobsMu.Lock()
-	jobs[pid] = job
+	jobs[pid] = group{job: job, proc: proc}
 	jobsMu.Unlock()
 	return nil
 }
 
 func releaseGroup(pid int) {
 	jobsMu.Lock()
-	job, ok := jobs[pid]
-	delete(jobs, pid)
-	jobsMu.Unlock()
-	if ok {
-		_ = windows.CloseHandle(job)
+	defer jobsMu.Unlock()
+	g, ok := jobs[pid]
+	if !ok {
+		return
 	}
+	delete(jobs, pid)
+	_ = windows.CloseHandle(g.job)
+	_ = windows.CloseHandle(g.proc)
 }
 
 // terminateGroup ends every process in the component's job. Windows has no
@@ -79,11 +88,13 @@ func releaseGroup(pid int) {
 // and the forced stop are the same call.
 func terminateGroup(pid int) {
 	jobsMu.Lock()
-	job, ok := jobs[pid]
-	jobsMu.Unlock()
-	if ok {
-		_ = windows.TerminateJobObject(job, 1)
+	defer jobsMu.Unlock()
+	if g, ok := jobs[pid]; ok {
+		_ = windows.TerminateJobObject(g.job, 1)
 	}
 }
 
-func killGroup(pid int) { terminateGroup(pid) }
+// killGroup does nothing: terminateGroup has already forced the stop, and by
+// the time an escalation runs the pid may belong to the component's
+// replacement.
+func killGroup(int) {}

@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"syscall"
 	"time"
 
 	"github.com/ctrliq/stratum/internal/etcddata"
+	"github.com/ctrliq/stratum/internal/flock"
 	"github.com/ctrliq/stratum/internal/ha"
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/nodestate"
@@ -159,7 +159,7 @@ var errNotVoterYet = errors.New("this node's etcd member is not a voter")
 // lockHeld reports whether err is the etcd data lock refusing because
 // another operation holds it, rather than a failure to take it at all.
 func lockHeld(err error) bool {
-	return errors.Is(err, syscall.EWOULDBLOCK)
+	return errors.Is(err, flock.ErrWouldBlock)
 }
 
 // readPendingPromote reads node state under the etcd data lock and releases

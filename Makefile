@@ -236,6 +236,7 @@ help:
 	@echo "  make payload-asset         After package: carve its payload into dist/stratum-payload.zip"
 	@echo "  make engine-ldflags        Write the engine's -X stamps to dist/stratum-ldflags.txt"
 	@echo "  make lint                  The gate list: pins, patches, fences, docs CLI, docs paths, self-tests"
+	@echo "  make build-windows-check   Cross-compile and vet the Windows worker binary"
 	@echo "  make licenses              Check the licenses of the Go and npm code stratum ships"
 	@echo "  make test                  Go tests"
 	@echo "  make smoke                 Run the packaged binary in a clean container"
@@ -363,6 +364,14 @@ build: $(NEEDS_DASH)
 	@echo "built $(BIN) ($(VERSION), $(TARGET_OS)/$(TARGET_ARCH), payload=$(EMBEDDED_BINS))"
 
 # The dashboard server alone, as the single-layer image the dashboard stack runs.
+# The Windows worker binary is cross-compiled: no CI runner is Windows, so
+# this build is what keeps Unix-only code out of it. vet covers only the
+# packages whose tests are portable, since vet compiles tests too.
+.PHONY: build-windows-check
+build-windows-check: $(NEEDS_DASH)
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build $(GO_TAGS) -o /dev/null ./cmd/stratum
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet $(GO_TAGS) ./internal/flock ./internal/fileowner ./internal/supervisor
+
 .PHONY: dash-image
 dash-image: $(NEEDS_DASH)
 	@mkdir -p $(IMGSTAGE)
