@@ -32,13 +32,20 @@ var (
 	jobs   = map[int]group{}
 )
 
+var ntResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
+
+// setGroup starts cmd suspended, so adoptGroup can place it in its job
+// before it runs and no child it starts is left outside the job.
 func setGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_SUSPENDED,
+	}
 }
 
-// adoptGroup places the started cmd in a new Job Object, which its children
-// join, so a stop ends them too. Closing the job's last handle ends them as
-// well, so they do not outlive the supervisor.
+// adoptGroup places the suspended cmd in a new Job Object, which its
+// children join, so a stop ends them too, and then lets it run. Closing the
+// job's last handle ends them as well, so they do not outlive the
+// supervisor.
 func adoptGroup(cmd *exec.Cmd) error {
 	pid := cmd.Process.Pid
 	job, err := windows.CreateJobObject(nil, nil)
@@ -55,7 +62,7 @@ func adoptGroup(cmd *exec.Cmd) error {
 		_ = windows.CloseHandle(job)
 		return fmt.Errorf("configure the job object: %w", err)
 	}
-	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
+	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_SUSPEND_RESUME, false, uint32(pid))
 	if err != nil {
 		_ = windows.CloseHandle(job)
 		return fmt.Errorf("open process %d: %w", pid, err)
@@ -64,6 +71,11 @@ func adoptGroup(cmd *exec.Cmd) error {
 		_ = windows.CloseHandle(proc)
 		_ = windows.CloseHandle(job)
 		return fmt.Errorf("assign process %d to its job object: %w", pid, err)
+	}
+	if status, _, _ := ntResumeProcess.Call(uintptr(proc)); status != 0 {
+		_ = windows.CloseHandle(proc)
+		_ = windows.CloseHandle(job)
+		return fmt.Errorf("resume process %d: %w", pid, windows.NTStatus(status))
 	}
 	jobsMu.Lock()
 	jobs[pid] = group{job: job, proc: proc}
