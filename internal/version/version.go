@@ -125,9 +125,9 @@ const (
 // root moves. These are vars rather than consts only so tests can redirect
 // them to a temp dir; production never reassigns them.
 var (
-	ConfDir             = "/etc/stratum"
-	DataDir             = "/var/lib/stratum"
-	RunDir              = "/run/stratum"
+	ConfDir             = defaultConfDir
+	DataDir             = defaultDataDir
+	RunDir              = defaultRunDir
 	StartLockPath       string
 	NodeUpgradeLockPath string
 	// RuntimeHandlersLockPath serialises reads and writes of the node's runtime handlers.
@@ -161,7 +161,7 @@ var (
 	// stratum from there. It sits outside the three roots — it is not
 	// stratum's data — so uninstall removes it as its own special target and
 	// SetRoots never moves it.
-	StratumInstallPath = "/usr/local/bin/stratum"
+	StratumInstallPath = defaultInstallPath
 	LogDir             string
 	ControlSocket      string
 	EtcdDataDir        string
@@ -465,8 +465,11 @@ func nodeFileOwners() map[string]string {
 // SetRoots.
 var ControllerManagerManifest string
 
-// ContainerdSock is the CRI endpoint used in the kubelet config.
-const ContainerdSock = "unix:///run/stratum/containerd/containerd.sock"
+// Exe returns name as the operating system names an executable.
+func Exe(name string) string { return name + ExeSuffix }
+
+// BinPath returns the path of the staged binary name under BinDir.
+func BinPath(name string) string { return filepath.Join(BinDir, Exe(name)) }
 
 // GeneratedMarker opens every file stratum writes into a directory it shares
 // with the host (containerd's conf.d and certs.d), so prune removes only

@@ -43,6 +43,9 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{ownsNodeStateAnnotation: "1"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireWorkerOnWindows(o.worker); err != nil {
+				return err
+			}
 			// An explicit empty --config (an unset "$CFG") would read no file
 			// at all — not even the default — and start on pure defaults,
 			// recording the empty path in the unit (upConfigPath). The unit
@@ -1230,7 +1233,7 @@ func localCAPins() []string {
 // The window is only paid when a containerd socket is actually live here, which
 // is exactly the ambiguous case worth resolving before refusing.
 func containerdOrphaned() bool {
-	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
+	sock := version.ContainerdAddress
 	deadline := time.Now().Add(containerdDrainGrace)
 	for {
 		if !sockLive(sock) {
@@ -1266,7 +1269,7 @@ func runningNodeError(supervisorRunning, containerdOrphaned bool) error {
 		return fmt.Errorf("a stratum supervisor is already running on this node (%s is live). Stop it before running `stratum up` again", version.ControlSocket)
 	case containerdOrphaned:
 		return fmt.Errorf("an earlier `stratum up` left containerd serving %s with no supervisor — a kill -9, a crash, or a dropped session. Its kubelet still owns the node, so starting again would crash-loop with an exit status that points nowhere near the cause. Stop the leftover processes or run `stratum uninstall`, then retry",
-			strings.TrimPrefix(version.ContainerdSock, "unix://"))
+			version.ContainerdAddress)
 	default:
 		return nil
 	}

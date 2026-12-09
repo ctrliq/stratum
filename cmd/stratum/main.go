@@ -6,6 +6,7 @@ package main
 
 import (
 	"os"
+	"runtime"
 
 	"github.com/ctrliq/stratum/internal/dashboard"
 	"github.com/ctrliq/stratum/pkg/cli"
@@ -21,7 +22,9 @@ func main() {
 	// pkg/cli is the one package a downstream build imports, so registering
 	// the dashboard there would compile its server, proxy and embedded SPA
 	// into every embedding binary too.
-	root.AddCommand(dashboard.Command())
+	if runtime.GOOS != "windows" {
+		root.AddCommand(dashboard.Command())
+	}
 	// root.go sets SilenceErrors/SilenceUsage so cobra never prints its own
 	// "Error: ..." + usage-dump format. The mapping from pkg/cli's error
 	// sentinels to exit codes lives in cli.ExitCode — the one package an

@@ -524,6 +524,11 @@ func cpComponents(st *nodestate.NodeState) []string {
 // target version until everything else is already in place — that is what
 // makes an interrupted upgrade re-run as a resume.
 func hostSwapOrder(src string) ([]string, error) {
+	return hostSwapOrderNamed(src, version.Exe("kubelet"))
+}
+
+// hostSwapOrderNamed is hostSwapOrder with the kubelet's file name given.
+func hostSwapOrderNamed(src, kubelet string) ([]string, error) {
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return nil, err
@@ -537,14 +542,14 @@ func hostSwapOrder(src string) ([]string, error) {
 		if !e.Type().IsRegular() || strings.HasPrefix(n, ".") || strings.Contains(n, ".bak-") || strings.HasSuffix(n, ".tmp") {
 			continue
 		}
-		if n == "kubelet" {
+		if n == kubelet {
 			hasKubelet = true
 			continue
 		}
 		bins = append(bins, n)
 	}
 	if hasKubelet {
-		bins = append(bins, "kubelet")
+		bins = append(bins, kubelet)
 	}
 	return bins, nil
 }
@@ -1588,7 +1593,7 @@ var (
 // containerd crash-loops, and the node then runs a different runtime than the installed one while the
 // upgrade reports success.
 func containerdServesInstalled(ctx context.Context) error {
-	want, err := installedVersion(ctx, filepath.Join(version.BinDir, "containerd"))
+	want, err := installedVersion(ctx, version.BinPath("containerd"))
 	if err != nil {
 		return err
 	}
@@ -1607,7 +1612,7 @@ func containerdServesInstalled(ctx context.Context) error {
 // kubelet's status sync, so a stale value is retried until ctx ends before it
 // is called a mismatch.
 func kubeletServesInstalled(ctx context.Context, node string) error {
-	want, err := installedVersion(ctx, filepath.Join(version.BinDir, "kubelet"))
+	want, err := installedVersion(ctx, version.BinPath("kubelet"))
 	if err != nil {
 		return err
 	}

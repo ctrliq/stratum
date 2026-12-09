@@ -196,7 +196,7 @@ func IsUpCommand(args []string) bool {
 // BinDir, is not the component, and a caller deciding what to signal must
 // refuse it.
 func HasPayloadPath(component string, p Process) bool {
-	return len(p.Argv) > 0 && p.Argv[0] == filepath.Join(version.BinDir, component)
+	return len(p.Argv) > 0 && p.Argv[0] == version.BinPath(component)
 }
 
 // IsOperator reports whether the process is the stratum operator, by its flag
@@ -260,7 +260,7 @@ func IsRuntimeShim(p Process) bool {
 	if len(p.Argv) == 0 {
 		return false
 	}
-	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
+	sock := version.ContainerdAddress
 	return strings.HasPrefix(filepath.Base(p.Argv[0]), "containerd-shim-") &&
 		(hasArgPair(p.Argv, "-address", sock) || hasArg(p.Argv, "-address="+sock))
 }

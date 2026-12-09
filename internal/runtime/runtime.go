@@ -99,7 +99,7 @@ func waitActive(timeout time.Duration) error {
 
 func installed() bool {
 	// containerd ships in the stratum payload: staged, not dnf-installed.
-	_, err := os.Stat(filepath.Join(version.BinDir, "containerd"))
+	_, err := os.Stat(version.BinPath("containerd"))
 	return err == nil
 }
 
@@ -284,7 +284,7 @@ func ensureConfigWithWriter(w io.Writer) (bool, error) {
 		}
 		return false, nil
 	}
-	out, err := exec.Command(filepath.Join(version.BinDir, "containerd"), "config", "default").Output()
+	out, err := exec.Command(version.BinPath("containerd"), "config", "default").Output()
 	if err != nil {
 		return false, err
 	}
@@ -366,7 +366,7 @@ func rewriteContainerdConfig(defaultTOML, cgroup string, confine bool) string {
 	s = sandboxImageLine.ReplaceAllString(s, "${1}'"+SandboxImage+"'")
 	// The CRI socket lives under /run/stratum so nothing collides with a distro
 	// containerd already on the host.
-	s = strings.ReplaceAll(s, "/run/containerd/containerd.sock", strings.TrimPrefix(version.ContainerdSock, "unix://"))
+	s = strings.ReplaceAll(s, "/run/containerd/containerd.sock", version.ContainerdAddress)
 	// State rides the stratum data dir: one directory to back up and uninstall,
 	// and — required, not cosmetic — a real filesystem for the overlayfs
 	// snapshotter (overlay-on-overlay does not mount, which is exactly what
