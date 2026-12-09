@@ -2036,7 +2036,7 @@ func importDropInImages(ctx context.Context, w, warn io.Writer) bool {
 		return false
 	}
 	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
-	ctr := filepath.Join(version.BinDir, "ctr")
+	ctr := version.BinPath("ctr")
 	stamped := false
 	for _, tar := range tars {
 		before, err := os.Stat(tar)
@@ -2167,7 +2167,7 @@ func ImportImagesWithWriter(ctx context.Context, w io.Writer, dir string) error 
 		return nil // EMBEDDED_BINS=none build: images come from a registry/mirror
 	}
 	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
-	ctr := filepath.Join(version.BinDir, "ctr")
+	ctr := version.BinPath("ctr")
 	for _, tar := range tars {
 		// This runs in kubelet's WaitFor, i.e. on EVERY kubelet (re)start.
 		// Re-reading a ~1G archive each time would turn every kubelet bounce

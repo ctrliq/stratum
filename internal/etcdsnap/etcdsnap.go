@@ -49,11 +49,11 @@ const defaultSnapshotDir = "/var/backups/etcd"
 // use "pre-upgrade-" instead so the two classes prune independently.
 const scheduledPrefix = "etcd-snapshot-"
 
-func etcdctl() string { return filepath.Join(version.BinDir, "etcdctl") }
+func etcdctl() string { return version.BinPath("etcdctl") }
 
 // etcdutl is the offline etcd tool. Since etcd 3.6, snapshot restore lives here
 // and not in etcdctl, whose `snapshot` has only `save`.
-func etcdutl() string { return filepath.Join(version.BinDir, "etcdutl") }
+func etcdutl() string { return version.BinPath("etcdutl") }
 
 // DefaultSnapshotPath returns a timestamped pre-upgrade snapshot path. ts must be
 // the caller's UTC timestamp (callers pass one so the value is deterministic/testable).

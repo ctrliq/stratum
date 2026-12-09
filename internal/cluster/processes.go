@@ -29,7 +29,7 @@ import (
 // the operator on a cluster that turned it off. A worker never runs the
 // operator, whatever the switch.
 func Processes(st *NodeState, operator bool) []supervisor.Process {
-	bin := func(b string) string { return filepath.Join(version.BinDir, b) }
+	bin := version.BinPath
 	pki := func(f string) string { return filepath.Join(version.PKIDir, f) }
 	kc := func(f string) string { return filepath.Join(version.KubeconfigDir, f) }
 
@@ -94,7 +94,7 @@ func kubeletProcess(st *NodeState, pki, kc func(string) string) supervisor.Proce
 		)
 	}
 	return supervisor.Process{
-		Name: "kubelet", Path: filepath.Join(version.BinDir, "kubelet"),
+		Name: "kubelet", Path: version.BinPath("kubelet"),
 		// Bootstrap order: containerd up, payload images imported,
 		// THEN kubelet — so the control-plane static pods it launches find
 		// their images locally rather than crash-looping on pulls that can

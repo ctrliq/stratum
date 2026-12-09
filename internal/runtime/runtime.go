@@ -99,7 +99,7 @@ func waitActive(timeout time.Duration) error {
 
 func installed() bool {
 	// containerd ships in the stratum payload: staged, not dnf-installed.
-	_, err := os.Stat(filepath.Join(version.BinDir, "containerd"))
+	_, err := os.Stat(version.BinPath("containerd"))
 	return err == nil
 }
 
@@ -284,7 +284,7 @@ func ensureConfigWithWriter(w io.Writer) (bool, error) {
 		}
 		return false, nil
 	}
-	out, err := exec.Command(filepath.Join(version.BinDir, "containerd"), "config", "default").Output()
+	out, err := exec.Command(version.BinPath("containerd"), "config", "default").Output()
 	if err != nil {
 		return false, err
 	}

@@ -66,7 +66,7 @@ const attachVar = "@{stratum_runc_attach}"
 // header finds the line that names the host profile's attachment.
 var header = regexp.MustCompile(`(?m)^([ \t]*profile[ \t]+runc[ \t]+)("[^"\n]*"|[/@][^ \t\n]*)`)
 
-func runcPath() string { return filepath.Join(version.BinDir, "runc") }
+func runcPath() string { return version.BinPath("runc") }
 
 // parse runs apparmor_parser with args on profile, fed on standard input; a
 // var so a test can stand in for the parser.

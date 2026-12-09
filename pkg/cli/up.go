@@ -43,6 +43,9 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{ownsNodeStateAnnotation: "1"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireWorkerOnWindows(o.worker); err != nil {
+				return err
+			}
 			// An explicit empty --config (an unset "$CFG") would read no file
 			// at all — not even the default — and start on pure defaults,
 			// recording the empty path in the unit (upConfigPath). The unit

@@ -537,7 +537,7 @@ func hostSwapOrder(src string) ([]string, error) {
 		if !e.Type().IsRegular() || strings.HasPrefix(n, ".") || strings.Contains(n, ".bak-") || strings.HasSuffix(n, ".tmp") {
 			continue
 		}
-		if n == "kubelet" {
+		if n == version.Exe("kubelet") {
 			hasKubelet = true
 			continue
 		}
@@ -1588,7 +1588,7 @@ var (
 // containerd crash-loops, and the node then runs a different runtime than the installed one while the
 // upgrade reports success.
 func containerdServesInstalled(ctx context.Context) error {
-	want, err := installedVersion(ctx, filepath.Join(version.BinDir, "containerd"))
+	want, err := installedVersion(ctx, version.BinPath("containerd"))
 	if err != nil {
 		return err
 	}
@@ -1607,7 +1607,7 @@ func containerdServesInstalled(ctx context.Context) error {
 // kubelet's status sync, so a stale value is retried until ctx ends before it
 // is called a mismatch.
 func kubeletServesInstalled(ctx context.Context, node string) error {
-	want, err := installedVersion(ctx, filepath.Join(version.BinDir, "kubelet"))
+	want, err := installedVersion(ctx, version.BinPath("kubelet"))
 	if err != nil {
 		return err
 	}

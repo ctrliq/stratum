@@ -295,7 +295,7 @@ func Kubectl(args ...string) *exec.Cmd { return KubectlContext(context.Backgroun
 
 // KubectlContext is Kubectl killed when ctx ends.
 func KubectlContext(ctx context.Context, args ...string) *exec.Cmd {
-	c := exec.CommandContext(ctx, filepath.Join(version.BinDir, "kubectl"), args...)
+	c := exec.CommandContext(ctx, version.BinPath("kubectl"), args...)
 	c.Env = append(os.Environ(), "KUBECONFIG="+InternalAdminConf())
 	return c
 }
@@ -558,7 +558,7 @@ func probeOutput(ctx context.Context, path string, args ...string) ([]byte, erro
 
 // KubeletVersionContext is KubeletVersion with the probe killed when ctx ends.
 func KubeletVersionContext(ctx context.Context) (string, error) {
-	out, err := probeOutput(ctx, filepath.Join(version.BinDir, "kubelet"), "--version")
+	out, err := probeOutput(ctx, version.BinPath("kubelet"), "--version")
 	if err != nil {
 		return "", fmt.Errorf("kubelet --version: %w", err)
 	}

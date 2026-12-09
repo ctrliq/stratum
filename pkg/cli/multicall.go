@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -123,7 +122,7 @@ func kubeconfigDefault() []string {
 // redirecting a quorum-changing command at the local node and removing the
 // wrong member — a silent wrong answer in place of a loud failure.
 func runMulticall(bin string, args []string, env ...string) error {
-	path := filepath.Join(version.BinDir, bin)
+	path := version.BinPath(bin)
 	if _, err := os.Stat(path); err != nil {
 		if bin == "etcdctl" {
 			return fmt.Errorf("etcdctl not found at %s — it is not part of the embedded payload; "+
