@@ -927,6 +927,11 @@ $ kubectl -n kube-system exec <cilium-pod> -c cilium-agent -- cilium-dbg monitor
 
 A packet that a policy denies shows as `Policy denied`. Press Ctrl+C to stop.
 
+A drop of the kubelet's probe that reads `identity world`, from the node's own
+`cilium_host` address, means the node's kernel cannot load the modules Cilium's
+iptables rules use. See
+[Required packages](../installation/index.md#required-packages).
+
 ### Turn the default deny off
 
 Remove `spec.networkPolicy` from the config file on every control plane, then

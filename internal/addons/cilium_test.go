@@ -348,6 +348,24 @@ func TestCiliumRenderAnchorsAreUnique(t *testing.T) {
 	}
 }
 
+// TestCiliumIptablesRuleSetIsTheOneHostPreparationChecks pins the
+// cilium-config keys that decide which iptables rules the agent installs.
+// Host preparation refuses a node whose kernel cannot load the modules of
+// those rules, from a list it keeps (ciliumRuleModules in internal/host): a
+// key that changes here changes the rules, and the list must follow it.
+func TestCiliumIptablesRuleSetIsTheOneHostPreparationChecks(t *testing.T) {
+	for _, key := range []string{
+		`enable-l7-proxy: "true"`,
+		`enable-bpf-masquerade: "true"`,
+		`install-no-conntrack-iptables-rules: "false"`,
+	} {
+		if !bytes.Contains(ciliumKPRTrueYAML, []byte("\n  "+key+"\n")) {
+			t.Errorf("cilium-config no longer carries %s, which decides the iptables rules the agent installs: "+
+				"update ciliumRuleModules in internal/host to the modules the new rule set uses, then this test", key)
+		}
+	}
+}
+
 // TestCiliumNodePortsAnswerOnEveryAddress pins nodeport-addresses to every
 // address on the native devices, as kube-proxy answers NodePorts on every
 // local address. Left empty, Cilium serves a NodePort on each device's

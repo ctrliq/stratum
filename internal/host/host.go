@@ -594,7 +594,8 @@ type PrereqOptions struct {
 	// SELinuxOptOut is spec.selinux: false.
 	SELinuxOptOut bool
 	// Existing is a node that was brought up before, which a missing SELinux
-	// policy does not stop (selinux.Options.Existing).
+	// policy does not stop (selinux.Options.Existing), nor a kernel module
+	// Cilium's iptables rules need.
 	Existing bool
 }
 
@@ -607,12 +608,16 @@ func selinuxOptions(o PrereqOptions) selinux.Options {
 
 // Prereqs registers Stratum's SELinux file contexts and relabels its files,
 // loads kernel modules, applies sysctls, gives Stratum's runc the host's
-// AppArmor runc profile, and disables swap. It also writes the node profile's
+// AppArmor runc profile, and disables swap. It refuses a new node whose kernel
+// lacks a module Cilium's iptables rules need. It also writes the node profile's
 // sysctl set; a profile that declares one depends on it (the cis profile's
 // kubelet protectKernelDefaults is a hard boot gate), so a sysctl-apply
 // failure is then FATAL rather than an opaque kubelet crash-loop later.
 func Prereqs(o PrereqOptions) error {
 	if err := CheckFloor(); err != nil {
+		return err
+	}
+	if err := checkNetfilterModules(o.Existing); err != nil {
 		return err
 	}
 	if err := selinux.Ensure(selinuxOptions(o)); err != nil {
