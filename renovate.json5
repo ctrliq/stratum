@@ -372,7 +372,7 @@
             "allowedVersions": "/^v?[01]\\.37\\./"
         },
         {
-            "description": "Go toolchain on release-1.37 — source: kubernetes/kubernetes v1.37.3 .go-version",
+            "description": "Go toolchain on release-1.37 — source: kubernetes/kubernetes v1.37.4 .go-version",
             "enabled": true,
             "matchBaseBranches": [
                 "release-1.37"
@@ -386,7 +386,7 @@
             "groupSlug": "kubernetes"
         },
         {
-            "description": "etcd on release-1.37 — source: kubeadm DefaultEtcdVersion at v1.37.3 (exact)",
+            "description": "etcd on release-1.37 — source: kubeadm DefaultEtcdVersion at v1.37.4 (exact)",
             "enabled": true,
             "matchBaseBranches": [
                 "release-1.37"
@@ -399,7 +399,7 @@
             "allowedVersions": "/^v?3\\.7\\.0(-\\d+)?$/"
         },
         {
-            "description": "CoreDNS on release-1.37 — source: kubeadm CoreDNSVersion at v1.37.3",
+            "description": "CoreDNS on release-1.37 — source: kubeadm CoreDNSVersion at v1.37.4",
             "enabled": true,
             "matchBaseBranches": [
                 "release-1.37"
@@ -449,7 +449,7 @@
             "allowedVersions": "/^v?[01]\\.36\\./"
         },
         {
-            "description": "Go toolchain on release-1.36 — source: kubernetes/kubernetes v1.36.7 .go-version",
+            "description": "Go toolchain on release-1.36 — source: kubernetes/kubernetes v1.36.8 .go-version",
             "enabled": true,
             "matchBaseBranches": [
                 "release-1.36"
@@ -463,7 +463,7 @@
             "groupSlug": "kubernetes"
         },
         {
-            "description": "etcd on release-1.36 — source: kubeadm DefaultEtcdVersion at v1.36.7 (exact)",
+            "description": "etcd on release-1.36 — source: kubeadm DefaultEtcdVersion at v1.36.8 (exact)",
             "enabled": true,
             "matchBaseBranches": [
                 "release-1.36"
@@ -476,7 +476,7 @@
             "allowedVersions": "/^v?3\\.6\\.8(-\\d+)?$/"
         },
         {
-            "description": "CoreDNS on release-1.36 — source: kubeadm CoreDNSVersion at v1.36.7",
+            "description": "CoreDNS on release-1.36 — source: kubeadm CoreDNSVersion at v1.36.8",
             "enabled": true,
             "matchBaseBranches": [
                 "release-1.36"
@@ -526,7 +526,7 @@
             "allowedVersions": "/^v?[01]\\.35\\./"
         },
         {
-            "description": "Go toolchain on release-1.35 — source: kubernetes/kubernetes v1.35.11 .go-version",
+            "description": "Go toolchain on release-1.35 — source: kubernetes/kubernetes v1.35.12 .go-version",
             "enabled": true,
             "matchBaseBranches": [
                 "release-1.35"
@@ -540,7 +540,7 @@
             "groupSlug": "kubernetes"
         },
         {
-            "description": "etcd on release-1.35 — source: kubeadm DefaultEtcdVersion at v1.35.11 (exact)",
+            "description": "etcd on release-1.35 — source: kubeadm DefaultEtcdVersion at v1.35.12 (exact)",
             "enabled": true,
             "matchBaseBranches": [
                 "release-1.35"
@@ -553,7 +553,7 @@
             "allowedVersions": "/^v?3\\.6\\.6(-\\d+)?$/"
         },
         {
-            "description": "CoreDNS on release-1.35 — source: kubeadm CoreDNSVersion at v1.35.11",
+            "description": "CoreDNS on release-1.35 — source: kubeadm CoreDNSVersion at v1.35.12",
             "enabled": true,
             "matchBaseBranches": [
                 "release-1.35"
