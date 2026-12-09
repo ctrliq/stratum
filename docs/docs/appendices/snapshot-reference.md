@@ -201,7 +201,11 @@ config is read, and nothing is saved.
 a raw error message: a condition names what failed, and the raw error is on
 stderr only.
 
-Every path, with the same exit code as in text mode:
+Every path, with the same exit code as in text mode. The one exception is a
+document that cannot be written to stdout: the command then exits 1, even
+when the save succeeded or was stopped, and stderr carries
+`write the snapshot save document: <error>`, after the save's own error when
+it had one.
 
 | Path | `outcome` | `snapshot` | `uploads` | `nodeState.result` | Exit |
 |---|---|---|---|---|---|
@@ -218,11 +222,18 @@ Every path, with the same exit code as in text mode:
 | saved, node-state bundle failed | `incomplete` | set | `[]` with no S3 target; else snapshot `succeeded`, and node-state `failed` if its upload failed | `failed` | 1 |
 | saved, snapshot upload and bundle both failed | `incomplete` | set | snapshot `failed` | `failed` | 1 |
 
+A signal makes the outcome `stopped` only when the stop is the save's only
+failure. If an upload or the bundle had already failed for another reason, or
+the recipients could not be read, the save reports `incomplete` and exits 1.
+`nodeState.result` is then `stopped` when the stop cut the bundle short, and
+`failed` when the recipients could not be read.
+
 `schemaVersion` changes only for a removed or renamed field or a changed
 meaning. New fields keep the number, and so do new values of an enum field
 such as `outcome`, `nodeState.result` or an upload's `result` or `condition`:
-treat a value you do not know as unknown rather than fail. A signal that arrives once the save has nothing left to stop changes
-nothing, so the save reports `saved` and exits 0, as text mode does.
+treat a value you do not know as unknown rather than fail. A signal that
+arrives once the save has nothing left to stop changes nothing, so the save
+reports `saved` and exits 0, as text mode does.
 
 Documents for these paths, for prune warnings and for each node-state
 condition are shipped under `docs/docs/appendices/snapshot-save-fixtures/`,
