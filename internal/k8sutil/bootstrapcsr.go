@@ -65,6 +65,7 @@ const (
 	BootstrapCSRPending  = "pending"
 	BootstrapCSRApproved = "approved"
 	BootstrapCSRDenied   = "denied"
+	BootstrapCSRFailed   = "failed"
 )
 
 // Reason is the operator's pending reason, or the message of a denial or failure.
@@ -149,8 +150,10 @@ func ownBootstrapCSR(csr *certv1.CertificateSigningRequest, tokenID, node string
 		Reason: csr.Annotations[NodeClientPendingAnnotation], Code: csr.Annotations[NodeClientPendingCodeAnnotation]}
 	for _, cond := range csr.Status.Conditions {
 		switch cond.Type {
-		case certv1.CertificateDenied, certv1.CertificateFailed:
+		case certv1.CertificateDenied:
 			return BootstrapCSR{Name: c.Name, Created: c.Created, Decision: BootstrapCSRDenied, Reason: cond.Message}, true
+		case certv1.CertificateFailed:
+			return BootstrapCSR{Name: c.Name, Created: c.Created, Decision: BootstrapCSRFailed, Reason: cond.Message}, true
 		case certv1.CertificateApproved:
 			c.Decision, c.Reason, c.Code = BootstrapCSRApproved, "", ""
 		}

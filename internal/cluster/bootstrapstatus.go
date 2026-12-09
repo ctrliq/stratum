@@ -86,6 +86,9 @@ func bootstrapStatus(node string, csrs []k8sutil.BootstrapCSR, cutOff bool, err 
 		case c.Decision == k8sutil.BootstrapCSRDenied:
 			parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s was denied: %s. Join again with a new token.",
 				c.Name, node, cleanStatusText(c.Reason)))
+		case c.Decision == k8sutil.BootstrapCSRFailed:
+			parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s was approved but the signer could not issue it: %s; "+
+				"check kube-controller-manager and the cluster signing CA on the control planes.", c.Name, node, cleanStatusText(c.Reason)))
 		case c.Decision == k8sutil.BootstrapCSRApproved:
 			if aged(c.Name + "/approved") {
 				parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s from this join token was approved, "+

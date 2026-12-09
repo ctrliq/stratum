@@ -130,6 +130,18 @@ func TestBootstrapStatusReportsADeniedRequest(t *testing.T) {
 	wantAll(t, out, "csr-1", "denied", "join token abcdef has expired", "new token")
 }
 
+func TestBootstrapStatusReportsAFailedSigningApartFromADenial(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"},
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateFailed, Status: "True", Message: "signer \x1b[2Jbroke\nhere"}))
+	wantAll(t, out, "csr-1", "node ubuntu", "approved but the signer could not issue it", "signer  [2Jbroke here",
+		"kube-controller-manager", "cluster signing CA")
+	wantNone(t, out, "denied", "new token", "\x1b")
+	if strings.Count(out, "\n") != 1 {
+		t.Errorf("the failure message broke the status into several lines:\n%q", out)
+	}
+}
+
 func TestBootstrapStatusIgnoresOtherTokensAndNodes(t *testing.T) {
 	out := runBootstrapStatus(t, 1, nil,
 		kubeletCSR(t, "other-token", "system:bootstrap:zzzzzz", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)),
