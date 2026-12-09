@@ -99,9 +99,11 @@ which the node reads keys.
       a directory it creates, but does not change an existing one.
     - For S3, use a private bucket with server-side encryption and an
       `https://` `--s3-endpoint`. Scope the credential to that bucket.
-    - Back up the at-rest key that an encrypting profile keeps under
-      `/var/lib/stratum/pki/` separately. It is not in the snapshot, and a
-      restore cannot read encrypted Secrets without it.
+    - The at-rest key that an encrypting profile keeps under
+      `/var/lib/stratum/pki/` is not in the snapshot. A
+      [node-state bundle](#back-up-node-state-with-every-snapshot) carries
+      it, and so does a backup of `/var/lib/stratum/pki/`. A restore without
+      one of them cannot read encrypted Secrets.
 
     See [Snapshot security](../appendices/snapshot-reference.md#snapshot-security).
 
@@ -271,14 +273,16 @@ With `--yes`, it removes them:
 ## Losing the controller machine
 
 Use this procedure when a controller is gone with its disk and no other control
-plane is left. The replacement becomes the cluster's only control plane, and
-you add more afterwards with a normal join. A snapshot holds only etcd's data,
+plane is left. The replacement becomes the cluster's only control plane. The
+others come back afterwards: a control plane that was only powered off rejoins
+it, and a new machine joins it. A snapshot holds only etcd's data,
 so the procedure also restores the controller's PKI and node state from a
 backup.
 
 !!! warning "A restore can overwrite a cluster that still has quorum"
     Use this only when every other control plane is destroyed, or confirmed
-    powered off and kept off. If one may still be running, the cluster may have
+    powered off and kept off until the replacement is restored. If one may
+    still be running, the cluster may have
     quorum and data newer than any snapshot, and a restore discards it. Treat
     the lost machine as a failed member of a running cluster instead, or
     contact support.
@@ -438,7 +442,7 @@ because that start otherwise creates a new CA. The commands call Stratum as
 
 1. If the cluster had other control planes, confirm that every one is
     destroyed, or powered off through its console or cloud provider and kept
-    off. Not answering on the network does not count. Take the list of control
+    off until step 8. Not answering on the network does not count. Take the list of control
     planes from your inventory, cloud console, or a node list saved while the
     cluster ran, not from the backed-up `node.yaml`, which can name only some
     of them.
@@ -592,9 +596,9 @@ because that start otherwise creates a new CA. The commands call Stratum as
     names an S3 target you can reach, you can pass `s3://<bucket>/<key>`
     instead.
 
-    From the list the restore prints, skip rejoining the other control planes
-    and repeating the restarts: none is left to rejoin. The other items are
-    step 7.
+    From the list the restore prints, the rejoins and the repeated restarts
+    wait for step 8, and are needed only when control planes come back
+    there. The other items are step 7.
 
 7. Restart kubelet on every worker, and the controllers you installed yourself
     as in step 5 of [After a restore](#after-a-restore):
@@ -614,13 +618,41 @@ because that start otherwise creates a new CA. The commands call Stratum as
 
     Control planes from the old cluster stay listed as `NotReady`, because
     their Node objects are in the snapshot. They are no longer etcd members.
-    Delete each one:
+    Delete each one that you will not bring back in step 8:
 
     ```console
     # /usr/local/bin/stratum kubectl delete node <node-name>
     ```
 
-8. To run more control planes again, join freshly installed machines as in
+8. To run more control planes again, bring back the ones you powered off in
+    step 1, join freshly installed machines, or both.
+
+    Bring back a control plane from the old cluster on its old disk, one at a
+    time. Power it on, and rejoin it to the replacement before you power on
+    the next. Two of them running together hold a majority of the old etcd
+    cluster: they serve its old data and contend with the replacement for the
+    VIP. The unit starts Stratum at boot. Wait until etcd runs on that
+    control plane: this command lists a listener once it does.
+
+    ```console
+    # ss -ltn 'sport = :2379'
+    ```
+
+    Then, on that control plane, run:
+
+    ```console
+    # /usr/local/bin/stratum snapshot rejoin --server https://<replacement-ip>:6443 --yes --force
+    ```
+
+    Rejoin discards its old etcd data and copies the replacement's. A rejoin
+    started before etcd runs can leave etcd running without its manifest, and
+    then fails with `static pod etcd still serving on :2379`. Running it again
+    fails the same way. Stop that etcd with `pkill -x etcd`, then run rejoin
+    again. Once it has rejoined, restart its kubelet with `pkill -x kubelet`. When every one
+    has rejoined, do the restarts in step 4 of
+    [After a restore](#after-a-restore).
+
+    Join a freshly installed machine as in
     [Growing to three controllers](high-availability.md#growing-to-three-controllers).
     Mint the token on the replacement and run the join command it prints, as
     `sudo /usr/local/bin/stratum up --join ...`:
@@ -631,8 +663,7 @@ because that start otherwise creates a new CA. The commands call Stratum as
 
     On a cluster that runs a profile, the printed command already carries
     `--profile <name>`. Give each new machine the same `spec.vip` in its `/etc/stratum/config.yaml`
-    as the replacement, so its certificate covers the VIP. Do not start Stratum
-    again on a machine from the old cluster with its old disk.
+    as the replacement, so its certificate covers the VIP.
 
 9. Once the cluster is verified, remove the copies the restore kept, as in
    [Cleaning up after a restore](#cleaning-up-after-a-restore).
@@ -649,6 +680,84 @@ uninstall and start again from step 3.
 ```console
 # /usr/local/bin/stratum uninstall --yes
 ```
+
+## Proving a restore
+
+etcd coming back does not show that the cluster's keys came back with it. To
+test a restore, read back a Secret that you created before the snapshot. Use
+these steps for a restore test on a staging control plane, and keep what they
+record as the evidence of the test.
+
+The restore needs a [node-state bundle](#back-up-node-state-with-every-snapshot),
+or the [backup by hand](#what-to-back-up-by-hand), taken with the snapshot. A
+snapshot alone holds neither the cluster CA nor the at-rest key, and a restore
+from it cannot bring them back.
+
+Before the snapshot, on a control plane:
+
+1. Create a test Secret with a value that you record:
+
+    ```console
+    # /usr/local/bin/stratum kubectl -n default create secret generic restore-proof --from-literal=value=<value>
+    ```
+
+2. Take the snapshot:
+
+    ```console
+    # /usr/local/bin/stratum snapshot save
+    ```
+
+    With a recipient configured, record the snapshot, the bundle and the
+    cluster CA fingerprint that the save prints, and check that
+    `snapshot list` shows the bundle. Without a recipient, the save takes no
+    bundle and prints no fingerprint. Record the snapshot, take the
+    [backup by hand](#what-to-back-up-by-hand), then record the fingerprint
+    that this command prints:
+
+    ```console
+    # openssl x509 -in /var/lib/stratum/pki/ca.crt -outform DER | sha256sum
+    ```
+
+At the restore:
+
+3. Record the time, then do steps 1 to 6 of
+    [Replacing the controller](#replacing-the-controller). Save the output of
+    each restore command, for example with
+    `2>&1 | tee -a /root/restore-evidence.txt`.
+
+4. On the replacement, read the Secret back. It must print the value you
+    recorded. Until the other control planes rejoin, ask the replacement's own
+    API server, as the restore does:
+
+    ```console
+    # /usr/local/bin/stratum kubectl --server https://127.0.0.1:6443 -n default get secret restore-proof -o jsonpath='{.data.value}' | base64 -d
+    ```
+
+    Record the time. The time from step 3 to here is the recovery time. Under
+    a profile that encrypts Secrets at rest, the API server decrypts the
+    Secret with the restored key, so this also shows that the key came back.
+
+5. Check that the cluster CA fingerprint is the one you recorded in step 2:
+
+    ```console
+    # openssl x509 -in /var/lib/stratum/pki/ca.crt -outform DER | sha256sum
+    ```
+
+6. Finish [Replacing the controller](#replacing-the-controller) from step 7.
+    Then save the etcd membership, its health and the backup evidence with the
+    restore output:
+
+    ```console
+    # /usr/local/bin/stratum etcdctl member list -w table
+
+    # /usr/local/bin/stratum etcdctl endpoint health --cluster
+
+    # /usr/local/bin/stratum snapshot list -o json
+    ```
+
+    The [backup evidence](backup-evidence.md) records saves, uploads and
+    prunes, but no restore. The restore output you saved is the only record
+    of the restore itself.
 
 ## Rejoining a member
 
