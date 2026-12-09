@@ -15,6 +15,7 @@ import (
 
 	certv1 "k8s.io/api/certificates/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -134,8 +135,9 @@ func OwnBootstrapCSRs(ctx context.Context, cs kubernetes.Interface, tokenID, nod
 	return csrs, cutOff, nil
 }
 
+// Anyone holding the token picks the CSR name, and the worker prints it into a root command.
 func ownBootstrapCSR(csr *certv1.CertificateSigningRequest, tokenID, node string) (BootstrapCSR, bool) {
-	if csr.Spec.Username != "system:bootstrap:"+tokenID {
+	if csr.Spec.Username != "system:bootstrap:"+tokenID || len(validation.IsDNS1123Subdomain(csr.Name)) != 0 {
 		return BootstrapCSR{}, false
 	}
 	block, _ := pem.Decode(csr.Spec.Request)

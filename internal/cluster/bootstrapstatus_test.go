@@ -142,6 +142,18 @@ func TestBootstrapStatusReportsAFailedSigningApartFromADenial(t *testing.T) {
 	}
 }
 
+func TestBootstrapStatusIgnoresARequestWhoseNameIsNotADNSName(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "csr-x\x1b[2J\n; id", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantNone(t, out, "csr-x", "; id", "\x1b", registeredReason)
+}
+
+func TestBootstrapStatusReportsAKubeletNamedRequest(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "node-csr-abc", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantAll(t, out, "node-csr-abc", registeredReason, "stratum kubectl delete csr node-csr-abc")
+}
+
 func TestBootstrapStatusIgnoresOtherTokensAndNodes(t *testing.T) {
 	out := runBootstrapStatus(t, 1, nil,
 		kubeletCSR(t, "other-token", "system:bootstrap:zzzzzz", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)),
