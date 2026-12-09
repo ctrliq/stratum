@@ -75,7 +75,7 @@ func newSnapshotSaveCommand() *cobra.Command {
 			if output == snapshotJSONOutput {
 				stdout, res = os.Stderr, &etcdsnap.SaveResult{}
 				defer func() {
-					doc := snapshotSaveDocument(cfg.Dir, res, cfgErr, recipientsErr, err)
+					doc := snapshotSaveDocument(cfg.Dir, res, noNodeState, cfgErr, recipientsErr, err)
 					var stop *cleanStopExit
 					if eerr := json.NewEncoder(cmd.OutOrStdout()).Encode(doc); eerr != nil {
 						werr := fmt.Errorf("write the snapshot save document: %w", eerr)
@@ -158,7 +158,10 @@ func newSnapshotSaveCommand() *cobra.Command {
 // One format name for save and list, so callers ask both commands for JSON the same way.
 const snapshotJSONOutput = "json"
 
-// A schema version changes only when a change breaks readers; new fields keep it.
+// A schema version changes only for a removed or renamed field or a changed
+// meaning. New fields, and new values of an enum field such as outcome,
+// nodeState.result or an upload's result or condition, keep it, so a reader
+// treats an unknown value as unknown rather than failing.
 const (
 	snapshotListSchemaVersion = 1
 	snapshotSaveSchemaVersion = 1
@@ -224,7 +227,7 @@ func snapshotSaveUpload(artifact string, u *etcdsnap.UploadResult) snapshotSaveU
 }
 
 // Takes the command's returned err, so the outcome follows the same paths as the exit code.
-func snapshotSaveDocument(dir string, res *etcdsnap.SaveResult, cfgErr, recipientsErr, err error) snapshotSaveJSON {
+func snapshotSaveDocument(dir string, res *etcdsnap.SaveResult, noNodeState bool, cfgErr, recipientsErr, err error) snapshotSaveJSON {
 	doc := snapshotSaveJSON{SchemaVersion: snapshotSaveSchemaVersion, Dir: dir, Uploads: []snapshotSaveUploadJSON{},
 		PruneWarnings: res.PruneWarnings}
 	if res.Dir != "" {
@@ -246,6 +249,8 @@ func snapshotSaveDocument(dir string, res *etcdsnap.SaveResult, cfgErr, recipien
 		doc.NodeState = snapshotSaveNodeStateJSON{Result: etcdsnap.NodeStateFailed, Condition: "recipients-unreadable"}
 	case ns != nil:
 		doc.NodeState = snapshotSaveNodeStateJSON{Result: ns.Result, Path: ns.Path, Condition: ns.Condition}
+	case noNodeState:
+		doc.NodeState.Result = "skipped"
 	default:
 		doc.NodeState.Result = "not-configured"
 	}

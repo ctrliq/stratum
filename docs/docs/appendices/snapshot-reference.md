@@ -193,7 +193,7 @@ config is read, and nothing is saved.
 | `dir` | the snapshot directory in effect |
 | `snapshot` | `path` and `name` of the snapshot; `null` when none was taken |
 | `uploads` | one entry per S3 upload: `artifact` (`snapshot` or `node-state`), `bucket`, `prefix`, `key`, `result` (`succeeded` or `failed`), and for a failure a `condition` (`denied`, `timeout`, `cancelled` or `failed`) and a fixed `reason`. `[]` when no S3 target is in force |
-| `nodeState` | the node-state bundle: `result` (`saved`, `failed`, `stopped`, `not-configured` or `not-attempted`), its `path` when one was written, and for a failure a `condition` (`save-failed`, `upload-failed` or `recipients-unreadable`) and a fixed `reason` |
+| `nodeState` | the node-state bundle: `result` (`saved`, `failed`, `stopped`, `skipped` for `--no-node-state`, `not-configured` when `spec.snapshots.nodeState` names no recipient, or `not-attempted`), its `path` when one was written, and for a failure a `condition` (`save-failed`, `upload-failed` or `recipients-unreadable`) and a fixed `reason` |
 | `failure` | for `outcome` `failed` only: a `condition` (`config-unreadable` or `etcd-save-failed`) and a fixed `reason`; otherwise `null` |
 | `pruneWarnings` | how many prunes failed; each is still a `WARN` line on stderr |
 
@@ -210,16 +210,18 @@ Every path, with the same exit code as in text mode:
 | etcd snapshot failed | `failed` | `null` | `[]` | `not-attempted` | 1 |
 | stopped by a signal before the snapshot | `stopped` | `null` | `[]` | `not-attempted` | 0 |
 | stopped by a signal after the snapshot, bundle asked for | `stopped` | set | as each upload ended (`cancelled` if cut) | `stopped` | 0 |
-| stopped by a signal during the snapshot upload, no bundle asked for | `stopped` | set | snapshot `failed`, `cancelled` | `not-configured` | 0 |
-| a signal after the snapshot, no bundle asked for and no upload running | `saved` | set | as the upload ended, or `[]` | `not-configured` | 0 |
-| saved, no S3 target | `saved` | set | `[]` | `saved` or `not-configured` | 0 |
-| saved and uploaded | `saved` | set | all `succeeded` | `saved` or `not-configured` | 0 |
+| stopped by a signal during the snapshot upload, no bundle asked for | `stopped` | set | snapshot `failed`, `cancelled` | `skipped` or `not-configured` | 0 |
+| a signal after the snapshot, no bundle asked for and no upload running | `saved` | set | as the upload ended, or `[]` | `skipped` or `not-configured` | 0 |
+| saved, no S3 target | `saved` | set | `[]` | `saved`, `skipped` or `not-configured` | 0 |
+| saved and uploaded | `saved` | set | all `succeeded` | `saved`, `skipped` or `not-configured` | 0 |
 | saved, snapshot upload failed | `incomplete` | set | snapshot `failed` | its own result | 1 |
 | saved, node-state bundle failed | `incomplete` | set | `[]` with no S3 target; else snapshot `succeeded`, and node-state `failed` if its upload failed | `failed` | 1 |
 | saved, snapshot upload and bundle both failed | `incomplete` | set | snapshot `failed` | `failed` | 1 |
 
-`schemaVersion` changes only when a change breaks readers; new fields keep the
-number. A signal that arrives once the save has nothing left to stop changes
+`schemaVersion` changes only for a removed or renamed field or a changed
+meaning. New fields keep the number, and so do new values of an enum field
+such as `outcome`, `nodeState.result` or an upload's `result` or `condition`:
+treat a value you do not know as unknown rather than fail. A signal that arrives once the save has nothing left to stop changes
 nothing, so the save reports `saved` and exits 0, as text mode does.
 
 Documents for these paths, for prune warnings and for each node-state

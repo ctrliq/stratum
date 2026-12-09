@@ -140,7 +140,7 @@ var saveRows = []saveRow{
 			r.Path = saveSnap
 			return saveSnap, nil
 		},
-		text: saveProgress + savedLine, outcome: "saved", nodeState: "not-configured",
+		text: saveProgress + savedLine, outcome: "saved", nodeState: "skipped",
 	},
 	{
 		name: "saved-no-recipients", noRecipients: true,
@@ -235,7 +235,7 @@ var saveRows = []saveRow{
 			r.Path, r.Upload = saveSnap, snapUpload("cancelled")
 			return saveSnap, uploadFailed(stop)
 		},
-		text: saveProgress + saveStopLine, outcome: "stopped", nodeState: "not-configured",
+		text: saveProgress + saveStopLine, outcome: "stopped", nodeState: "skipped",
 	},
 	{
 		name: "stopped-after-snapshot", s3: true, signal: true,

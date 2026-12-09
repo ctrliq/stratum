@@ -18,7 +18,7 @@
     }
   ],
   "nodeState": {
-    "result": "not-configured"
+    "result": "skipped"
   },
   "failure": null,
   "pruneWarnings": 0
