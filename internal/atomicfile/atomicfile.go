@@ -80,17 +80,7 @@ var (
 	removeTempName = os.Remove
 	// syncDir fsyncs a directory behind a seam, so a test can see it is
 	// called, and with which directory.
-	syncDir = func(dir string) error {
-		d, err := os.Open(dir)
-		if err != nil {
-			return fmt.Errorf("open %s to sync it: %w", dir, err)
-		}
-		if err := d.Sync(); err != nil {
-			d.Close()
-			return fmt.Errorf("sync %s: %w", dir, err)
-		}
-		return d.Close()
-	}
+	syncDir = fsyncDir
 )
 
 // WriteFile writes data to path by creating a temp file in the SAME directory,

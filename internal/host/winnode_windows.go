@@ -1,0 +1,345 @@
+//go:build windows
+
+package host
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/ctrliq/stratum/internal/interrupt"
+	"github.com/ctrliq/stratum/internal/version"
+)
+
+// Preflight refuses a host that cannot run a Windows node: a session that is
+// not elevated, a release before Windows Server 2025, or one without the
+// Containers feature. It then takes ownership of the directory the node's
+// three roots share, which is the one change it makes, and has to come before
+// the start writes anything under it: C:\ProgramData lets any user create a
+// directory, and a node started under one a user made would run that user's
+// binaries as an administrator.
+func Preflight() error {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return errors.New("stratum up changes this host and must run elevated: start it from an Administrator PowerShell or command prompt")
+	}
+	if err := checkWindowsVersion(windows.RtlGetNtVersionNumbers()); err != nil {
+		return err
+	}
+	out, err := systemTool(filepath.Join("WindowsPowerShell", "v1.0", "powershell.exe"), containersFeatureArgs...)
+	if err := checkContainersFeature(out, err); err != nil {
+		return err
+	}
+	return secureRoots()
+}
+
+// systemTool runs a tool from the Windows system directory, not from PATH,
+// which can put another program of its name first, and returns what it
+// printed. Its standard error is kept apart, as PowerShell writes progress
+// there, and follows the output only when the tool failed.
+func systemTool(rel string, args ...string) (string, error) {
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "", err
+	}
+	out, err := exec.Command(filepath.Join(dir, rel), args...).Output()
+	var failed *exec.ExitError
+	if errors.As(err, &failed) {
+		out = append(out, failed.Stderr...)
+	}
+	return string(out), err
+}
+
+// secureRoots creates the directory the roots share and the roots, each with
+// its own access list.
+func secureRoots() error {
+	home := filepath.Dir(version.DataDir)
+	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
+		return err
+	}
+	for _, d := range []struct{ path, sddl string }{
+		{home, publicDirSDDL},
+		{version.DataDir, publicDirSDDL},
+		{version.ConfDir, privateDirSDDL},
+		{version.RunDir, privateDirSDDL},
+	} {
+		if err := secureDir(d.path, d.sddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// secureDir makes path a directory with the access list sddl, creating it
+// with that list when it is missing. One that exists must be a directory an
+// administrator or the system owns: whoever owns a directory can change its
+// access list back, and may have filled it already.
+func secureDir(path, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return fmt.Errorf("read the access list for %s: %w", path, err)
+	}
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		p, err := windows.UTF16PtrFromString(path)
+		if err != nil {
+			return err
+		}
+		sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+		sa.Length = uint32(unsafe.Sizeof(sa))
+		err = windows.CreateDirectory(p, &sa)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return fmt.Errorf("create %s: %w", path, err)
+		}
+		fi, err = os.Lstat(path)
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory; remove it and run this again", path)
+	}
+	if err := checkOwner(path); err != nil {
+		return err
+	}
+	// Setting an access list walks everything under the directory, so one
+	// that already stands is left alone.
+	if cur, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION); err == nil && daclCurrent(cur.String(), sd.String()) {
+		return nil
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return fmt.Errorf("read the access list for %s: %w", path, err)
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		return fmt.Errorf("set the access list of %s: %w", path, err)
+	}
+	return nil
+}
+
+// checkOwner refuses a directory owned by anyone but the Administrators
+// group, the system, or the administrator running this.
+func checkOwner(path string) error {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the owner of %s: %w", path, err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return fmt.Errorf("read the owner of %s: %w", path, err)
+	}
+	if user, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && owner.Equals(user.User.Sid) {
+		return nil
+	}
+	for _, t := range []windows.WELL_KNOWN_SID_TYPE{windows.WinBuiltinAdministratorsSid, windows.WinLocalSystemSid} {
+		trusted, err := windows.CreateWellKnownSid(t)
+		if err != nil {
+			return err
+		}
+		if owner.Equals(trusted) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s is owned by %s, not by an administrator or the system, so what it holds cannot be trusted; "+
+		"remove it and run this again", path, owner.String())
+}
+
+// Dirs creates a Windows worker's on-disk layout. The directories that hold
+// keys and credentials are closed to everyone but administrators and the
+// system, which a mode cannot do on Windows.
+func Dirs() error {
+	if err := secureRoots(); err != nil {
+		return err
+	}
+	for _, d := range []string{version.LogDir, version.BinDir, version.WindowsCNIConfDir(), version.CertsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	return securePrivateDirs()
+}
+
+func securePrivateDirs() error {
+	for _, d := range []string{version.K8sConfDir, version.PKIDir, version.KubeconfigDir} {
+		if err := secureDir(d, privateDirSDDL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Prereqs prepares a Windows host on every start: the layout and its access
+// lists, which an upgrade may have added to, and the firewall rules. A
+// firewall that cannot be changed is warned about, not fatal, as on Linux:
+// the node still registers, and the warning carries the command.
+func Prereqs(PrereqOptions) error {
+	if err := Dirs(); err != nil {
+		return err
+	}
+	for _, r := range windowsFirewallRules() {
+		_, _ = systemTool("netsh.exe", r.deleteArgs()...)
+		if out, err := systemTool("netsh.exe", r.addArgs()...); err != nil {
+			fmt.Printf("  WARN: Windows Firewall: could not allow inbound %s %s: %v: %s; add it with `netsh %s`\n",
+				r.Protocol, r.Ports, err, strings.TrimSpace(out), strings.Join(r.addArgs(), " "))
+		}
+	}
+	return nil
+}
+
+// TrustPodCIDRs does nothing: pod networking on a Windows node is not
+// firewalld's.
+func TrustPodCIDRs(string) {}
+
+// WarnClosedNodePorts does nothing: Prereqs opens a Windows node's ports
+// itself.
+func WarnClosedNodePorts(string, string, NodePortRole) {}
+
+// serviceRestartDelay is how long the Service Control Manager waits before it
+// starts a node that exited again, as the systemd unit's RestartSec does.
+const serviceRestartDelay = 5 * time.Second
+
+// InstallUnit installs the Windows service that runs argv at boot, or brings
+// an installed one up to date. It does not start it: the node is already
+// running in this process. A service an administrator disabled is left as it
+// is and reported, as a masked systemd unit is.
+func InstallUnit(argv []string) error {
+	cmdline, err := serviceCommandLine(argv)
+	if err != nil {
+		return err
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("connect to the Service Control Manager: %w", err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(ServiceName)
+	switch {
+	case errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST):
+		s, err = m.CreateService(ServiceName, argv[0], mgr.Config{
+			StartType:   mgr.StartAutomatic,
+			DisplayName: serviceDisplayName,
+			Description: serviceDescription,
+		}, argv[1:]...)
+		if err != nil {
+			return fmt.Errorf("create the %s service: %w", ServiceName, err)
+		}
+		defer s.Close()
+	case err != nil:
+		return fmt.Errorf("open the %s service: %w", ServiceName, err)
+	default:
+		defer s.Close()
+		cfg, err := s.Config()
+		if err != nil {
+			return fmt.Errorf("read the %s service: %w", ServiceName, err)
+		}
+		if cfg.StartType == mgr.StartDisabled {
+			return fmt.Errorf("the %s service is disabled, not enabling it (enable it with `sc.exe config %s start= auto` if this node should come back after a reboot)",
+				ServiceName, ServiceName)
+		}
+		if cfg.BinaryPathName != cmdline || cfg.StartType != mgr.StartAutomatic {
+			cfg.BinaryPathName, cfg.StartType = cmdline, mgr.StartAutomatic
+			if err := s.UpdateConfig(cfg); err != nil {
+				return fmt.Errorf("update the %s service: %w", ServiceName, err)
+			}
+		}
+	}
+	if err := s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: serviceRestartDelay}}, 24*60*60); err != nil {
+		return fmt.Errorf("set the %s service to restart: %w", ServiceName, err)
+	}
+	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+		return fmt.Errorf("set the %s service to restart after a failed start: %w", ServiceName, err)
+	}
+	return nil
+}
+
+// RunUnderServiceManager runs run. Started by the Service Control Manager, it
+// runs it as the service: it reports the service running, sends its output to
+// a log file, since a service has no console, and turns the manager's stop or
+// shutdown request into the stop an interrupt signal asks for.
+func RunUnderServiceManager(run func() error) error {
+	isService, err := svc.IsWindowsService()
+	if err != nil {
+		return fmt.Errorf("tell whether the Service Control Manager started this process: %w", err)
+	}
+	if !isService {
+		return run()
+	}
+	if err := logToFile(filepath.Join(version.LogDir, "stratum.log")); err != nil {
+		return err
+	}
+	h := &serviceHandler{run: run}
+	if err := svc.Run(ServiceName, h); err != nil {
+		return fmt.Errorf("run as the %s service: %w", ServiceName, err)
+	}
+	return h.err
+}
+
+// logToFile points this process's standard output and error at path. The
+// files os.Stdout and os.Stderr name are replaced in place, so a writer that
+// captured either before now follows them.
+func logToFile(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	for _, h := range []uint32{windows.STD_OUTPUT_HANDLE, windows.STD_ERROR_HANDLE} {
+		if err := windows.SetStdHandle(h, windows.Handle(f.Fd())); err != nil {
+			return fmt.Errorf("send output to %s: %w", path, err)
+		}
+	}
+	*os.Stdout, *os.Stderr = *f, *f
+	return nil
+}
+
+type serviceHandler struct {
+	run func() error
+	err error
+}
+
+// Execute runs the node until it returns. A stop request does not end the
+// service by itself: it asks the node to stop, and the service ends when the
+// node has.
+func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+	status <- svc.Status{State: svc.StartPending}
+	done := make(chan error, 1)
+	go func() { done <- h.run() }()
+	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	for {
+		select {
+		case h.err = <-done:
+			if h.err != nil {
+				return true, 1
+			}
+			return false, 0
+		case c := <-requests:
+			switch c.Cmd {
+			case svc.Interrogate:
+				status <- c.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				status <- svc.Status{State: svc.StopPending, WaitHint: uint32(serviceStopWait / time.Millisecond)}
+				interrupt.RequestStop()
+			}
+		}
+	}
+}
+
+// serviceStopWait is how long the service tells the manager a stop may take.
+const serviceStopWait = 30 * time.Second

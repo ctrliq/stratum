@@ -19,6 +19,9 @@ func TestWindowsLayout(t *testing.T) {
 		{"ContainerdSock", ContainerdSock, "npipe:////./pipe/stratum-containerd"},
 		{"ContainerdAddress", ContainerdAddress, `\\.\pipe\stratum-containerd`},
 		{"Exe", Exe("kubelet"), "kubelet.exe"},
+		{"CertsDir", CertsDir, `C:\ProgramData\stratum\etc\containerd\certs.d`},
+		{"ContainerdConfD", ContainerdConfD, `C:\ProgramData\stratum\etc\containerd\conf.d\stratum-registry.toml`},
+		{"WindowsCNIConfDir", WindowsCNIConfDir(), `C:\ProgramData\stratum\data\cni\net.d`},
 	} {
 		if tt.got != tt.want {
 			t.Errorf("%s = %q, want %q", tt.name, tt.got, tt.want)

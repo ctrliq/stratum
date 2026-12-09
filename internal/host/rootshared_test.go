@@ -61,12 +61,12 @@ func TestPrereqsCallsEnsureRootShared(t *testing.T) {
 	}
 	var prereqs *ast.FuncDecl
 	for _, decl := range file.Decls {
-		if d, ok := decl.(*ast.FuncDecl); ok && d.Name.Name == "Prereqs" && d.Recv == nil {
+		if d, ok := decl.(*ast.FuncDecl); ok && d.Name.Name == "linuxPrereqs" && d.Recv == nil {
 			prereqs = d
 		}
 	}
 	if prereqs == nil {
-		t.Fatal("host.go declares no func Prereqs: the host preparation runs there")
+		t.Fatal("host.go declares no func linuxPrereqs: the host preparation runs there")
 	}
 	calls := false
 	ast.Inspect(prereqs.Body, func(n ast.Node) bool {

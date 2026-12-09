@@ -471,6 +471,10 @@ func Exe(name string) string { return name + ExeSuffix }
 // BinPath returns the path of the staged binary name under BinDir.
 func BinPath(name string) string { return filepath.Join(BinDir, Exe(name)) }
 
+// WindowsCNIConfDir is where a Windows node's containerd reads its CNI
+// network configuration. A Linux node's is host.CNIDir.
+func WindowsCNIConfDir() string { return filepath.Join(DataDir, "cni", "net.d") }
+
 // GeneratedMarker opens every file stratum writes into a directory it shares
 // with the host (containerd's conf.d and certs.d), so prune removes only
 // stratum's own files. Each writer appends its source; prune matches the

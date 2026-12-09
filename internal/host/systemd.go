@@ -45,7 +45,7 @@ func SystemdAvailable() bool {
 	return err == nil
 }
 
-// InstallUnit renders and enables the systemd unit that restarts argv — the
+// installSystemdUnit renders and enables the systemd unit that restarts argv — the
 // exact steady-state command line this node was brought up with (never a
 // one-shot join/token flag; see runUp's ExecStart builder) — after a reboot
 // or crash.
@@ -58,7 +58,7 @@ func SystemdAvailable() bool {
 // containerd/kubelet/operator would supervise those three twice over, once
 // from systemd and once from the supervisor already running inside `stratum
 // up`.
-func InstallUnit(argv []string) error {
+func installSystemdUnit(argv []string) error {
 	if !SystemdAvailable() {
 		return nil
 	}

@@ -152,7 +152,7 @@ func FirewalldRunning() bool {
 	}
 }
 
-// TrustPodCIDRs trusts Cilium's host-side pod interfaces, not the pod source
+// trustPodCIDRsInFirewalld trusts Cilium's host-side pod interfaces, not the pod source
 // range. A source binding also accepts spoofed pod addresses arriving on an
 // external NIC. The argument is retained for existing callers; migration uses
 // the ownership record. It never reloads firewalld: under the iptables backend a
@@ -162,7 +162,7 @@ func FirewalldRunning() bool {
 // fails: a host whose firewall cannot be changed still gets a cluster, and the
 // warning carries the exact command, where failing would take down a node that
 // may be working.
-func TrustPodCIDRs(_ string) {
+func trustPodCIDRsInFirewalld(_ string) {
 	running, err := firewalldState()
 	if err != nil {
 		if errors.Is(err, errFirewalldNotInstalled) {
