@@ -175,7 +175,7 @@ func Dirs() error {
 }
 
 func securePrivateDirs() error {
-	for _, d := range []string{version.K8sConfDir, version.PKIDir, version.KubeconfigDir} {
+	for _, d := range []string{version.K8sConfDir, version.PKIDir, version.KubeconfigDir, filepath.Join(version.DataDir, "kubelet")} {
 		if err := secureDir(d, privateDirSDDL); err != nil {
 			return err
 		}

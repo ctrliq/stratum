@@ -22,3 +22,6 @@ func importNodeImages(ctx context.Context) error { return importPayloadImages(ct
 func addWorkerHostTasks(tasks *runGroup) {
 	tasks.add("AppArmor runc profile", appArmorProfileLoop)
 }
+
+// DefaultConfigPath is the declarative config file `stratum up` reads.
+const DefaultConfigPath = "/etc/stratum/config.yaml"

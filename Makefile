@@ -403,7 +403,7 @@ build: $(NEEDS_DASH)
 .PHONY: build-windows-check
 build-windows-check: $(NEEDS_DASH)
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build $(GO_TAGS) -o /dev/null ./cmd/stratum
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet $(GO_TAGS) ./internal/flock ./internal/fileowner ./internal/supervisor \
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet $(GO_TAGS) ./internal/flock ./internal/fileowner ./internal/cridial ./internal/rtcheck ./internal/supervisor \
 	  ./internal/atomicfile ./internal/version ./internal/host ./internal/runtime ./internal/cluster
 
 # The dashboard server alone, as the single-layer image the dashboard stack runs.

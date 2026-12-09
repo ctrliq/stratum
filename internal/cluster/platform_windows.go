@@ -25,3 +25,6 @@ func importNodeImages(context.Context) error { return nil }
 // addWorkerHostTasks does nothing: the only such task keeps an AppArmor
 // profile loaded.
 func addWorkerHostTasks(*runGroup) {}
+
+// DefaultConfigPath is the declarative config file `stratum up` reads.
+const DefaultConfigPath = `C:\ProgramData\stratum\etc\config.yaml`

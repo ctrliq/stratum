@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/ctrliq/stratum/internal/cridial"
 	"unicode"
 	"unicode/utf8"
 
@@ -69,9 +71,10 @@ var _ encoding.CodecV2 = rawCodec{}
 // (clean) before they leave this package, and a reply that is not a plain
 // version cannot match the installed one.
 func Serving(ctx context.Context, sock string) (string, error) {
-	cc, err := grpc.NewClient("unix://"+strings.TrimPrefix(sock, "unix://"),
+	target, opts := cridial.Target(sock)
+	cc, err := grpc.NewClient(target, append(opts,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.ForceCodecV2(rawCodec{})))
+		grpc.WithDefaultCallOptions(grpc.ForceCodecV2(rawCodec{})))...)
 	if err != nil {
 		return "", err
 	}

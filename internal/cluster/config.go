@@ -290,9 +290,6 @@ type S3 struct {
 	PathStyle bool `json:"pathStyle,omitzero"`
 }
 
-// DefaultConfigPath is the declarative config file `stratum up` reads.
-const DefaultConfigPath = "/etc/stratum/config.yaml"
-
 // LoadConfig reads the cluster config; a missing file yields pure defaults, so
 // `stratum up` with no config at all still brings up a sane single node.
 func LoadConfig(path string) (*ClusterConfig, error) {
