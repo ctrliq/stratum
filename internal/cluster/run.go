@@ -214,6 +214,7 @@ func RunWorker(ctx context.Context, st *NodeState) error {
 	defer cancel()
 	tasks := newRunGroup(gctx)
 	tasks.add("AppArmor runc profile", appArmorProfileLoop)
+	addBootstrapStatus(tasks, st.NodeName())
 	err := runSupervisor(ctx, procs, supervisor.Options{
 		LogDir:        version.LogDir,
 		ControlSocket: version.ControlSocket,

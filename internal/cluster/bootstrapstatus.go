@@ -1,0 +1,170 @@
+package cluster
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+	"unicode"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"github.com/ctrliq/stratum/internal/k8sutil"
+)
+
+// The grace is two operator passes, so a request about to be answered or collected is not reported.
+var (
+	bootstrapStatusInterval            = 15 * time.Second
+	bootstrapStatusGrace               = time.Minute
+	bootstrapClient                    = k8sutil.BootstrapClient
+	kubeletClientCertMissing           = k8sutil.KubeletClientCertMissing
+	bootstrapStatusOut       io.Writer = os.Stderr
+)
+
+const (
+	maxStatusTextLen = 512
+	statusDocsHint   = `See "If a worker's certificate request stays pending" in the installation guide.`
+)
+
+func addBootstrapStatus(tasks *runGroup, node string) {
+	if !kubeletClientCertMissing() {
+		return
+	}
+	tasks.add("TLS bootstrap status", func(ctx context.Context) {
+		reportBootstrapCSR(ctx, node)
+		// The run group restarts a task that returns early; this one is done.
+		<-ctx.Done()
+	})
+}
+
+func reportBootstrapCSR(ctx context.Context, node string) {
+	cs, tokenID, err := bootstrapClient()
+	if err != nil {
+		fmt.Fprintf(bootstrapStatusOut, "stratum: cannot check this node's certificate request: %s\n", cleanStatusText(err.Error()))
+		return
+	}
+	firstSeen := map[string]time.Time{}
+	var last string
+	for kubeletClientCertMissing() {
+		csrs, cutOff, err := k8sutil.OwnBootstrapCSRs(ctx, cs, tokenID, node)
+		// The kubelet can install its certificate while the list is in flight.
+		if ctx.Err() != nil || !kubeletClientCertMissing() {
+			return
+		}
+		now := time.Now()
+		aged := func(key string) bool {
+			if _, ok := firstSeen[key]; !ok {
+				firstSeen[key] = now
+			}
+			return now.Sub(firstSeen[key]) >= bootstrapStatusGrace
+		}
+		msg := bootstrapStatus(node, csrs, cutOff, err, aged)
+		if msg != "" && msg != last {
+			fmt.Fprintln(bootstrapStatusOut, msg)
+		}
+		last = msg
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(bootstrapStatusInterval):
+		}
+	}
+}
+
+func bootstrapStatus(node string, csrs []k8sutil.BootstrapCSR, cutOff bool, err error, aged func(string) bool) string {
+	switch {
+	case apierrors.IsUnauthorized(err):
+		return "stratum: this host's join token is no longer valid (it expired after its TTL or was deleted); join again with a new token."
+	case err != nil:
+		return "stratum: cannot list certificate signing requests to see why TLS bootstrap waits: " + cleanStatusText(err.Error()) + "; still checking"
+	}
+	var parts, unanswered []string
+	var waiting []k8sutil.BootstrapCSR
+	for _, c := range csrs {
+		switch {
+		case c.Decision == k8sutil.BootstrapCSRDenied:
+			parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s was denied: %s. Join again with a new token.",
+				c.Name, node, cleanStatusText(c.Reason)))
+		case c.Decision == k8sutil.BootstrapCSRFailed:
+			parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s was approved but the signer could not issue it: %s; "+
+				"check kube-controller-manager and the cluster signing CA on the control planes.", c.Name, node, cleanStatusText(c.Reason)))
+		case c.Decision == k8sutil.BootstrapCSRApproved:
+			if aged(c.Name + "/approved") {
+				parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s from this join token was approved, "+
+					"but this host has no certificate: another host may hold the name %s. If so, give this host a unique hostname "+
+					"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes, and join again."+uninstallNodeWarning(node), c.Name, node, node))
+			}
+		case c.Reason != "":
+			waiting = append(waiting, c)
+		case aged(c.Name + "/pending"):
+			unanswered = append(unanswered, c.Name)
+		}
+	}
+	switch {
+	case len(waiting) == 1:
+		parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s is waiting: %s.",
+			waiting[0].Name, node, cleanStatusText(waiting[0].Reason))+pendingFix(waiting[0].Code, node, waiting[0].Name)+" "+statusDocsHint)
+	case len(waiting) > 1:
+		var each, names []string
+		for _, c := range waiting {
+			each = append(each, fmt.Sprintf("%s (%s)", c.Name, cleanStatusText(c.Reason)))
+			names = append(names, c.Name)
+		}
+		parts = append(parts, fmt.Sprintf("stratum: %d requests for node %s from this join token are waiting: %s.",
+			len(waiting), node, strings.Join(each, "; "))+pendingFix(waiting[0].Code, node, strings.Join(names, " "))+" "+statusDocsHint)
+	case len(unanswered) > 0:
+		parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s is waiting and the operator has not acted on it: "+
+			"no control plane may be running the operator. %s", strings.Join(unanswered, ", "), node, statusDocsHint))
+	}
+	if cutOff {
+		parts = append(parts, fmt.Sprintf("stratum: the certificate signing request list was cut off; cannot tell whether every request for node %s was seen.", node))
+	} else if len(csrs) == 0 && aged("none") {
+		parts = append(parts, fmt.Sprintf("stratum: no certificate request for node %s from this join token was found yet; still checking.", node))
+	}
+	return strings.Join(parts, "\n")
+}
+
+// Uninstall takes the Node name from saved state: on a duplicate host, the other host's Node.
+func uninstallNodeWarning(node string) string {
+	return fmt.Sprintf(" Stratum uninstall then prints kubectl delete node %s: do not run it, that Node belongs to the other host.", node)
+}
+
+// An older operator writes no code; its free text is then all the worker can say.
+func pendingFix(code, node, csrs string) string {
+	switch code {
+	case k8sutil.NodeClientPendingRegistered:
+		return fmt.Sprintf(" If another host already uses the name %[1]s, give this host a unique hostname (hostnamectl set-hostname <new-name>), "+
+			"run stratum uninstall --yes, join again, and delete %[2]s on a control plane (stratum kubectl delete csr %[2]s)."+uninstallNodeWarning(node)+
+			" Approve it by hand only if it comes from this machine being re-provisioned, never to let a different host take the name %[1]s.", node, csrs)
+	case k8sutil.NodeClientPendingClaimedByRequest:
+		return fmt.Sprintf(" Another certificate request claims the name %[1]s: either another host is joining under it, "+
+			"or this machine's earlier join. If another host, give one of them a unique hostname "+
+			"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes on it, join it again, and delete its request on a control plane "+
+			"(stratum kubectl delete csr <csr>).", node) + uninstallNodeWarning(node) +
+			fmt.Sprintf(" If this machine was re-provisioned, follow the operator's reason: approve by hand only for this same machine, "+
+				"never to let a different host take the name %s.", node)
+	case k8sutil.NodeClientPendingHeldByClaim:
+		return fmt.Sprintf(" Do what the operator says only if this is the same machine re-provisioned and its old credential is unusable; "+
+			"if another host holds the name %s, give this host a unique hostname (hostnamectl set-hostname <new-name>), "+
+			"run stratum uninstall --yes, and join again.", node) + uninstallNodeWarning(node)
+	case k8sutil.NodeClientPendingTokenLookup:
+		return " This is usually temporary; stratum keeps waiting."
+	}
+	return ""
+}
+
+// Whoever can update a CSR writes this text, so it is printed as bounded, one-line data.
+func cleanStatusText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > maxStatusTextLen {
+		s = string(r[:maxStatusTextLen]) + "..."
+	}
+	return s
+}
