@@ -98,3 +98,23 @@ func requireModuleAdvice(t *testing.T, msg string, want, all []string) {
 		t.Errorf("message does not name the kernel-modules-extra package:\n%s", msg)
 	}
 }
+
+// Prereqs refuses a new node whose kernel lacks a module Cilium's rules need,
+// and only warns a node that was brought up before, whose pods a refusal would
+// stop. It checks before selinux.Ensure, so a refused node has not had its
+// files relabelled.
+func TestPrereqsChecksTheNetfilterModulesBeforeTheSELinuxRelabel(t *testing.T) {
+	src, err := os.ReadFile("host.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)[strings.Index(string(src), "func Prereqs("):]
+	body = body[:strings.Index(body, "\n}\n")]
+	refusal := "if err := checkNetfilterModules(o.Existing); err != nil {\n\t\treturn err\n"
+	check, relabel := strings.Index(body, refusal), strings.Index(body, "selinux.Ensure(")
+	if check < 0 {
+		t.Errorf("Prereqs does not return the error of checkNetfilterModules(o.Existing); want it to refuse a new node without the modules, and only warn a node that was brought up before")
+	} else if relabel < 0 || relabel < check {
+		t.Errorf("Prereqs calls checkNetfilterModules at %d and selinux.Ensure at %d; want both, the check first, so a refused node has not had its files relabelled", check, relabel)
+	}
+}

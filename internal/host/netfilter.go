@@ -15,6 +15,9 @@ import (
 // Cilium takes them for traffic from outside the cluster, and a network
 // policy that admits the node drops the kubelet's probes.
 //
+// The agent also uses the socket match when the kernel has xt_socket, and
+// installs its rules without it otherwise, so xt_socket is not in the list.
+//
 // The cilium-config keys that select those rules are pinned by
 // TestCiliumIptablesRuleSetIsTheOneHostPreparationChecks in internal/addons.
 var ciliumRuleModules = []string{"xt_mark", "xt_comment", "xt_CT", "xt_TPROXY", "xt_addrtype"}

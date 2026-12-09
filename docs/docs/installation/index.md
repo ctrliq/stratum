@@ -77,13 +77,15 @@ modules of the newest kernel, and so does a package that pulls it in, such as
 
 `stratum up` refuses a new node whose kernel cannot load the modules, and names
 the ones that are missing. On a node that was brought up before, it prints a
-warning and continues. Without the modules Cilium cannot install its rules, and
-it takes traffic from the node itself for traffic from outside the cluster.
-A network policy that admits the node, such as the
+warning and continues.
+
+Without the modules, Cilium cannot install its rules and treats the kubelet's
+probes as traffic from outside the cluster. A network policy that admits the
+node, such as the
 [default deny](../networking-storage/index.md#deny-traffic-between-namespaces),
-then drops the kubelet's probes, and the pods it covers never become Ready.
-Cilium installs its rules as soon as the kernel can load the modules. The node
-needs no restart. This was tested on Rocky Linux 10.3.
+then drops the probes. The pods it covers never become Ready. Cilium installs
+its rules as soon as the kernel can load the modules, and the node needs no
+restart. Stratum was tested with `kernel-modules-extra` on Rocky Linux 10.3.
 
 `stratum uninstall` needs three more tools to remove Cilium's datapath:
 
