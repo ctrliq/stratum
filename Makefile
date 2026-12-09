@@ -57,6 +57,9 @@ endif
 # TARGET_OS reaches the same paths. One comparison refuses an unknown, padded
 # or multi-word value. linux is the node artifact and windows the worker-only
 # one; darwin builds the bare binary, which is all a developer's Mac can run.
+ifneq ($(words $(TARGET_OS)),1)
+$(error TARGET_OS must be linux, windows or darwin, got '$(TARGET_OS)')
+endif
 ifneq ($(TARGET_OS),$(filter linux windows darwin,$(firstword $(TARGET_OS))))
 $(error TARGET_OS must be linux, windows or darwin, got '$(TARGET_OS)')
 endif

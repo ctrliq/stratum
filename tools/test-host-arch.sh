@@ -250,7 +250,7 @@ for dir in . build/components; do
     || fail "$dir: expected the windows/amd64 pair refusal: '$out'"
   ok
 
-  for bad in 'linux windows' ' windows ' 'plan9' 'linux;id' '../linux'; do
+  for bad in '' 'linux windows' ' windows ' 'plan9' 'linux;id' '../linux'; do
     if out=$( cd "$ROOT/$dir" && PATH="$notfound:$PATH" \
         make -f Makefile -f "$TEST_TMP/probe.mk" \
              VAR=STAGING TARGET_OS="$bad" TARGET_ARCH=amd64 probe 2>&1 ); then

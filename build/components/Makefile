@@ -50,6 +50,9 @@ endif
 TARGET_OS   ?= linux
 # One comparison refuses an unknown, padded or multi-word value: it reaches the
 # same paths and shell arguments TARGET_ARCH does.
+ifneq ($(words $(TARGET_OS)),1)
+$(error TARGET_OS must be linux or windows, got '$(TARGET_OS)')
+endif
 ifneq ($(TARGET_OS),$(filter linux windows,$(firstword $(TARGET_OS))))
 $(error TARGET_OS must be linux or windows, got '$(TARGET_OS)')
 endif
