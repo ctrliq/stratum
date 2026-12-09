@@ -862,23 +862,32 @@ prints it in the terminal that runs `stratum up`; after a reboot the worker runs
 as the `stratum` unit, so read it with `journalctl -u stratum`.
 
 When another host already uses the node name, for example two machines left at
-an image's default hostname, give the joining host a unique hostname, uninstall
-it, and join it again:
+an image's default hostname:
 
-```console
-# hostnamectl set-hostname <new-name>
+1. On the joining host, set a unique hostname:
 
-# /usr/local/bin/stratum uninstall --yes
-```
+    ```console
+    # hostnamectl set-hostname <new-name>
+    ```
 
-Uninstall then prints a `kubectl delete node` command with the shared name. Do
-not run it: that Node belongs to the other host.
+2. On the joining host, uninstall Stratum:
 
-Then delete its stuck request on a control plane:
+    ```console
+    # /usr/local/bin/stratum uninstall --yes
+    ```
 
-```console
-# /usr/local/bin/stratum kubectl delete csr <csr>
-```
+    Uninstall then prints a `kubectl delete node` command with the shared name.
+    Do not run it: that Node belongs to the other host.
+
+3. On the joining host, join again with its `stratum up --worker` command. If
+   the join token has expired, run `stratum token create` on a control plane to
+   print a new command.
+
+4. On a control plane, delete the pending request made under the old name:
+
+    ```console
+    # /usr/local/bin/stratum kubectl delete csr <csr>
+    ```
 
 Approve a pending request by hand only when it comes from the same machine
 re-provisioned, never to let a different host take a name already in use.
