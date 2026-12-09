@@ -271,6 +271,7 @@ test('the create POSTs a batch/v1 Job whose template keeps the fields the server
   assert.equal(body.spec.template.metadata.labels.app, 'stratum-node-shell');
   assert.equal(body.spec.template.metadata.labels['stratum.ciq.com/node-shell'], 'w-1');
   assert.equal(body.spec.template.spec.nodeName, 'w-1');
+  assert.deepEqual(body.spec.template.spec.nodeSelector, { 'kubernetes.io/os': 'linux' });
   // The gate reads the template's hostPID, and the nsenter exec needs the host
   // process namespace.
   assert.equal(body.spec.template.spec.hostPID, true);
