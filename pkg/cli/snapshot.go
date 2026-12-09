@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
@@ -77,7 +78,7 @@ func newSnapshotSaveCommand() *cobra.Command {
 				defer func() {
 					doc := snapshotSaveDocument(cfg.Dir, res, noNodeState, cfgErr, recipientsErr, err)
 					var stop *cleanStopExit
-					if eerr := json.NewEncoder(cmd.OutOrStdout()).Encode(doc); eerr != nil {
+					if eerr := writeJSONDocument(cmd.OutOrStdout(), doc); eerr != nil {
 						werr := fmt.Errorf("write the snapshot save document: %w", eerr)
 						if err == nil || errors.As(err, &stop) {
 							err = werr // replacing, not joining: a joined *cleanStopExit would let ExitCode find exit 0
@@ -153,6 +154,15 @@ func newSnapshotSaveCommand() *cobra.Command {
 	fs.StringVarP(&output, "output", "o", "",
 		"output format: json emits one machine-readable document describing the save (outcome, snapshot, uploads, node-state bundle); the default text output is unchanged")
 	return cmd
+}
+
+// Go kills a process with SIGPIPE when fd 1 is a pipe whose reader has gone,
+// unless SIGPIPE is being received; receiving it makes the write return EPIPE.
+func writeJSONDocument(w io.Writer, v any) error {
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
+	defer signal.Stop(sigpipe)
+	return json.NewEncoder(w).Encode(v)
 }
 
 // One format name for save and list, so callers ask both commands for JSON the same way.
@@ -297,7 +307,7 @@ func newSnapshotListCommand() *cobra.Command {
 					SchemaVersion int `json:"schemaVersion"`
 					mcpsrv.BackupEvidenceOut
 				}{snapshotListSchemaVersion, backupEvidenceRows(cmd.Context(), mcpsrv.BackupEvidenceIn{})}
-				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(out); err != nil {
+				if err := writeJSONDocument(cmd.OutOrStdout(), out); err != nil {
 					return fmt.Errorf("write the snapshot list document: %w", err)
 				}
 				return nil

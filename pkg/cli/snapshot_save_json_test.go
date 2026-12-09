@@ -100,6 +100,7 @@ type saveRow struct {
 	noRecipients  bool
 	signal        bool
 	brokenStdout  bool
+	closedPipe    bool
 	// save fills the result as the engine does; stop is the save's own context error after a signal.
 	save      func(r *etcdsnap.SaveResult, stop error) (string, error)
 	text      string
@@ -309,7 +310,7 @@ func runSaveRowHere(t *testing.T, row saveRow, asJSON bool) saveRun {
 	if asJSON {
 		args = append(args, "-o", "json")
 	}
-	run.Stdout = captureStdout(t, func() {
+	execute := func() {
 		run.Stderr = captureStderr(t, func() {
 			if row.brokenStdout {
 				f, err := os.Open(os.DevNull)
@@ -324,7 +325,13 @@ func runSaveRowHere(t *testing.T, row saveRow, asJSON bool) saveRun {
 			root.SetArgs(args)
 			run.Exit = ExitCode(root.Execute(), os.Stderr)
 		})
-	})
+	}
+	// A closed pipe has to be the real fd 1: Go only dies of SIGPIPE writing to fd 1 or 2.
+	if row.closedPipe {
+		execute()
+	} else {
+		run.Stdout = captureStdout(t, execute)
+	}
 	return run
 }
 
@@ -340,7 +347,16 @@ func TestSnapshotSaveSignalChild(t *testing.T) {
 	}
 	row := saveRows[i]
 	row.brokenStdout = os.Getenv("STRATUM_SAVE_ROW_BROKEN") != ""
+	row.closedPipe = os.Getenv("STRATUM_SAVE_ROW_CLOSED_PIPE") != ""
 	run := runSaveRowHere(t, row, os.Getenv("STRATUM_SAVE_ROW_JSON") != "")
+	if row.closedPipe {
+		// The test binary prints its own result to stdout after this; keep that off the closed pipe.
+		f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = f
+	}
 	b, err := json.Marshal(run)
 	if err != nil {
 		t.Fatal(err)
@@ -352,7 +368,7 @@ func TestSnapshotSaveSignalChild(t *testing.T) {
 
 func runSaveRow(t *testing.T, row saveRow, asJSON bool) saveRun {
 	t.Helper()
-	if !row.signal {
+	if !row.signal && !row.closedPipe {
 		return runSaveRowHere(t, row, asJSON)
 	}
 	out := filepath.Join(t.TempDir(), "run.json")
@@ -373,7 +389,21 @@ func runSaveRow(t *testing.T, row saveRow, asJSON bool) saveRun {
 		env = append(env, "STRATUM_SAVE_ROW_BROKEN=1")
 	}
 	cmd.Env = env
-	if b, err := cmd.CombinedOutput(); err != nil {
+	if row.closedPipe {
+		cmd.Env = append(cmd.Env, "STRATUM_SAVE_ROW_CLOSED_PIPE=1")
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Close()
+		var stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = w, &stderr
+		err = cmd.Run()
+		_ = w.Close()
+		if err != nil {
+			t.Fatalf("child for %s failed: %v\n%s", row.name, err, stderr.Bytes())
+		}
+	} else if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("child for %s failed: %v\n%s", row.name, err, b)
 	}
 	b, err := os.ReadFile(out)
@@ -482,6 +512,20 @@ func TestSnapshotSaveJSONFailsWhenTheDocumentCannotBeWritten(t *testing.T) {
 			}
 			if row.exit != 0 && !strings.Contains(run.Stderr, saveRaw) {
 				t.Errorf("stderr %q lacks the save's own error beside the write error", run.Stderr)
+			}
+		})
+	}
+}
+
+func TestSnapshotSaveJSONSurvivesAReaderThatClosedThePipe(t *testing.T) {
+	for _, name := range []string{"saved-uploaded", "upload-denied"} {
+		t.Run(name, func(t *testing.T) {
+			i := slices.IndexFunc(saveRows, func(r saveRow) bool { return r.name == name })
+			row := saveRows[i]
+			row.closedPipe = true
+			run := runSaveRow(t, row, true)
+			if run.Exit != 1 || !strings.Contains(run.Stderr, "write the snapshot save document: ") || !strings.Contains(run.Stderr, "broken pipe") {
+				t.Errorf("exit %d, stderr %q; want exit 1 and the broken pipe named as the save document's", run.Exit, run.Stderr)
 			}
 		})
 	}
