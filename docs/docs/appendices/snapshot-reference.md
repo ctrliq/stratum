@@ -284,8 +284,9 @@ separately. The first one set wins:
   clear text until they are rewritten through the API server. Later snapshots
   hold the rewritten data; earlier snapshots keep their original contents.
 - The at-rest key, a file the profile keeps under `/var/lib/stratum/pki/`, is
-  not in the snapshot. A reader with the snapshot and the key can read the
-  encrypted Secrets. A restore without the key cannot.
+  not in the snapshot. The [node-state bundle](#the-node-state-bundle) carries
+  it with the rest of `/var/lib/stratum/pki/`. A reader with the snapshot and
+  the key can read the encrypted Secrets. A restore without the key cannot.
 - An S3 credential used for backups needs write, list and delete on the
   bucket. One used for `snapshot restore s3://…` also needs read.
 
@@ -463,7 +464,7 @@ plane takes a bundle with every scheduled snapshot and every
 | On the node | `<snapshot directory>/node-state/`, directory mode `0700`, file mode `0600` |
 | In S3 | `<prefix>/node-state/`, one level below the snapshots |
 | Retention | The snapshots' `retain`, counted for this host's scheduled bundles alone. The bundle of a `--name` snapshot is kept, as the snapshot is |
-| Holds | `/var/lib/stratum/pki/`, `/var/lib/stratum/config/node.yaml`, `/etc/stratum/`, `/var/lib/stratum/manifests/`, and the cluster config file when it is kept outside `/etc/stratum` |
+| Holds | `/var/lib/stratum/pki/`, with the at-rest key under a profile that encrypts Secrets, `/var/lib/stratum/config/node.yaml`, `/etc/stratum/`, `/var/lib/stratum/manifests/`, and the cluster config file when it is kept outside `/etc/stratum` |
 | Leaves out | The kubeconfigs and the systemd unit, which `stratum up` writes again. It also leaves out the image archives in `/etc/stratum/images.d/`: copy them back yourself before the first start |
 | Limits | 16 MiB for one file and 64 MiB in all. A node over either takes no bundle, and the save says which file. A link is taken only when it points to a file beside it. A save checks its bundle the way a restore will, and refuses to keep one a restore would turn away. |
 | Encryption | HPKE (RFC 9180) with X25519, HKDF-SHA256 and AES-256-GCM. One data key seals the bundle and is wrapped for each recipient, at most 16. |
