@@ -77,9 +77,13 @@ func newSnapshotSaveCommand() *cobra.Command {
 				defer func() {
 					doc := snapshotSaveDocument(cfg.Dir, res, cfgErr, recipientsErr, err)
 					var stop *cleanStopExit
-					eerr := json.NewEncoder(cmd.OutOrStdout()).Encode(doc)
-					if eerr != nil && (err == nil || errors.As(err, &stop)) {
-						err = eerr
+					if eerr := json.NewEncoder(cmd.OutOrStdout()).Encode(doc); eerr != nil {
+						werr := fmt.Errorf("write the snapshot save document: %w", eerr)
+						if err == nil || errors.As(err, &stop) {
+							err = werr // replacing, not joining: a joined *cleanStopExit would let ExitCode find exit 0
+						} else {
+							err = errors.Join(err, werr)
+						}
 					}
 				}()
 			}
@@ -282,7 +286,10 @@ func newSnapshotListCommand() *cobra.Command {
 					SchemaVersion int `json:"schemaVersion"`
 					mcpsrv.BackupEvidenceOut
 				}{snapshotListSchemaVersion, backupEvidenceRows(cmd.Context(), mcpsrv.BackupEvidenceIn{})}
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(out); err != nil {
+					return fmt.Errorf("write the snapshot list document: %w", err)
+				}
+				return nil
 			}
 			cfg, _ := loadSnapshotConfig()
 			items, err := etcdsnap.List(cfg.Dir, cfg.S3Target())

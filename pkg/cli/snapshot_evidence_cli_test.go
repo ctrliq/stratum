@@ -236,6 +236,25 @@ func TestSnapshotListJSONRefusesAnUnknownOutput(t *testing.T) {
 	}
 }
 
+func TestSnapshotListJSONNamesTheDocumentWhenItCannotBeWritten(t *testing.T) {
+	useBackupEvidenceRead(t, func(context.Context, backupevidence.EvidenceOptions) backupevidence.EvidenceResult {
+		return engineEvidence()
+	})
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cmd := newSnapshotListCommand()
+	cmd.SetOut(f)
+	cmd.SetContext(context.Background())
+	cmd.SetArgs([]string{"-o", "json"})
+	err = cmd.Execute()
+	if err == nil || !strings.HasPrefix(err.Error(), "write the snapshot list document: ") {
+		t.Errorf("err = %v, want the write error named as the snapshot list document's", err)
+	}
+}
+
 // The JSON rows come from one bounded read through the supported pkg/cli
 // evidence surface: the command's own context reaches the read — so a
 // Ctrl-C ends the underlying local and remote I/O — and a bare -o json

@@ -462,14 +462,18 @@ func TestSnapshotSaveJSONEveryOutcome(t *testing.T) {
 }
 
 func TestSnapshotSaveJSONFailsWhenTheDocumentCannotBeWritten(t *testing.T) {
-	for _, name := range []string{"saved-uploaded", "stopped-after-snapshot"} {
+	const writeErr = "write the snapshot save document: write "
+	for _, name := range []string{"saved-uploaded", "stopped-after-snapshot", "upload-denied"} {
 		t.Run(name, func(t *testing.T) {
 			i := slices.IndexFunc(saveRows, func(r saveRow) bool { return r.name == name })
 			row := saveRows[i]
 			row.brokenStdout = true
 			run := runSaveRow(t, row, true)
-			if run.Exit != 1 || !strings.Contains(run.Stderr, "stratum: ") {
-				t.Errorf("exit %d, stderr %q; want exit 1 and the write error on stderr", run.Exit, run.Stderr)
+			if run.Exit != 1 || !strings.Contains(run.Stderr, "stratum: ") || !strings.Contains(run.Stderr, writeErr) {
+				t.Errorf("exit %d, stderr %q; want exit 1 and %q on stderr", run.Exit, run.Stderr, writeErr)
+			}
+			if row.exit != 0 && !strings.Contains(run.Stderr, saveRaw) {
+				t.Errorf("stderr %q lacks the save's own error beside the write error", run.Stderr)
 			}
 		})
 	}
