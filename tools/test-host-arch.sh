@@ -226,4 +226,65 @@ for bad in 'amd64;id' 'arm64|id' '../amd64' '%' 'riscv64'; do
   done
 done
 
+# --- TARGET_OS: the same staging path, and the same refusals, in both ---------
+# The component build stages a Windows binary where the root packages it from
+# only while the two derive the path alike, and a refusal in one alone lets the
+# other build for a pair nobody supports.
+for dir in . build/components; do
+  staging=$( cd "$ROOT/$dir" && PATH="$notfound:$PATH" \
+      make -f Makefile -f "$TEST_TMP/probe.mk" \
+           VAR=STAGING TARGET_OS=windows TARGET_ARCH=amd64 probe 2>"$TEST_TMP/stderr" ) \
+    || fail "$dir: TARGET_OS=windows TARGET_ARCH=amd64 was refused: $(cat "$TEST_TMP/stderr")"
+  case $staging in
+    *staging/windows-amd64*) : ;;
+    *) fail "$dir: STAGING '$staging' is not the windows-amd64 tree" ;;
+  esac
+  ok
+
+  if out=$( cd "$ROOT/$dir" && PATH="$notfound:$PATH" \
+      make -f Makefile -f "$TEST_TMP/probe.mk" \
+           VAR=STAGING TARGET_OS=windows TARGET_ARCH=arm64 probe 2>&1 ); then
+    fail "$dir: TARGET_OS=windows TARGET_ARCH=arm64 was accepted: '$out'"
+  fi
+  grep -q 'TARGET_OS=windows is built for TARGET_ARCH=amd64 only' <<<"$out" \
+    || fail "$dir: expected the windows/amd64 pair refusal: '$out'"
+  ok
+
+  for bad in 'linux windows' ' windows ' 'plan9' 'linux;id' '../linux'; do
+    if out=$( cd "$ROOT/$dir" && PATH="$notfound:$PATH" \
+        make -f Makefile -f "$TEST_TMP/probe.mk" \
+             VAR=STAGING TARGET_OS="$bad" TARGET_ARCH=amd64 probe 2>&1 ); then
+      fail "$dir: TARGET_OS '$bad' was accepted: '$out'"
+    fi
+    grep -q 'TARGET_OS must be' <<<"$out" \
+      || fail "$dir: the refusal of TARGET_OS '$bad' does not name it: '$out'"
+  done
+  ok
+done
+
+# The root packages exactly the binaries the component build stages for the OS,
+# and a Linux build lists no component that exists only for Windows.
+cat > "$TEST_TMP/payload.mk" <<'PROBE'
+payload: ; @echo "$(foreach c,$(COMPONENTS),$(call os_binaries,$(c)))"
+PROBE
+for os in linux windows; do
+  a=$( cd "$ROOT" && PATH="$notfound:$PATH" \
+      make -f Makefile -f "$TEST_TMP/probe.mk" VAR=PAYLOAD TARGET_OS=$os TARGET_ARCH=amd64 probe 2>/dev/null )
+  b=$( cd "$ROOT/build/components" && PATH="$notfound:$PATH" \
+      make -f Makefile -f "$TEST_TMP/payload.mk" TARGET_OS=$os TARGET_ARCH=amd64 payload 2>/dev/null )
+  [ -n "$a" ] || fail "the root's PAYLOAD for $os is empty"
+  [ "$a" = "$b" ] || fail "the makefiles disagree about the $os payload: root '$a' vs components '$b'"
+  for b in $a; do
+    case $os:$b in
+      windows:*.exe|linux:*) : ;;
+      *) fail "the $os payload names '$b' without the .exe suffix" ;;
+    esac
+    case $os:$b in
+      linux:*.exe|linux:kube-proxy|linux:win-bridge|linux:host-local|linux:containerd-shim-runhcs-v1)
+        fail "the linux payload carries the Windows binary '$b'" ;;
+    esac
+  done
+  ok
+done
+
 echo "test-host-arch: ok ($pass checks)"

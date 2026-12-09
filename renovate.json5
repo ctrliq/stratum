@@ -268,6 +268,12 @@
       groupSlug: "containerd",
     },
     {
+      description: "CNI plugins: the Windows worker's win-bridge and host-local",
+      matchPackageNames: ["containernetworking/plugins"],
+      groupName: "cni-plugins",
+      groupSlug: "cni-plugins",
+    },
+    {
       description: "Cilium: the agent images and the release pin",
       matchPackageNames: ["cilium/cilium", "quay.io/cilium/**"],
       groupName: "cilium",

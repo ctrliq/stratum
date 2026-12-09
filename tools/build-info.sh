@@ -54,8 +54,13 @@ def sh(*cmd):
     except Exception:
         return None
 
+# Only the components built for the target OS: one with no binaries listed for
+# it in the manifest is not part of that OS's artifact.
+target_os = os.environ.get("TARGET_OS", "linux")
+binaries_key = "_windows_binaries" if target_os == "windows" else "_binaries"
 built = [d.name for d in sorted(pathlib.Path("build/components").iterdir())
-         if (d / "Dockerfile").is_file()]
+         if (d / "Dockerfile").is_file()
+         and re.search(rf'^{re.escape(d.name)}{binaries_key}[ \t]*=[ \t]*\S', manifest, re.M)]
 p = pins()
 
 components = {}
@@ -97,11 +102,13 @@ info = {
         "alpine": p.get("alpine", {}).get("version"),
     },
     "target": {
-        "os": os.environ.get("TARGET_OS", "linux"),
+        "os": target_os,
         "arch": os.environ.get("TARGET_ARCH") or (sh("uname", "-m") or "").replace("x86_64", "amd64").replace("aarch64", "arm64"),
     },
     "components": components,
-    "images": [l.strip() for l in pathlib.Path("build/images.txt").read_text().splitlines()
+    # The Windows artifact carries binaries only.
+    "images": [] if target_os == "windows" else
+              [l.strip() for l in pathlib.Path("build/images.txt").read_text().splitlines()
                if l.strip() and not l.strip().startswith("#")],
     "artifacts": artifacts,
     "reproduce": "make components package && tools/build-info.sh — artifact sha256s must match this file",
