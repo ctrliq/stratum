@@ -9,13 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	certv1 "k8s.io/api/certificates/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -136,8 +136,12 @@ func OwnBootstrapCSRs(ctx context.Context, cs kubernetes.Interface, tokenID, nod
 }
 
 // Anyone holding the token picks the CSR name, and the worker prints it into a root command.
+// kubelet names a request csr-<random> or node-csr-<base64url digest>, so both cases and _ are allowed;
+// the first character is never - so the name cannot read as a kubectl flag.
+var safeCSRName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`)
+
 func ownBootstrapCSR(csr *certv1.CertificateSigningRequest, tokenID, node string) (BootstrapCSR, bool) {
-	if csr.Spec.Username != "system:bootstrap:"+tokenID || len(validation.IsDNS1123Subdomain(csr.Name)) != 0 {
+	if csr.Spec.Username != "system:bootstrap:"+tokenID || !safeCSRName.MatchString(csr.Name) {
 		return BootstrapCSR{}, false
 	}
 	block, _ := pem.Decode(csr.Spec.Request)

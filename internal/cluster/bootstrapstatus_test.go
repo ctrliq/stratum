@@ -76,7 +76,8 @@ func runBootstrapStatus(t *testing.T, polls int, setup func(*fake.Clientset), ob
 		bootstrapStatusInterval, bootstrapStatusGrace = oldInterval, oldGrace
 	})
 	bootstrapClient = func() (kubernetes.Interface, string, error) { return cs, "abcdef", nil }
-	left := polls
+	// Each poll checks for the certificate before and after its list.
+	left := 2 * polls
 	kubeletClientCertMissing = func() bool { left--; return left >= 0 }
 	bootstrapStatusOut = &out
 	bootstrapStatusInterval, bootstrapStatusGrace = time.Millisecond, 0
@@ -154,6 +155,20 @@ func TestBootstrapStatusReportsAKubeletNamedRequest(t *testing.T) {
 	wantAll(t, out, "node-csr-abc", registeredReason, "stratum kubectl delete csr node-csr-abc")
 }
 
+// kubelet's non-rotating bootstrap names its request node-csr-<base64url digest>.
+func TestBootstrapStatusReportsADigestNamedRequest(t *testing.T) {
+	const name = "node-csr-Xy9_aB-cD3EfGhIjKlMnOpQrStUvWxYz012345_6789"
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, name, "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantAll(t, out, name, registeredReason, "stratum kubectl delete csr "+name)
+}
+
+func TestBootstrapStatusIgnoresARequestNamedLikeAFlag(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "-A", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantNone(t, out, registeredReason)
+}
+
 func TestBootstrapStatusIgnoresOtherTokensAndNodes(t *testing.T) {
 	out := runBootstrapStatus(t, 1, nil,
 		kubeletCSR(t, "other-token", "system:bootstrap:zzzzzz", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)),
@@ -192,6 +207,21 @@ func TestBootstrapStatusSaysTheListWasCutOff(t *testing.T) {
 func TestBootstrapStatusStopsWhenTheCertificateAppears(t *testing.T) {
 	out := runBootstrapStatus(t, 2, nil)
 	wantNone(t, out, "panic")
+}
+
+func TestBootstrapStatusPrintsNothingWhenTheCertificateAppearsDuringTheList(t *testing.T) {
+	out := runBootstrapStatus(t, 1, func(cs *fake.Clientset) {
+		appeared := false
+		kubeletClientCertMissing = func() bool { return !appeared }
+		cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+			appeared = true
+			return false, nil, nil
+		})
+	}, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"}))
+	if out != "" {
+		t.Errorf("printed a status after the certificate appeared:\n%s", out)
+	}
 }
 
 func TestWorkerStartsNoStatusTaskWhenTheCertificateExists(t *testing.T) {

@@ -49,7 +49,8 @@ func reportBootstrapCSR(ctx context.Context, node string) {
 	var last string
 	for kubeletClientCertMissing() {
 		csrs, cutOff, err := k8sutil.OwnBootstrapCSRs(ctx, cs, tokenID, node)
-		if ctx.Err() != nil {
+		// The kubelet can install its certificate while the list is in flight.
+		if ctx.Err() != nil || !kubeletClientCertMissing() {
 			return
 		}
 		now := time.Now()
