@@ -363,7 +363,6 @@ build: $(NEEDS_DASH)
 	  go build $(GO_TAGS) -trimpath -ldflags '$(GO_LDFLAGS)' -o $(BIN) ./cmd/$(stratum_name)
 	@echo "built $(BIN) ($(VERSION), $(TARGET_OS)/$(TARGET_ARCH), payload=$(EMBEDDED_BINS))"
 
-# The dashboard server alone, as the single-layer image the dashboard stack runs.
 # The Windows worker binary is cross-compiled: no CI runner is Windows, so
 # this build is what keeps Unix-only code out of it. vet covers only the
 # packages whose tests are portable, since vet compiles tests too.
@@ -372,6 +371,7 @@ build-windows-check: $(NEEDS_DASH)
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build $(GO_TAGS) -o /dev/null ./cmd/stratum
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet $(GO_TAGS) ./internal/flock ./internal/fileowner ./internal/supervisor
 
+# The dashboard server alone, as the single-layer image the dashboard stack runs.
 .PHONY: dash-image
 dash-image: $(NEEDS_DASH)
 	@mkdir -p $(IMGSTAGE)
