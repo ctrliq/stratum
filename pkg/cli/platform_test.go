@@ -28,7 +28,7 @@ func visibleCommands(t *testing.T) []string {
 
 func TestWindowsOffersOnlyTheWorkerCommands(t *testing.T) {
 	onWindows(t)
-	want := []string{"kubectl", "registry", "rollback", "stage", "uninstall", "up", "upgrade", "version", "which"}
+	want := []string{"kubectl", "registry", "rollback", "stage", "up", "upgrade", "version", "which"}
 	if got := visibleCommands(t); !slices.Equal(got, want) {
 		t.Fatalf("commands on Windows = %v, want %v", got, want)
 	}

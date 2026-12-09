@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-
-	"github.com/ctrliq/stratum/internal/cridial"
 	"unicode"
 	"unicode/utf8"
 
@@ -19,6 +17,8 @@ import (
 	"google.golang.org/grpc/mem"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/ctrliq/stratum/internal/cridial"
 )
 
 // Installed is the version `bin --version` prints: the first token that starts

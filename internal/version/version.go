@@ -323,6 +323,7 @@ func SetRoots(dataDir, confDir, runDir string) {
 
 	// The owning-package record is keyed by the derived paths, so it is
 	// rebuilt with them; every key derives from the roots and follows them.
+	setPlatformRoots()
 	NodeFileOwners = nodeFileOwners()
 }
 
