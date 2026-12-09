@@ -110,6 +110,9 @@ func TestBuild(t *testing.T) {
 	if ps.NodeName != "node1" {
 		t.Errorf("NodeName = %q", ps.NodeName)
 	}
+	if got := ps.NodeSelector[corev1.LabelOSStable]; got != "linux" {
+		t.Errorf("NodeSelector[%s] = %q, want linux", corev1.LabelOSStable, got)
+	}
 	// Not critical unless asked: a critical pod may evict workloads to be
 	// admitted, past every PDB.
 	if ps.PriorityClassName != "" {
