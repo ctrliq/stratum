@@ -67,7 +67,14 @@ has_pending_rejoin() { [[ -n $(pending_rejoin) ]]; }
 
 # The worker's TLS bootstrap status lines (internal/cluster/bootstrapstatus.go) in its log.
 STATUS_LINES='^stratum: (this host.s join token|cannot list certificate signing requests|certificate request |[0-9]+ requests for node|the certificate signing request list|no certificate request )'
-status_lines() { on cp2 "grep -cE \"$STATUS_LINES\" /tmp/stratum.log" 2>/dev/null || true; }
+# count_in_log GREP_FLAG PATTERN — matching lines in cp2's log; fails, rather
+# than prints 0, when grep cannot read the log (grep exits 2).
+count_in_log() {
+  local n
+  n=$(on cp2 "grep -c $1 -e $(printf %q "$2") /tmp/stratum.log; [ \$? -le 1 ]") && [[ $n =~ ^[0-9]+$ ]] || return 1
+  echo "$n"
+}
+status_lines() { count_in_log -E "$STATUS_LINES"; }
 
 node_up cp1
 wait_for "cp1 to start" 600 node_started cp1 || { node_log cp1; exit 1; }
@@ -115,7 +122,11 @@ wait_for "the worker to print its CSR and the operator's reason" 90 worker_says_
 if tainted; then fail "a pending CSR alone held the node: $(taints)"; else pass "a CSR nobody approved does not hold the node"; fi
 
 # --- approving it holds the node ------------------------------------------------
+lines_before=$(status_lines) || unreadable "cp2's log"
+# The worker printed its waiting line above, so 0 means STATUS_LINES no longer matches it.
+[[ $lines_before -gt 0 ]] || { fail "no line in cp2's log matches STATUS_LINES"; done_testing; exit 1; }
 out=$(on cp1 "$K certificate approve $csr" 2>&1) || { fail "could not approve $csr: $out"; done_testing; exit 1; }
+approved_at=$SECONDS
 held_by_operator() { [[ $(annotation held) == stratum-operator@* ]]; }
 wait_for "the operator to hold the rejoined node" 180 held_by_operator || fail "no hold by the operator: held='$(annotation held)' taints=$(taints)"
 assert_contains "the rejoined node carries the startup taint" \
@@ -124,11 +135,15 @@ assert_contains "the hold names the CSR that was approved" "$csr" "$(annotation 
 wait_for "the reinstalled worker to start" 600 node_started cp2 || { node_log cp2; exit 1; }
 wait_for "2 nodes Ready again" 600 ready_at_least cp1 2 || { on cp1 "$K get nodes -o wide" || true; exit 1; }
 assert_eq "the worker rejoined onto the Node that was there" "$uid_before" "$(node_uid)"
-# A Ready node has its certificate; the status task stops within one 15-second poll.
-sleep 20
-lines_then=$(status_lines)
-sleep 45
-assert_eq "the worker prints no TLS bootstrap status once it has its certificate" "$lines_then" "$(status_lines)"
+# A worker still without its certificate says so 60 seconds (the grace) after a
+# 15-second poll first sees the approval; two polls past the grace leave room for
+# a slow list.
+wait_left=$((approved_at + 90 - SECONDS))
+if ((wait_left > 0)); then sleep "$wait_left"; fi
+lines_after=$(status_lines) || unreadable "cp2's log"
+assert_eq "the worker prints no TLS bootstrap status after its request is approved" "$lines_before" "$lines_after"
+no_cert=$(count_in_log -F "but this host has no certificate") || unreadable "cp2's log"
+assert_eq "the worker never says its approved request left it without a certificate" 0 "$no_cert"
 
 on cp1 "$K run held --image=$BB --restart=Never --overrides='{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"cp2\"},\"terminationGracePeriodSeconds\":0}}' --command -- sleep 3600" >/dev/null
 unschedulable() { on cp1 "$K get pod held -o jsonpath='{.status.conditions[?(@.type==\"PodScheduled\")].message}'" 2>/dev/null; }
