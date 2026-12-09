@@ -260,7 +260,7 @@ func IsRuntimeShim(p Process) bool {
 	if len(p.Argv) == 0 {
 		return false
 	}
-	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
+	sock := version.ContainerdAddress
 	return strings.HasPrefix(filepath.Base(p.Argv[0]), "containerd-shim-") &&
 		(hasArgPair(p.Argv, "-address", sock) || hasArg(p.Argv, "-address="+sock))
 }

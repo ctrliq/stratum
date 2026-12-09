@@ -9,3 +9,9 @@ func TestExeAddsNoSuffix(t *testing.T) {
 		t.Fatalf("Exe = %q, want kubelet", got)
 	}
 }
+
+func TestContainerdAddressIsTheSocketPath(t *testing.T) {
+	if ContainerdSock != "unix://"+ContainerdAddress {
+		t.Fatalf("ContainerdSock %q is not unix:// plus ContainerdAddress %q", ContainerdSock, ContainerdAddress)
+	}
+}

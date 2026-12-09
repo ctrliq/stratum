@@ -366,7 +366,7 @@ func rewriteContainerdConfig(defaultTOML, cgroup string, confine bool) string {
 	s = sandboxImageLine.ReplaceAllString(s, "${1}'"+SandboxImage+"'")
 	// The CRI socket lives under /run/stratum so nothing collides with a distro
 	// containerd already on the host.
-	s = strings.ReplaceAll(s, "/run/containerd/containerd.sock", strings.TrimPrefix(version.ContainerdSock, "unix://"))
+	s = strings.ReplaceAll(s, "/run/containerd/containerd.sock", version.ContainerdAddress)
 	// State rides the stratum data dir: one directory to back up and uninstall,
 	// and — required, not cosmetic — a real filesystem for the overlayfs
 	// snapshotter (overlay-on-overlay does not mount, which is exactly what
