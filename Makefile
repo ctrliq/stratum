@@ -54,6 +54,33 @@ endif
 ifeq ($(filter amd64 arm64,$(TARGET_ARCH)),)
 $(error TARGET_ARCH must be amd64 or arm64, got '$(TARGET_ARCH)')
 endif
+# TARGET_OS reaches the same paths. One comparison refuses an unknown, padded
+# or multi-word value. linux is the node artifact and windows the worker-only
+# one; darwin builds the bare binary, which is all a developer's Mac can run.
+ifneq ($(words $(TARGET_OS)),1)
+$(error TARGET_OS must be linux, windows or darwin, got '$(TARGET_OS)')
+endif
+ifneq ($(TARGET_OS),$(filter linux windows darwin,$(firstword $(TARGET_OS))))
+$(error TARGET_OS must be linux, windows or darwin, got '$(TARGET_OS)')
+endif
+WINDOWS     := $(filter windows,$(TARGET_OS))
+ifneq ($(WINDOWS),)
+ifneq ($(TARGET_ARCH),amd64)
+$(error TARGET_OS=windows is built for TARGET_ARCH=amd64 only, got '$(TARGET_ARCH)')
+endif
+endif
+
+# The Windows worker is its own artifact and carries binaries only. No Windows
+# container image is built, mirrored or embedded: every one sits on base layers
+# under Microsoft's license, which this project does not redistribute, and the
+# pinned set in build/images.txt is Linux images. So the image targets, and the
+# checks that read an image payload, refuse here rather than half-work.
+IMAGE_GOALS := images dash-image verify-images verify-payload smoke
+ifneq ($(WINDOWS),)
+ifneq ($(filter $(IMAGE_GOALS),$(MAKECMDGOALS)),)
+$(error TARGET_OS=windows has no image payload, so '$(filter $(IMAGE_GOALS),$(MAKECMDGOALS))' does not apply to it: the Windows package carries binaries only)
+endif
+endif
 
 VERSION     := $(shell tools/version.sh --stamp)
 # Whether VERSION is this commit's own release tag, on an unchanged tree, and
@@ -71,15 +98,20 @@ IMAGETAR    := $(IMGSTAGE)/$(stratum_name)-images.tar
 DASH_IMAGETAR := $(IMGSTAGE)/stratum-dash.tar
 DASH_BIN    := $(STAGING)/stratum-dash
 DIST        := dist
-BIN         := $(DIST)/$(stratum_name)
+BIN         := $(DIST)/$(stratum_name)$(if $(WINDOWS),.exe)
 ZIP         := $(DIST)/embedded-bins-$(TARGET_OS)-$(TARGET_ARCH).zip
-COMPONENTS  := $(shell $(MAKE) -s -C build/components list)
+# The components that have binaries for the target OS. Anything that is not
+# Windows is asked for the Linux list, as a darwin build always was.
+COMPONENTS  := $(shell $(MAKE) -s -C build/components list TARGET_OS=$(if $(WINDOWS),windows,linux) TARGET_ARCH=$(TARGET_ARCH))
+# Kept in step with build/components/Makefile's copy: the two must name the
+# same staged files.
+os_binaries  = $(addsuffix $(if $(WINDOWS),.exe),$($(1)$(if $(WINDOWS),_windows)_binaries))
 
 # The exact binary set a release carries. Packaging names these explicitly
 # rather than globbing the staging dir, so a binary dropped from a component's
 # manifest (kube-proxy, dropped when Cilium replaced it) cannot linger in
 # staging and silently ship in the next artifact.
-PAYLOAD     := $(foreach c,$(COMPONENTS),$($(c)_binaries))
+PAYLOAD     := $(foreach c,$(COMPONENTS),$(call os_binaries,$(c)))
 
 # Go build tags for every go build/vet/test in this file.
 #
@@ -233,6 +265,8 @@ help:
 	@echo "  make images                Stage the OCI images from build/images.txt"
 	@echo "  make dash-image            Build the in-cluster dashboard image into the image staging dir"
 	@echo "  make package               Build + append the payload (the release artifact)"
+	@echo "  make components package TARGET_OS=windows TARGET_ARCH=amd64"
+	@echo "                             The Windows worker artifact: binaries only, no images"
 	@echo "  make payload-asset         After package: carve its payload into dist/stratum-payload.zip"
 	@echo "  make engine-ldflags        Write the engine's -X stamps to dist/stratum-ldflags.txt"
 	@echo "  make lint                  The gate list: pins, patches, fences, docs CLI, docs paths, self-tests"
@@ -255,10 +289,10 @@ help:
 # for phony targets, so declaring it phony makes it a no-op.
 .PHONY: components
 components:
-	$(MAKE) -C build/components all TARGET_ARCH=$(TARGET_ARCH)
+	$(MAKE) -C build/components all TARGET_OS=$(TARGET_OS) TARGET_ARCH=$(TARGET_ARCH)
 
 component-%:
-	$(MAKE) -C build/components $* TARGET_ARCH=$(TARGET_ARCH)
+	$(MAKE) -C build/components $* TARGET_OS=$(TARGET_OS) TARGET_ARCH=$(TARGET_ARCH)
 
 # --- the dashboard ------------------------------------------------------------
 
@@ -386,7 +420,10 @@ dash-image: $(NEEDS_DASH)
 # both a working executable and a working archive. It is what
 # makes a single-artifact control plane possible.
 #
-# ponytail: linux targets only. Appending to a Mach-O invalidates the code
+# A Windows PE loader ignores trailing bytes the same way, so the Windows
+# worker is packaged identically, with binaries as its whole payload.
+#
+# ponytail: not darwin. Appending to a Mach-O invalidates the code
 # signature that arm64 macOS requires, so a darwin build must stay no-payload.
 #
 # The zip is scratch, and it holds a second uncompressed copy of the ~1G image
@@ -394,20 +431,34 @@ dash-image: $(NEEDS_DASH)
 # keeping it alive alongside the staging tar and the binary put three copies of
 # the same image set on a runner that has ~14G free.
 .PHONY: package
-package: build $(if $(filter none,$(EMBEDDED_BINS)),,images dash-image)
+package: build $(if $(filter none,$(EMBEDDED_BINS))$(WINDOWS),,images dash-image)
 ifeq ($(EMBEDDED_BINS),none)
 	@echo "EMBEDDED_BINS=none: skipping payload; $(BIN) will resolve components from the staging dir or PATH"
 else
 	@test -d $(BINSTAGE) || { echo "no $(BINSTAGE) — run 'make components' first" >&2; exit 1; }
+ifeq ($(WINDOWS),)
 	@test -f $(IMAGETAR) || { echo "no $(IMAGETAR) — run 'make images' first" >&2; exit 1; }
+else
+	# zip -q skips a missing member in silence, and no smoke run compares a
+	# Windows package with its declared payload afterwards.
+	@for b in $(PAYLOAD); do \
+	  test -f $(BINSTAGE)/$$b || { echo "no $(BINSTAGE)/$$b — run 'make components TARGET_OS=windows TARGET_ARCH=amd64' first" >&2; exit 1; }; \
+	done
+endif
 	@rm -f $(ZIP)
 	cd $(STAGING) && zip -qX $(CURDIR)/$(ZIP) $(addprefix bin/,$(PAYLOAD))
+ifeq ($(WINDOWS),)
 	@test -f $(DASH_IMAGETAR) || { echo "no $(DASH_IMAGETAR) — run 'make dash-image' first" >&2; exit 1; }
 	cd $(STAGING) && zip -qX0 $(CURDIR)/$(ZIP) images/$(notdir $(IMAGETAR)) images/$(notdir $(DASH_IMAGETAR))
+endif
 	cat $(ZIP) >> $(BIN)
 	@rm -f $(ZIP)
+ifeq ($(WINDOWS),)
 	@echo "packaged $(BIN) — $$(du -h $(BIN) | cut -f1), airgap-complete:"
 	@echo "    $(words $(PAYLOAD)) binaries + $$(grep -cvE '^[[:space:]]*(#|$$)' build/images.txt) images"
+else
+	@echo "packaged $(BIN) — $$(du -h $(BIN) | cut -f1): $(words $(PAYLOAD)) binaries, no images"
+endif
 endif
 
 # The release's importer assets: the packaged binary's payload, carved off it
@@ -866,14 +917,14 @@ verify-reproducible:
 	trap 'rm -rf $$first $$second' EXIT; \
 	for round in 1 2; do \
 	  echo "=== $(COMPONENT): clean build $$round/2 ==="; \
-	  rm -f .stamps/linux-$(TARGET_ARCH)/$(COMPONENT)-*; \
-	  $(MAKE) -s -C build/components $(COMPONENT) TARGET_ARCH=$(TARGET_ARCH) \
+	  rm -f .stamps/$(TARGET_OS)-$(TARGET_ARCH)/$(COMPONENT)-*; \
+	  $(MAKE) -s -C build/components $(COMPONENT) TARGET_OS=$(TARGET_OS) TARGET_ARCH=$(TARGET_ARCH) \
 	    DOCKER_BUILD_FLAGS=--no-cache >/dev/null; \
 	  dest=$$first; [ $$round = 2 ] && dest=$$second; \
-	  for b in $($(COMPONENT)_binaries); do cp $(BINSTAGE)/$$b $$dest/; done; \
+	  for b in $(call os_binaries,$(COMPONENT)); do cp $(BINSTAGE)/$$b $$dest/; done; \
 	done; \
 	echo "=== comparing ==="; \
-	for b in $($(COMPONENT)_binaries); do \
+	for b in $(call os_binaries,$(COMPONENT)); do \
 	  a=$$(shasum -a256 $$first/$$b | cut -d' ' -f1); \
 	  c=$$(shasum -a256 $$second/$$b | cut -d' ' -f1); \
 	  if [ "$$a" = "$$c" ]; then printf '  %-28s IDENTICAL %s\n' "$$b" "$${a:0:16}"; \
@@ -931,4 +982,4 @@ sign:
 .PHONY: clean
 clean:
 	rm -rf $(DIST) staging .stamps build-info.json dash/dist dash/.bundle
-	$(MAKE) -C build/components clean TARGET_ARCH=$(TARGET_ARCH)
+	$(MAKE) -C build/components clean TARGET_OS=$(if $(WINDOWS),windows,linux) TARGET_ARCH=$(TARGET_ARCH)

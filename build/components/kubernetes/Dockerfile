@@ -5,6 +5,7 @@ FROM $BUILDIMAGE
 
 ARG VERSION
 ARG REVISION
+ARG TARGET_OS
 ARG TARGET_ARCH
 ARG GO_TAGS
 ARG GO_CGO_ENABLED
@@ -53,11 +54,11 @@ RUN set -eux; \
     export KUBE_GIT_TREE_STATE=clean; \
     export KUBE_GIT_MAJOR="${VERSION%%.*}"; \
     export KUBE_GIT_MINOR="$(echo "$VERSION" | cut -d. -f2)"; \
-    export KUBE_BUILD_PLATFORMS="linux/${TARGET_ARCH}"; \
+    export KUBE_BUILD_PLATFORMS="${TARGET_OS}/${TARGET_ARCH}"; \
     export CGO_ENABLED="${GO_CGO_ENABLED}"; \
     export GOFLAGS="${GO_FLAGS} -tags=${GO_TAGS}"; \
     export GOLDFLAGS="${GO_LDFLAGS_EXTRA}"; \
-    what=""; for b in $BINARIES; do what="$what cmd/$b"; done; \
+    what=""; for b in $BINARIES; do what="$what cmd/${b%.exe}"; done; \
     make WHAT="$what"
 
 # Collect into one flat dir so the extractor's docker-export tar has a single
@@ -65,6 +66,6 @@ RUN set -eux; \
 RUN set -eux; \
     mkdir -p /out; \
     for b in $BINARIES; do \
-      cp "_output/local/bin/linux/${TARGET_ARCH}/$b" /out/; \
+      cp "_output/local/bin/${TARGET_OS}/${TARGET_ARCH}/$b" /out/; \
     done; \
     ls -l /out

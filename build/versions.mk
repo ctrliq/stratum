@@ -7,6 +7,11 @@
 #      (enforced by tools/lint-go-version.sh).
 #   4. Every pin carries a renovate annotation directly above it.
 #
+# <component>_binaries is what a Linux build stages from a component and
+# <component>_windows_binaries what a Windows build does, named without the
+# .exe suffix the build adds. A component with no list for an OS is not built
+# for it: runc and etcd have no Windows binaries.
+#
 # Branch-aware Kubernetes pin policy, enforced by tools/lint-kube-images.sh
 # (the gate reads the branch; the pin files cannot carry it):
 #   - a release branch (release/* or release-<minor>) pins one version
@@ -67,6 +72,9 @@ kubernetes_build_go_ldflags_extra = -extldflags=-static -w -s
 # pods from the upstream images pinned in build/images.txt. No kube-proxy:
 # Cilium's kube-proxy replacement handles services.
 kubernetes_binaries = kubelet kubectl
+# The Windows worker's set. It carries kube-proxy because Cilium does not run
+# on Windows, so nothing else there programs services.
+kubernetes_windows_binaries = kubelet kube-proxy kubectl
 
 # --- containerd --------------------------------------------------------------
 
@@ -78,6 +86,25 @@ containerd_build_go_tags = apparmor selinux
 containerd_build_go_cgo_enabled = 0
 containerd_build_go_ldflags_extra = -extldflags=-static -w -s
 containerd_binaries = containerd containerd-shim-runc-v2 ctr
+# No shim: containerd's Windows shim, containerd-shim-runhcs-v1 from
+# microsoft/hcsshim, is not built. It links github.com/veraison/go-cose, which
+# is MPL-2.0 and outside the licenses this project ships, so the Windows
+# payload cannot start a container until a shim without it exists.
+containerd_windows_binaries = containerd ctr
+
+# --- CNI plugins -------------------------------------------------------------
+# Pod networking on a Windows worker, where Cilium does not run: win-bridge
+# attaches a pod to the node's bridge network and host-local hands out its
+# address. Linux nodes get their CNI from Cilium, so nothing is built for them.
+
+# renovate: datasource=github-tags depName=containernetworking/plugins
+cni_plugins_version = 1.10.0
+cni_plugins_revision = 4c10b2c33ccb476edab5dcc4bf58c090177d6ca3
+cni_plugins_buildimage = $(default_buildimage)
+cni_plugins_build_go_tags =
+cni_plugins_build_go_cgo_enabled = 0
+cni_plugins_build_go_ldflags_extra = -w -s
+cni_plugins_windows_binaries = win-bridge host-local
 
 # --- runc --------------------------------------------------------------------
 
