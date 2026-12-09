@@ -33,13 +33,6 @@ const (
 // so a slow or flooded apiserver cannot hold the serving approver behind it.
 const nodeClientPassTimeout = 25 * time.Second
 
-// The annotations a pending bootstrap CSR carries, so `kubectl describe csr`
-// shows which node it asks for and why it waits.
-const (
-	nodeClientPendingAnnotation   = "stratum.ciq.com/node-client-pending"
-	nodeClientRequestedAnnotation = "stratum.ciq.com/requested-node"
-)
-
 // nodeClientApproveReason is the reason on an approval this operator gave. It
 // approves only an unregistered name, so an approval with another reason, of
 // a CSR made while its node was registered, was a person's.
@@ -89,7 +82,7 @@ func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, no
 	}
 	for _, csr := range undecided {
 		name, _ := requestedNodeName(csr)
-		verdict, reason := p.verdict(ctx, csr)
+		verdict, reason, code := p.verdict(ctx, csr)
 		if verdict == approve {
 			owned, err := reserveNodeClientName(ctx, cs, csr, name)
 			switch {
@@ -108,7 +101,7 @@ func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, no
 			decideCSR(ctx, cs, csr, certv1.CertificateDenied, "StratumNodeClientDeny", reason)
 			log.Printf("stratum-operator: DENIED node-client CSR %s (%s): %s", csr.Name, csr.Spec.Username, reason)
 		default:
-			recordNodeClientPending(ctx, cs, csr, name, reason)
+			recordNodeClientPending(ctx, cs, csr, name, reason, code)
 		}
 	}
 }
@@ -171,9 +164,10 @@ func (p *nodeClientPass) holdApproved(ctx context.Context, csr *certv1.Certifica
 }
 
 // recordNodeClientPending writes the node a pending CSR asks for and why it
-// waits onto the CSR, and logs it, only when either changed.
-func recordNodeClientPending(ctx context.Context, cs kubernetes.Interface, csr *certv1.CertificateSigningRequest, name, reason string) {
-	if csr.Annotations[nodeClientPendingAnnotation] == reason && csr.Annotations[nodeClientRequestedAnnotation] == name {
+// waits onto the CSR, and logs it, only when any of them changed.
+func recordNodeClientPending(ctx context.Context, cs kubernetes.Interface, csr *certv1.CertificateSigningRequest, name, reason, code string) {
+	if csr.Annotations[k8sutil.NodeClientPendingAnnotation] == reason && csr.Annotations[k8sutil.NodeClientRequestedAnnotation] == name &&
+		csr.Annotations[k8sutil.NodeClientPendingCodeAnnotation] == code {
 		return
 	}
 	log.Printf("stratum-operator: node-client CSR %s (%s) for node %q pending: %s", csr.Name, csr.Spec.Username, name, reason)
@@ -181,8 +175,13 @@ func recordNodeClientPending(ctx context.Context, cs kubernetes.Interface, csr *
 	if upd.Annotations == nil {
 		upd.Annotations = map[string]string{}
 	}
-	upd.Annotations[nodeClientPendingAnnotation] = reason
-	upd.Annotations[nodeClientRequestedAnnotation] = name
+	upd.Annotations[k8sutil.NodeClientPendingAnnotation] = reason
+	upd.Annotations[k8sutil.NodeClientRequestedAnnotation] = name
+	if code == "" {
+		delete(upd.Annotations, k8sutil.NodeClientPendingCodeAnnotation)
+	} else {
+		upd.Annotations[k8sutil.NodeClientPendingCodeAnnotation] = code
+	}
 	if _, err := cs.CertificatesV1().CertificateSigningRequests().Update(ctx, upd, metav1.UpdateOptions{}); err != nil {
 		log.Printf("stratum-operator: record why node-client CSR %s is pending: %v", csr.Name, err)
 	}
@@ -228,43 +227,46 @@ func parseCSR(csr *certv1.CertificateSigningRequest) (*x509.CertificateRequest, 
 
 // verdict leaves a claimed name PENDING rather than denied. An administrator
 // may approve a verified same-name replacement explicitly.
-func (p *nodeClientPass) verdict(ctx context.Context, csr *certv1.CertificateSigningRequest) (verdict, string) {
+func (p *nodeClientPass) verdict(ctx context.Context, csr *certv1.CertificateSigningRequest) (verdict, string, string) {
 	if !usagesAreNodeClientOnly(csr.Spec.Usages) {
-		return deny, "unexpected key usages for a kubelet client cert"
+		return deny, "unexpected key usages for a kubelet client cert", ""
 	}
 	req, err := parseCSR(csr)
 	if err != nil {
-		return deny, "unparseable CSR: " + err.Error()
+		return deny, "unparseable CSR: " + err.Error(), ""
 	}
 	cn := req.Subject.CommonName
 	nodeName := strings.TrimPrefix(cn, nodeUserPrefix)
 	if !strings.HasPrefix(cn, nodeUserPrefix) || nodeName == "" {
-		return deny, fmt.Sprintf("CSR CN %q is not a node identity", cn)
+		return deny, fmt.Sprintf("CSR CN %q is not a node identity", cn), ""
 	}
 	if !slices.Equal(req.Subject.Organization, []string{nodesGroup}) {
-		return deny, "CSR organization must be exactly " + nodesGroup
+		return deny, "CSR organization must be exactly " + nodesGroup, ""
 	}
 	if len(req.DNSNames)+len(req.IPAddresses)+len(req.EmailAddresses)+len(req.URIs) > 0 {
-		return deny, "a kubelet client CSR carries no SANs"
+		return deny, "a kubelet client CSR carries no SANs", ""
 	}
 	if !slices.Contains(csr.Spec.Groups, k8sutil.BootstrapGroup) {
-		return deny, "the requester is not a stratum join token (no " + k8sutil.BootstrapGroup + " group)"
+		return deny, "the requester is not a stratum join token (no " + k8sutil.BootstrapGroup + " group)", ""
 	}
 	if v, reason := p.token(ctx, strings.TrimPrefix(csr.Spec.Username, bootstrapUserPrefix)); v != approve {
-		return v, reason
+		if v == pending {
+			return v, reason, k8sutil.NodeClientPendingTokenLookup
+		}
+		return v, reason, ""
 	}
 	if p.claims[nodeName] > 1 {
-		return pending, "another bootstrap CSR claims node " + nodeName
+		return pending, "another bootstrap CSR claims node " + nodeName, k8sutil.NodeClientPendingClaimedByRequest
 	}
 	if p.registered[nodeName] {
 		return pending, "node " + nodeName + " is already registered; a join token cannot take over its identity " +
-			"(approve this CSR by hand if it comes from that node being re-provisioned)"
+			"(approve this CSR by hand if it comes from that node being re-provisioned)", k8sutil.NodeClientPendingRegistered
 	}
 	if owner, ok := p.owners[nodeName]; ok && owner != string(csr.UID) {
 		return pending, "node name " + nodeName + " is held by an earlier certificate (ConfigMap kube-system/" +
-			nodeClientClaimName(nodeName) + "); delete that claim and approve this CSR by hand if the old credential is unusable"
+			nodeClientClaimName(nodeName) + "); delete that claim and approve this CSR by hand if the old credential is unusable", k8sutil.NodeClientPendingHeldByClaim
 	}
-	return approve, ""
+	return approve, "", ""
 }
 
 func (p *nodeClientPass) token(ctx context.Context, id string) (verdict, string) {
