@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -21,6 +20,7 @@ import (
 	"github.com/ctrliq/stratum/internal/certs"
 	clustercfg "github.com/ctrliq/stratum/internal/cluster"
 	"github.com/ctrliq/stratum/internal/etcdsnap"
+	"github.com/ctrliq/stratum/internal/fileowner"
 	"github.com/ctrliq/stratum/internal/ha"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/mcp/kube"
@@ -415,8 +415,7 @@ func checkStaged(path string, dir bool) error {
 		return fmt.Errorf("staged upgrade binary: %s is writable by group or others (mode %v); "+
 			"only its owner may write it", path, fi.Mode().Perm())
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != upgradeStageOwner {
+	if uid, ok := fileowner.UID(fi); !ok || uid != upgradeStageOwner {
 		return fmt.Errorf("staged upgrade binary: %s is not owned by root", path)
 	}
 	return nil

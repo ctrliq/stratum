@@ -15,7 +15,8 @@ The policy covers **code we ship**: the source built and packaged as the
 `stratum` binary. That is two sets of third-party code:
 
 - The Go packages linked into `./cmd/stratum` as `make build` compiles it:
-  cgo off, `GOOS=linux`, `GOARCH` amd64 and arm64.
+  cgo off, `GOOS=linux`, `GOARCH` amd64 and arm64, and the same package
+  compiled for `GOOS=windows`, `GOARCH` amd64.
 - The npm packages Vite bundles into `dash/dist`, the dashboard the binary
   embeds.
 
@@ -145,9 +146,9 @@ one, the dashboard's or a package's. Vite inlines a stylesheet that another
 stylesheet `@import`s without telling the list, so the build fails when a
 stylesheet `@import`s a package's stylesheet; import it from JavaScript
 instead. The target then runs `tools/lint-licenses.sh` (`Makefile:407-408`),
-which checks the Go packages for linux/amd64 and linux/arm64 and then the npm
-list. Both runs always execute, so one failure never hides the other's
-findings (`tools/lint-licenses.sh:63-75`). The dashboard build needs Node and pnpm;
+which checks the Go packages for linux/amd64 and linux/arm64, then for
+windows/amd64, and then the npm list. Every run always executes, so one failure
+never hides another's findings (`tools/lint-licenses.sh:65-81`). The dashboard build needs Node and pnpm;
 `mise install` provides them.
 
 To check only the Go packages, which needs no Node, build without the

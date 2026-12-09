@@ -150,10 +150,17 @@ jobs:
       # alone misses narrow windows, the race detector does not. Scoped to
       # ./internal/mcp/... -- see RACE_PACKAGES.
       - run: make test-race
+      # No Windows runner yet: cross-compiling is what keeps Unix-only code
+      # out of the worker binary. vet covers only the packages whose tests
+      # are portable, since vet compiles tests and the rest use Unix calls.
+      - name: The Windows worker binary compiles
+        run: |
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/stratum
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./internal/flock ./internal/fileowner ./internal/supervisor
 
   # License conformance of the code stratum ships: the Go packages linked into
-  # ./cmd/stratum for linux/amd64 and linux/arm64, and the npm packages vite
-  # bundles into dash/dist. Its own job, like `dash` and `docs`, so a
+  # ./cmd/stratum for linux/amd64, linux/arm64 and windows/amd64, and the npm
+  # packages vite bundles into dash/dist. Its own job, like `dash` and `docs`, so a
   # disallowed license reads as a license failure; an unknown or missing
   # license is a ::warning:: annotation and does not fail the job.
   licenses:

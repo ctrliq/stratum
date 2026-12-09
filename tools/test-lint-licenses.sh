@@ -172,6 +172,17 @@ for arch in amd64 arm64; do
 done
 ok
 
+# --- the Windows build is checked -------------------------------------------------
+# The worker binary for windows/amd64 is shipped too; a dependency only it
+# links must not pass on the strength of the Linux runs.
+app_imports example.com/mit
+go_file "only_windows.go" ''
+run
+[ "$rc" -ne 0 ] || fail "an MPL-2.0 dependency linked only on windows/amd64 passed: $out"
+finding FAIL example.com/mpl MPL-2.0 || fail "no FAIL line names example.com/mpl, linked only on windows/amd64: $out"
+rm "$APP/cmd/app/only_windows.go"
+ok
+
 # --- TAGS reach the Go run --------------------------------------------------------
 # The same file passes without the tag, so the failure is the tag's doing.
 go_file tagged.go licfixture
