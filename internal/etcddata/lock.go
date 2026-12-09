@@ -3,11 +3,12 @@
 package etcddata
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 
+	"github.com/ctrliq/stratum/internal/flock"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -30,12 +31,12 @@ func Lock(dir string) (release func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("etcd data lock: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := flock.TryLock(f); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("etcd data lock: another operation is changing %s: %w", dir, err)
 	}
 	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = flock.Unlock(f)
 		_ = f.Close()
 	}, nil
 }
@@ -55,13 +56,13 @@ func startLockHeldAt(path string) (bool, error) {
 		return false, fmt.Errorf("inspect node-start lock: %w", err)
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if err == syscall.EWOULDBLOCK {
+	if err := flock.TryLock(f); err != nil {
+		if errors.Is(err, flock.ErrWouldBlock) {
 			return true, nil
 		}
 		return false, fmt.Errorf("inspect node-start lock: %w", err)
 	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = flock.Unlock(f)
 	return false, nil
 }
 

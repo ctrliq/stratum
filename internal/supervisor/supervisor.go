@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -120,10 +119,6 @@ func Run(ctx context.Context, procs []Process, opts Options) error {
 	}
 	return ctx.Err()
 }
-
-// execProcess is syscall.Exec, indirected so a test can see the re-exec
-// without replacing the test binary.
-var execProcess = syscall.Exec
 
 // Supervisor tracks the running components for the control socket.
 type Supervisor struct {
@@ -289,8 +284,7 @@ func runOnce(ctx context.Context, st *state, opts Options) error {
 	}
 	cmd := exec.Command(p.Path, args...)
 	cmd.Env = append(os.Environ(), p.Env...)
-	// Own process group, so a stop signals the component's children too.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setGroup(cmd)
 	// Serialize the final permission check, filesystem setup, start and PID
 	// publication with stop. A stopped attempt cannot start after acknowledgement,
 	// even if its dependency gate ignores cancellation or a later start is issued.
@@ -317,6 +311,13 @@ func runOnce(ctx context.Context, st *state, opts Options) error {
 		stMu.Unlock()
 		return fmt.Errorf("start: %w", err)
 	}
+	if err := adoptGroup(cmd); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		stMu.Unlock()
+		return fmt.Errorf("start: %w", err)
+	}
+	defer releaseGroup(cmd.Process.Pid)
 	st.pid, st.cur = cmd.Process.Pid, cmd
 	stMu.Unlock()
 	settle := time.AfterFunc(foreignSettle, func() {
@@ -351,15 +352,15 @@ func runOnce(ctx context.Context, st *state, opts Options) error {
 
 // stop asks the process group to terminate, then kills it if it will not.
 func stop(cmd *exec.Cmd) {
-	pgid := -cmd.Process.Pid
-	_ = syscall.Kill(pgid, syscall.SIGTERM)
+	pid := cmd.Process.Pid
+	terminateGroup(pid)
 
 	done := make(chan struct{})
 	go func() { _, _ = cmd.Process.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		_ = syscall.Kill(pgid, syscall.SIGKILL)
+		killGroup(pid)
 	}
 }
 
