@@ -691,8 +691,7 @@ record as the evidence of the test.
 The restore needs a [node-state bundle](#back-up-node-state-with-every-snapshot),
 or the [backup by hand](#what-to-back-up-by-hand), taken with the snapshot. A
 snapshot alone holds neither the cluster CA nor the at-rest key, and a restore
-from it cannot bring them back. Check that `snapshot list` shows a
-`node-state/` bundle with the snapshot's stamp.
+from it cannot bring them back.
 
 Before the snapshot, on a control plane:
 
@@ -702,11 +701,21 @@ Before the snapshot, on a control plane:
     # /usr/local/bin/stratum kubectl -n default create secret generic restore-proof --from-literal=value=<value>
     ```
 
-2. Take the snapshot. Record the snapshot and the bundle it names, and the
-    cluster CA fingerprint it prints:
+2. Take the snapshot:
 
     ```console
     # /usr/local/bin/stratum snapshot save
+    ```
+
+    With a recipient configured, record the snapshot, the bundle and the
+    cluster CA fingerprint that the save prints, and check that
+    `snapshot list` shows the bundle. Without a recipient, the save takes no
+    bundle and prints no fingerprint. Record the snapshot, take the
+    [backup by hand](#what-to-back-up-by-hand), then record the fingerprint
+    that this command prints:
+
+    ```console
+    # openssl x509 -in /var/lib/stratum/pki/ca.crt -outform DER | sha256sum
     ```
 
 At the restore:
