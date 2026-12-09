@@ -2035,7 +2035,7 @@ func importDropInImages(ctx context.Context, w, warn io.Writer) bool {
 	if len(tars) == 0 {
 		return false
 	}
-	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
+	sock := version.ContainerdAddress
 	ctr := version.BinPath("ctr")
 	stamped := false
 	for _, tar := range tars {
@@ -2166,7 +2166,7 @@ func ImportImagesWithWriter(ctx context.Context, w io.Writer, dir string) error 
 	if len(tars) == 0 {
 		return nil // EMBEDDED_BINS=none build: images come from a registry/mirror
 	}
-	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
+	sock := version.ContainerdAddress
 	ctr := version.BinPath("ctr")
 	for _, tar := range tars {
 		// This runs in kubelet's WaitFor, i.e. on EVERY kubelet (re)start.

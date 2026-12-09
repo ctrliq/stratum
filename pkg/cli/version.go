@@ -56,7 +56,7 @@ func newVersionCommand(cfg rootConfig) *cobra.Command {
 				fmt.Printf("  %-14s %s\n", c[0], c[1])
 			}
 			fmt.Printf("  %-14s %s\n", "payload", describePayload())
-			if w := runtimeMismatch(strings.TrimPrefix(version.ContainerdSock, "unix://"), version.BinPath("containerd")); w != "" {
+			if w := runtimeMismatch(version.ContainerdAddress, version.BinPath("containerd")); w != "" {
 				fmt.Println(w)
 			}
 			if w := supervisorMismatch(); w != "" {

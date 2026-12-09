@@ -127,7 +127,7 @@ func TestNodeFileOwnersValuesArePackagePaths(t *testing.T) {
 		if !strings.HasPrefix(pkg, "internal/") || strings.HasSuffix(pkg, "/") || strings.Contains(pkg, "//") {
 			t.Errorf("NodeFileOwners[%s] = %q: not an internal package directory", path, pkg)
 		}
-		if !strings.HasPrefix(path, "/") {
+		if !strings.HasPrefix(path, "/") && !filepath.IsAbs(path) {
 			t.Errorf("NodeFileOwners[%s]: key is not an absolute node path", path)
 		}
 	}
@@ -215,7 +215,7 @@ func TestSetRootsRecomputesEveryDerivedPath(t *testing.T) {
 	for _, tt := range []struct {
 		name, got, want string
 	}{
-		{"StratumInstallPath", StratumInstallPath, "/usr/local/bin/stratum"},
+		{"StratumInstallPath", StratumInstallPath, defaultInstallPath},
 		{"CertsDir", CertsDir, "/etc/containerd/certs.d"},
 		{"ContainerdConfD", ContainerdConfD, "/etc/containerd/conf.d/stratum-registry.toml"},
 		{"SystemdUnitPath", SystemdUnitPath, "/etc/systemd/system/stratum.service"},

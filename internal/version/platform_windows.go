@@ -11,6 +11,9 @@ const (
 	// ContainerdSock is the CRI endpoint used in the kubelet config.
 	ContainerdSock = "npipe:////./pipe/stratum-containerd"
 
+	// ContainerdAddress is the same endpoint as a containerd client dials it.
+	ContainerdAddress = `\\.\pipe\stratum-containerd`
+
 	// ExeSuffix is what the operating system appends to an executable's name.
 	ExeSuffix = ".exe"
 )

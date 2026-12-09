@@ -241,7 +241,7 @@ func kubeletNodeMarker() (func(host string, at time.Time) error, error) {
 func runCtr(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ctrTimeout)
 	defer cancel()
-	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
+	sock := version.ContainerdAddress
 	cmd := exec.CommandContext(ctx, version.BinPath("ctr"), append([]string{"--address", sock}, args...)...)
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()

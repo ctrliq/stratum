@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/ctrliq/stratum/internal/k8sutil"
@@ -40,7 +39,7 @@ func Processes(st *NodeState, operator bool) []supervisor.Process {
 			// The runc shim resolves "runc" from PATH; the payload's runc
 			// lives in BinDir, not on the host PATH.
 			Env:       []string{"PATH=" + version.BinDir + ":" + os.Getenv("PATH")},
-			Socket:    strings.TrimPrefix(version.ContainerdSock, "unix://"),
+			Socket:    version.ContainerdAddress,
 			ExecLabel: selinux.SystemExecLabel()},
 		kubeletProcess(st, pki, kc),
 	}
@@ -162,7 +161,7 @@ func waitAPIReady(ctx context.Context, timeout time.Duration) error {
 }
 
 func waitContainerd(ctx context.Context, timeout time.Duration) error {
-	sock := strings.TrimPrefix(version.ContainerdSock, "unix://")
+	sock := version.ContainerdAddress
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {

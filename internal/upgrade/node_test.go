@@ -567,6 +567,22 @@ func TestHostSwapOrder(t *testing.T) {
 	}
 }
 
+func TestHostSwapOrderKeepsTheKubeletFileName(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"kubelet.exe", "containerd.exe"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := hostSwapOrderNamed(dir, "kubelet.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"containerd.exe", "kubelet.exe"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("hostSwapOrderNamed = %v, want %v", got, want)
+	}
+}
+
 // TestUpgradeNodeTargetMismatch: the guard fires before any node state is
 // read or any change is made — staging the wrong artifact must be a clean
 // early error.

@@ -17,6 +17,7 @@ func TestWindowsLayout(t *testing.T) {
 		{"ControlSocket", ControlSocket, `C:\ProgramData\stratum\run\stratum.sock`},
 		{"StratumInstallPath", StratumInstallPath, `C:\Program Files\stratum\stratum.exe`},
 		{"ContainerdSock", ContainerdSock, "npipe:////./pipe/stratum-containerd"},
+		{"ContainerdAddress", ContainerdAddress, `\\.\pipe\stratum-containerd`},
 		{"Exe", Exe("kubelet"), "kubelet.exe"},
 	} {
 		if tt.got != tt.want {

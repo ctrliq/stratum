@@ -524,6 +524,11 @@ func cpComponents(st *nodestate.NodeState) []string {
 // target version until everything else is already in place — that is what
 // makes an interrupted upgrade re-run as a resume.
 func hostSwapOrder(src string) ([]string, error) {
+	return hostSwapOrderNamed(src, version.Exe("kubelet"))
+}
+
+// hostSwapOrderNamed is hostSwapOrder with the kubelet's file name given.
+func hostSwapOrderNamed(src, kubelet string) ([]string, error) {
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return nil, err
@@ -537,14 +542,14 @@ func hostSwapOrder(src string) ([]string, error) {
 		if !e.Type().IsRegular() || strings.HasPrefix(n, ".") || strings.Contains(n, ".bak-") || strings.HasSuffix(n, ".tmp") {
 			continue
 		}
-		if n == version.Exe("kubelet") {
+		if n == kubelet {
 			hasKubelet = true
 			continue
 		}
 		bins = append(bins, n)
 	}
 	if hasKubelet {
-		bins = append(bins, "kubelet")
+		bins = append(bins, kubelet)
 	}
 	return bins, nil
 }
