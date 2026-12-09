@@ -167,6 +167,14 @@ var saveRows = []saveRow{
 		text: saveProgress, exit: 1, outcome: "incomplete", nodeState: "saved",
 	},
 	{
+		name: "upload-failed", s3: true,
+		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
+			r.Path, r.Upload, r.NodeState = saveSnap, snapUpload("failed"), savedBundle(bundleUpload(""))
+			return saveSnap, uploadFailed(nil)
+		},
+		text: saveProgress, exit: 1, outcome: "incomplete", nodeState: "saved",
+	},
+	{
 		name: "node-state-incomplete", s3: true,
 		save: func(r *etcdsnap.SaveResult, _ error) (string, error) {
 			r.Path, r.Upload = saveSnap, snapUpload("")
@@ -476,6 +484,21 @@ func TestSnapshotSaveJSONFailsWhenTheDocumentCannotBeWritten(t *testing.T) {
 				t.Errorf("stderr %q lacks the save's own error beside the write error", run.Stderr)
 			}
 		})
+	}
+}
+
+func TestEverySaveConditionHasAReason(t *testing.T) {
+	conds := []string{
+		string(objstore.ListEndedDenied), string(objstore.ListEndedTimeout),
+		string(objstore.ListEndedCancelled), string(objstore.ListEndedFailed),
+		objstore.Condition(context.Canceled), objstore.Condition(context.DeadlineExceeded), objstore.Condition(errors.New(saveRaw)),
+		etcdsnap.NodeStateSaveFailed, etcdsnap.NodeStateUploadFailed,
+		saveRecipientsUnreadable, saveConfigUnreadable, saveEtcdSaveFailed,
+	}
+	for _, c := range conds {
+		if snapshotSaveReasons[c] == "" {
+			t.Errorf("condition %q has no reason, so the document would drop it", c)
+		}
 	}
 }
 

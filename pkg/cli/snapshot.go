@@ -205,17 +205,23 @@ type snapshotSaveConditionJSON struct {
 	Reason    string `json:"reason"`
 }
 
+const (
+	saveRecipientsUnreadable = "recipients-unreadable"
+	saveConfigUnreadable     = "config-unreadable"
+	saveEtcdSaveFailed       = "etcd-save-failed"
+)
+
 // snapshotSaveReasons are fixed phrases, so the document never carries a raw error.
 var snapshotSaveReasons = map[string]string{
-	"denied":                       "the object store refused the request (access denied)",
-	"timeout":                      "the request to the object store timed out",
-	"cancelled":                    "the request to the object store was cancelled",
-	"failed":                       "the request to the object store failed",
-	etcdsnap.NodeStateSaveFailed:   "the node-state bundle was not saved",
-	etcdsnap.NodeStateUploadFailed: "the node-state bundle was saved locally but not uploaded",
-	"recipients-unreadable":        "no bundle was taken: the cluster config could not be read for its recipients",
-	"config-unreadable":            "the snapshot config could not be read",
-	"etcd-save-failed":             "the etcd snapshot was not taken",
+	string(objstore.ListEndedDenied):    "the object store refused the request (access denied)",
+	string(objstore.ListEndedTimeout):   "the request to the object store timed out",
+	string(objstore.ListEndedCancelled): "the request to the object store was cancelled",
+	string(objstore.ListEndedFailed):    "the request to the object store failed",
+	etcdsnap.NodeStateSaveFailed:        "the node-state bundle was not saved",
+	etcdsnap.NodeStateUploadFailed:      "the node-state bundle was saved locally but not uploaded",
+	saveRecipientsUnreadable:            "no bundle was taken: the cluster config could not be read for its recipients",
+	saveConfigUnreadable:                "the snapshot config could not be read",
+	saveEtcdSaveFailed:                  "the etcd snapshot was not taken",
 }
 
 func snapshotSaveUpload(artifact string, u *etcdsnap.UploadResult) snapshotSaveUploadJSON {
@@ -246,7 +252,7 @@ func snapshotSaveDocument(dir string, res *etcdsnap.SaveResult, noNodeState bool
 	case res.Path == "":
 		doc.NodeState.Result = "not-attempted"
 	case recipientsErr != nil:
-		doc.NodeState = snapshotSaveNodeStateJSON{Result: etcdsnap.NodeStateFailed, Condition: "recipients-unreadable"}
+		doc.NodeState = snapshotSaveNodeStateJSON{Result: etcdsnap.NodeStateFailed, Condition: saveRecipientsUnreadable}
 	case ns != nil:
 		doc.NodeState = snapshotSaveNodeStateJSON{Result: ns.Result, Path: ns.Path, Condition: ns.Condition}
 	case noNodeState:
@@ -260,9 +266,9 @@ func snapshotSaveDocument(dir string, res *etcdsnap.SaveResult, noNodeState bool
 	case errors.As(err, &stop):
 		doc.Outcome = "stopped"
 	case res.Path == "":
-		cond := "etcd-save-failed"
+		cond := saveEtcdSaveFailed
 		if cfgErr != nil {
-			cond = "config-unreadable"
+			cond = saveConfigUnreadable
 		}
 		doc.Outcome, doc.Failure = "failed", &snapshotSaveConditionJSON{Condition: cond, Reason: snapshotSaveReasons[cond]}
 	case err != nil:
