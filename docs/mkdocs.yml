@@ -118,3 +118,22 @@ nav:
           - Unreadable snapshot conf: appendices/backup-evidence-fixtures/unreadable-snapshot-conf.json
           - Unknown cluster config: appendices/backup-evidence-fixtures/unknown-cluster-config.json
           - Partial listing, unknown totals: appendices/backup-evidence-fixtures/partial-listing-unknown-totals.json
+      - Snapshot Save Fixtures:
+          - Saved and uploaded: appendices/snapshot-save-fixtures/saved-uploaded.json
+          - Saved with prune warnings: appendices/snapshot-save-fixtures/saved-prune-warnings.json
+          - Saved, local only: appendices/snapshot-save-fixtures/saved-local-only.json
+          - Saved without a bundle: appendices/snapshot-save-fixtures/saved-without-bundle.json
+          - Saved, no recipients: appendices/snapshot-save-fixtures/saved-no-recipients.json
+          - Upload denied: appendices/snapshot-save-fixtures/upload-denied.json
+          - Upload timed out: appendices/snapshot-save-fixtures/upload-timeout.json
+          - Upload failed: appendices/snapshot-save-fixtures/upload-failed.json
+          - Upload cancelled by a stop: appendices/snapshot-save-fixtures/upload-cancelled-by-stop.json
+          - Upload cancelled by a stop, no bundle: appendices/snapshot-save-fixtures/upload-cancelled-by-stop-without-bundle.json
+          - Node-state bundle incomplete: appendices/snapshot-save-fixtures/node-state-incomplete.json
+          - Node-state upload failed: appendices/snapshot-save-fixtures/node-state-upload-failed.json
+          - Recipients unreadable: appendices/snapshot-save-fixtures/recipients-unreadable.json
+          - Upload and node-state bundle failed: appendices/snapshot-save-fixtures/upload-and-node-state-failed.json
+          - Save failed: appendices/snapshot-save-fixtures/save-failed.json
+          - Config unreadable: appendices/snapshot-save-fixtures/config-unreadable.json
+          - Stopped before the snapshot: appendices/snapshot-save-fixtures/stopped-before-snapshot.json
+          - Stopped after the snapshot: appendices/snapshot-save-fixtures/stopped-after-snapshot.json

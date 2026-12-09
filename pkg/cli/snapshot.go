@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
@@ -57,16 +59,38 @@ var (
 )
 
 func newSnapshotSaveCommand() *cobra.Command {
-	var name string
+	var name, output string
 	var scheduled, noNodeState bool
 	cmd := &cobra.Command{
 		Use:   "save",
 		Short: "Take an etcd snapshot now, with the node-state bundle when one is configured",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := loadSnapshotConfig()
-			if err != nil {
-				return err
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			if output != "" && output != snapshotJSONOutput {
+				return fmt.Errorf("unknown output format %q: %q or the default text table", output, snapshotJSONOutput)
+			}
+			stdout := io.Writer(os.Stdout)
+			var res *etcdsnap.SaveResult
+			var cfg etcdsnap.Config
+			var cfgErr, recipientsErr error
+			if output == snapshotJSONOutput {
+				stdout, res = os.Stderr, &etcdsnap.SaveResult{}
+				defer func() {
+					doc := snapshotSaveDocument(cfg.Dir, res, noNodeState, cfgErr, recipientsErr, err)
+					var stop *cleanStopExit
+					if eerr := writeJSONDocument(cmd.OutOrStdout(), doc); eerr != nil {
+						werr := fmt.Errorf("write the snapshot save document: %w", eerr)
+						if err == nil || errors.As(err, &stop) {
+							err = werr // replacing, not joining: a joined *cleanStopExit would let ExitCode find exit 0
+						} else {
+							err = errors.Join(err, werr)
+						}
+					}
+				}()
+			}
+			cfg, cfgErr = loadSnapshotConfig()
+			if cfgErr != nil {
+				return cfgErr
 			}
 			// The save owns the shared interrupt context: cmd.Context() is
 			// Background for every stratum invocation, so on the raw command
@@ -79,7 +103,7 @@ func newSnapshotSaveCommand() *cobra.Command {
 			// tolerates and prune removes.
 			ctx, stop := interrupt.DerivedContext(cmd.Context())
 			defer stop()
-			opts := etcdsnap.SaveOptions{Dir: cfg.Dir, Name: name, Retain: cfg.Retain, S3: cfg.S3Target()}
+			opts := etcdsnap.SaveOptions{Dir: cfg.Dir, Name: name, Retain: cfg.Retain, S3: cfg.S3Target(), Result: res}
 			// A config that cannot say whether a bundle is wanted is not a
 			// config that wants none: the snapshot is still taken, and the
 			// save reports the backup set incomplete.
@@ -88,6 +112,7 @@ func newSnapshotSaveCommand() *cobra.Command {
 				ns, nerr := loadNodeStateBackup()
 				switch {
 				case nerr != nil:
+					recipientsErr = nerr
 					nodeStateErr = etcdsnap.NodeStateIncomplete(
 						fmt.Errorf("no bundle was taken, because the cluster config could not be read for its recipients: %w", nerr))
 				case ns == nil:
@@ -95,7 +120,7 @@ func newSnapshotSaveCommand() *cobra.Command {
 				}
 				opts.NodeState = ns
 			}
-			p, err := saveSnapshot(ctx, os.Stdout, opts)
+			p, err := saveSnapshot(ctx, stdout, opts)
 			// A snapshot that exists is reported with the reason it has no
 			// bundle, whatever else went wrong with it: a failed upload
 			// beside it must not hide that the backup set is incomplete.
@@ -103,20 +128,20 @@ func newSnapshotSaveCommand() *cobra.Command {
 				err = errors.Join(err, nodeStateErr)
 			}
 			if err != nil && interrupt.ExpectedStop(ctx, err) {
-				fmt.Println("stratum: snapshot save stopped (signal received)")
+				fmt.Fprintln(stdout, "stratum: snapshot save stopped (signal received)")
 				return &cleanStopExit{stop: err}
 			}
 			if err != nil && !(p != "" && errors.Is(err, etcdsnap.ErrNodeStateIncomplete)) {
 				return err
 			}
-			fmt.Printf("snapshot saved: %s\n", p)
+			fmt.Fprintf(stdout, "snapshot saved: %s\n", p)
 			if err != nil {
 				return err
 			}
 			if t := cfg.S3Target(); t != nil {
-				fmt.Printf("uploaded to s3 bucket %q (prefix %q)\n", t.Bucket, t.Prefix)
+				fmt.Fprintf(stdout, "uploaded to s3 bucket %q (prefix %q)\n", t.Bucket, t.Prefix)
 				if opts.NodeState != nil {
-					fmt.Printf("node state uploaded to s3 bucket %q (prefix %q)\n", t.Bucket, etcdsnap.NodeStateTarget(t).Prefix)
+					fmt.Fprintf(stdout, "node state uploaded to s3 bucket %q (prefix %q)\n", t.Bucket, etcdsnap.NodeStateTarget(t).Prefix)
 				}
 			}
 			return nil
@@ -126,13 +151,143 @@ func newSnapshotSaveCommand() *cobra.Command {
 	fs.StringVar(&name, "name", "", "snapshot file name (default etcd-snapshot-<host>-<ts>.db)")
 	fs.BoolVar(&scheduled, "scheduled", false, "(internal) invoked by the snapshot timer")
 	fs.BoolVar(&noNodeState, "no-node-state", false, "take the etcd snapshot alone, without the node-state bundle")
+	fs.StringVarP(&output, "output", "o", "",
+		"output format: json emits one machine-readable document describing the save (outcome, snapshot, uploads, node-state bundle); the default text output is unchanged")
 	return cmd
 }
 
-// snapshotListJSONOutput is the one machine-readable output format `snapshot list`
-// takes: the engine's backup evidence, the same rows the backup_evidence MCP
-// tool serves.
-const snapshotListJSONOutput = "json"
+// Go kills a process with SIGPIPE when fd 1 is a pipe whose reader has gone,
+// unless SIGPIPE is being received; receiving it makes the write return EPIPE.
+func writeJSONDocument(w io.Writer, v any) error {
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
+	defer signal.Stop(sigpipe)
+	return json.NewEncoder(w).Encode(v)
+}
+
+// One format name for save and list, so callers ask both commands for JSON the same way.
+const snapshotJSONOutput = "json"
+
+// A schema version changes only for a removed or renamed field or a changed
+// meaning. New fields, and new values of an enum field such as outcome,
+// nodeState.result or an upload's result or condition, keep it, so a reader
+// treats an unknown value as unknown rather than failing.
+const (
+	snapshotListSchemaVersion = 1
+	snapshotSaveSchemaVersion = 1
+)
+
+type snapshotSaveJSON struct {
+	SchemaVersion int                        `json:"schemaVersion"`
+	Outcome       string                     `json:"outcome"`
+	Dir           string                     `json:"dir"`
+	Snapshot      *snapshotSaveSnapshotJSON  `json:"snapshot"`
+	Uploads       []snapshotSaveUploadJSON   `json:"uploads"`
+	NodeState     snapshotSaveNodeStateJSON  `json:"nodeState"`
+	Failure       *snapshotSaveConditionJSON `json:"failure"`
+	PruneWarnings int                        `json:"pruneWarnings"`
+}
+
+type snapshotSaveSnapshotJSON struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+}
+
+type snapshotSaveUploadJSON struct {
+	Artifact  string `json:"artifact"`
+	Bucket    string `json:"bucket"`
+	Prefix    string `json:"prefix"`
+	Key       string `json:"key"`
+	Result    string `json:"result"`
+	Condition string `json:"condition,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type snapshotSaveNodeStateJSON struct {
+	Result    string `json:"result"`
+	Path      string `json:"path,omitempty"`
+	Condition string `json:"condition,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type snapshotSaveConditionJSON struct {
+	Condition string `json:"condition"`
+	Reason    string `json:"reason"`
+}
+
+const (
+	saveRecipientsUnreadable = "recipients-unreadable"
+	saveConfigUnreadable     = "config-unreadable"
+	saveEtcdSaveFailed       = "etcd-save-failed"
+)
+
+// snapshotSaveReasons are fixed phrases, so the document never carries a raw error.
+var snapshotSaveReasons = map[string]string{
+	string(objstore.ListEndedDenied):    "the object store refused the request (access denied)",
+	string(objstore.ListEndedTimeout):   "the request to the object store timed out",
+	string(objstore.ListEndedCancelled): "the request to the object store was cancelled",
+	string(objstore.ListEndedFailed):    "the request to the object store failed",
+	etcdsnap.NodeStateSaveFailed:        "the node-state bundle was not saved",
+	etcdsnap.NodeStateUploadFailed:      "the node-state bundle was saved locally but not uploaded",
+	saveRecipientsUnreadable:            "no bundle was taken: the cluster config could not be read for its recipients",
+	saveConfigUnreadable:                "the snapshot config could not be read",
+	saveEtcdSaveFailed:                  "the etcd snapshot was not taken",
+}
+
+func snapshotSaveUpload(artifact string, u *etcdsnap.UploadResult) snapshotSaveUploadJSON {
+	out := snapshotSaveUploadJSON{Artifact: artifact, Bucket: u.Bucket, Prefix: u.Prefix, Key: u.Key, Result: "succeeded"}
+	if u.Condition != "" {
+		out.Result, out.Condition, out.Reason = "failed", u.Condition, snapshotSaveReasons[u.Condition]
+	}
+	return out
+}
+
+// Takes the command's returned err, so the outcome follows the same paths as the exit code.
+func snapshotSaveDocument(dir string, res *etcdsnap.SaveResult, noNodeState bool, cfgErr, recipientsErr, err error) snapshotSaveJSON {
+	doc := snapshotSaveJSON{SchemaVersion: snapshotSaveSchemaVersion, Dir: dir, Uploads: []snapshotSaveUploadJSON{},
+		PruneWarnings: res.PruneWarnings}
+	if res.Dir != "" {
+		doc.Dir = res.Dir
+	}
+	if res.Path != "" {
+		doc.Snapshot = &snapshotSaveSnapshotJSON{Path: res.Path, Name: filepath.Base(res.Path)}
+	}
+	if res.Upload != nil {
+		doc.Uploads = append(doc.Uploads, snapshotSaveUpload("snapshot", res.Upload))
+	}
+	if ns := res.NodeState; ns != nil && ns.Upload != nil {
+		doc.Uploads = append(doc.Uploads, snapshotSaveUpload("node-state", ns.Upload))
+	}
+	switch ns := res.NodeState; {
+	case res.Path == "":
+		doc.NodeState.Result = "not-attempted"
+	case recipientsErr != nil:
+		doc.NodeState = snapshotSaveNodeStateJSON{Result: etcdsnap.NodeStateFailed, Condition: saveRecipientsUnreadable}
+	case ns != nil:
+		doc.NodeState = snapshotSaveNodeStateJSON{Result: ns.Result, Path: ns.Path, Condition: ns.Condition}
+	case noNodeState:
+		doc.NodeState.Result = "skipped"
+	default:
+		doc.NodeState.Result = "not-configured"
+	}
+	doc.NodeState.Reason = snapshotSaveReasons[doc.NodeState.Condition]
+	var stop *cleanStopExit
+	switch {
+	case errors.As(err, &stop):
+		doc.Outcome = "stopped"
+	case res.Path == "":
+		cond := saveEtcdSaveFailed
+		if cfgErr != nil {
+			cond = saveConfigUnreadable
+		}
+		doc.Outcome, doc.Failure = "failed", &snapshotSaveConditionJSON{Condition: cond, Reason: snapshotSaveReasons[cond]}
+	case err != nil:
+		doc.Outcome = "incomplete"
+	default:
+		doc.Outcome = "saved"
+	}
+	return doc
+}
 
 func newSnapshotListCommand() *cobra.Command {
 	var output string
@@ -142,14 +297,20 @@ func newSnapshotListCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if output != "" {
-				if output != snapshotListJSONOutput {
-					return fmt.Errorf("unknown output format %q: %q or the default text table", output, snapshotListJSONOutput)
+				if output != snapshotJSONOutput {
+					return fmt.Errorf("unknown output format %q: %q or the default text table", output, snapshotJSONOutput)
 				}
 				// One bounded read through the supported surface — the same
 				// rows the backup_evidence tool serves, so the two surfaces
 				// cannot drift.
-				out := backupEvidenceRows(cmd.Context(), mcpsrv.BackupEvidenceIn{})
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+				out := struct {
+					SchemaVersion int `json:"schemaVersion"`
+					mcpsrv.BackupEvidenceOut
+				}{snapshotListSchemaVersion, backupEvidenceRows(cmd.Context(), mcpsrv.BackupEvidenceIn{})}
+				if err := writeJSONDocument(cmd.OutOrStdout(), out); err != nil {
+					return fmt.Errorf("write the snapshot list document: %w", err)
+				}
+				return nil
 			}
 			cfg, _ := loadSnapshotConfig()
 			items, err := etcdsnap.List(cfg.Dir, cfg.S3Target())

@@ -11,6 +11,7 @@ package cli
 // consumer.
 
 import (
+	"bytes"
 	"encoding/json"
 	"github.com/ctrliq/stratum/internal/version"
 	"os"
@@ -49,8 +50,13 @@ func shippedFixtures(t *testing.T) []shippedFixture {
 			t.Fatalf("read %s: %v", p, err)
 		}
 		var doc snapshotListJSON
-		if err := json.Unmarshal(data, &doc); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&doc); err != nil {
 			t.Fatalf("%s does not decode as the pinned wire contract: %v", p, err)
+		}
+		if doc.SchemaVersion != 1 {
+			t.Fatalf("%s: schemaVersion = %d, want 1", p, doc.SchemaVersion)
 		}
 		fixtures = append(fixtures, shippedFixture{name: filepath.Base(p), doc: doc})
 	}
