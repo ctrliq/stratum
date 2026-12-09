@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 1,
   "policy": {
     "state": "configured",
     "intervalSeconds": 86400,
