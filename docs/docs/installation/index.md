@@ -856,6 +856,42 @@ name. A name stays claimed after its Node or certificate signing request (CSR)
 is deleted, so a token cannot obtain a second certificate for a name that was
 already used.
 
+While the request waits, the joining worker prints the request's name, the
+node name, the operator's reason and the fix for that reason. A first join
+prints it in the terminal that runs `stratum up`; after a reboot the worker runs
+as the `stratum` unit, so read it with `journalctl -u stratum`.
+
+When another host already uses the node name, for example two machines left at
+an image's default hostname:
+
+1. On the joining host, set a unique hostname:
+
+    ```console
+    # hostnamectl set-hostname <new-name>
+    ```
+
+2. On the joining host, uninstall Stratum:
+
+    ```console
+    # /usr/local/bin/stratum uninstall --yes
+    ```
+
+    Uninstall then prints a `kubectl delete node` command with the shared name.
+    Do not run it: that Node belongs to the other host.
+
+3. On the joining host, join again with its `stratum up --worker` command. If
+   the join token has expired, run `stratum token create` on a control plane to
+   print a new command.
+
+4. On a control plane, delete the pending request made under the old name:
+
+    ```console
+    # /usr/local/bin/stratum kubectl delete csr <csr>
+    ```
+
+Approve a pending request by hand only when it comes from the same machine
+re-provisioned, never to let a different host take a name already in use.
+
 A request the operator does not approve stays pending, and the operator writes
 the reason on it. List the pending requests, then read one's reason, the node
 name it asks for and the join token that sent it (`system:bootstrap:<token-id>`):
