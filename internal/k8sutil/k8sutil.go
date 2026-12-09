@@ -714,6 +714,9 @@ func OwnNodeTaints(ctx context.Context, node string) ([]corev1.Taint, error) {
 // up at timeout: one deadline covers every attempt, sleep and request.
 func WaitOwnNodeRegistered(node string, timeout time.Duration) error {
 	err := pollUntil(timeout, 3*time.Second, func(ctx context.Context) error {
+		if KubeletClientCertMissing() {
+			return ErrNoKubeletClientCert
+		}
 		cs, err := kubeletClientset()
 		if err != nil {
 			return err
