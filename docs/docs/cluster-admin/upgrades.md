@@ -161,6 +161,11 @@ moves the installed binary aside to
 in its place. If the new binary cannot be put in place, the upgrade moves the
 old one back and fails. The node keeps the two newest backups.
 
+Both pins are optional. `--expect-sha256` names the exact Windows binary.
+`--expect-build` names a build, and a Windows binary carries the same build ID
+as a Linux one only when both were built from the same source with the same
+build options.
+
 The upgrade then asks the running service to restart and exits. About 10
 seconds later the service stops containerd, the kubelet and kube-proxy and
 ends, and Windows starts it again on the new binary about 5 seconds after
