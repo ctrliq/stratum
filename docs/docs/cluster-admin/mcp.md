@@ -483,6 +483,16 @@ none of which the server's own credential should ever be able to write. Do not
 add Secret or RBAC permissions to the selected MCP kubeconfig for these: they
 do not use it.
 
+On a cluster with a Windows worker, `upgrade_apply` with `scope: cluster`
+also needs `windows_sha256`, the sha256 of the Windows upgrade binary, and
+refuses without it. It always runs the Windows binary staged at
+`C:\ProgramData\stratum\data\upgrade\stratum.exe`; see
+[Windows workers](../appendices/upgrade-reference.md#windows-workers).
+`upgrade_plan` names the Windows nodes in its note. `certs_rotate_ca` and
+`certs_migrate_kubelet_client_ca` with `cluster` refuse such a cluster, as
+their commands do; see
+[Clusters with Windows workers](certificates.md#clusters-with-windows-workers).
+
 `upgrade_apply` with `scope: cluster` runs only an upgrade binary an operator
 staged in `/var/lib/stratum/upgrade`. `from` is the binary's name there, or its
 full path. The binary must be a regular file, not a symlink, owned by root and

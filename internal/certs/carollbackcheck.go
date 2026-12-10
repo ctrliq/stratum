@@ -170,11 +170,10 @@ func CheckRollback(w io.Writer) error {
 // rollbackCheckNodeArgv is the argv of a node's check Job; shell-free, as
 // caNodeArgv is.
 func rollbackCheckNodeArgv() []string {
-	return []string{
-		"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+	return nodejob.HostArgv(nodejob.Linux,
 		version.StratumInstallPath, "certs", "rotate-ca",
 		"--rollback", "--check",
-	}
+	)
 }
 
 // runRollbackCheckJob runs the node check on n and returns its exit status and
@@ -217,6 +216,10 @@ func CheckRollbackCluster(ctx context.Context, w io.Writer, buildClient ...clien
 	}
 	nodes, err := classifyForCA(ctx, cs)
 	if err != nil {
+		return err
+	}
+	if err := refuseWindowsNodes("stratum certs rotate-ca --rollback --check --cluster",
+		"they cannot be asked whether they can roll back, and cannot roll back: a rollback would return the other nodes to the old root without them", nodes); err != nil {
 		return err
 	}
 	cps, workers := splitCP(nodes)

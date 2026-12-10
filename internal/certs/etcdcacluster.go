@@ -992,12 +992,11 @@ func etcdClientAddr(ip string) string {
 // Keep it that way. This payload has no pipes, redirections, globs or variable
 // expansions, so it has never needed a shell.
 func etcdNodeArgv(phase string, fetchShared, force bool) []string {
-	argv := []string{
-		"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+	argv := nodejob.HostArgv(nodejob.Linux,
 		version.StratumInstallPath, "certs", "migrate-etcd-ca",
 		"--phase", phase,
 		"--yes",
-	}
+	)
 	if fetchShared {
 		argv = append(argv, "--fetch-shared")
 	}

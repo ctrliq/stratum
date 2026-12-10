@@ -350,6 +350,47 @@ Run the rotation from a control plane:
 The sections below follow the run in order: what it does to your workloads,
 the checks before each phase, and what it prints when a check fails.
 
+### Clusters with Windows workers
+
+Every phase is a `stratum certs` command that the run starts on each node, and
+`stratum certs` runs on Linux nodes only. A rotation that went on without the
+Windows nodes would end with them trusting only the old CA and holding
+credentials the other nodes no longer accept. So these commands refuse a
+cluster that has a Windows node, before they take the maintenance lease or
+change anything:
+
+| Command | Runs on a cluster with Windows workers |
+|---|---|
+| `certs rotate-ca --cluster`, a resumed run included | no |
+| `certs rotate-ca --rollback --check --cluster` | no |
+| `certs migrate-kubelet-client-ca --cluster`, with or without `--rollback` | no |
+| `certs migrate-etcd-ca --cluster` | yes: it changes control planes only |
+
+The refusal names the Windows nodes:
+
+```text
+certs: refusing `stratum certs rotate-ca --cluster` (nothing has been changed): the cluster has Windows nodes, which cannot run this operation's node step. Windows node(s): <nodes>. …
+```
+
+To rotate, take the Windows nodes out of the cluster, run the rotation, and
+join them again when it has finished. A node takes the cluster's CAs and its
+own credentials when it joins, so a node that joins after the rotation starts
+on the new ones.
+
+1. Drain and delete each Windows node:
+
+    ```console
+    # /usr/local/bin/stratum kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
+    # /usr/local/bin/stratum kubectl delete node <node>
+    ```
+
+2. Run the rotation, to the end of `finalize`.
+3. Join each Windows node again with a new token.
+
+Do not join a Windows node while a rotation is in progress. A run that finds
+one before `finalize` stops there, with the old CAs still trusted, and a
+resumed run refuses until the node is deleted again.
+
 ### Restart workloads after `rotate-ca`
 
 The phases protect Stratum's own components, not your workloads. A pod that
@@ -1519,7 +1560,9 @@ and nothing else (see [Hardening](hardening.md#the-kubelets-client-trust)). A
 cluster created by an earlier release has its kubelets trust the cluster root.
 Any certificate the root signs, `admin` and every node's kubelet client
 included, can then read logs, run commands and forward ports on any node.
-`certs migrate-kubelet-client-ca` moves such a cluster onto its own CA. Run it
+`certs migrate-kubelet-client-ca` moves such a cluster onto its own CA. It
+refuses a cluster that has a Windows worker; see
+[Clusters with Windows workers](#clusters-with-windows-workers). Run it
 from a control plane once every node runs this release:
 
 ```console

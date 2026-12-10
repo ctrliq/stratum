@@ -78,6 +78,10 @@ func MigrateKubeletClientCAClusterContext(ctx context.Context, w io.Writer, o Ku
 	if !meCP {
 		return fmt.Errorf("certs: run `%s --cluster` from a control-plane node (this node %q is not a labeled control plane)", pki.KubeletMigrateCommand, me)
 	}
+	if err := refuseWindowsNodes(pki.KubeletMigrateCommand+" --cluster",
+		"their kubelets would keep the client CA they have while every API server moves to the other, and stop accepting the API servers' requests", nodes); err != nil {
+		return err
+	}
 	if pki.CARotationStaged() {
 		return fmt.Errorf("certs: refusing to migrate the kubelet client CA (nothing has been changed): a CA rotation is staged on this node; finish it or roll it back first")
 	}
@@ -307,12 +311,11 @@ func runKubeletCAJob(ctx context.Context, w io.Writer, cs kubernetes.Interface, 
 
 // kubeletCANodeArgv is the argv a node's Job runs; shell-free like caNodeArgv.
 func kubeletCANodeArgv(phase string, fetchShared, force bool) []string {
-	argv := []string{
-		"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+	argv := nodejob.HostArgv(nodejob.Linux,
 		version.StratumInstallPath, "certs", "migrate-kubelet-client-ca",
 		"--phase", phase,
 		"--yes",
-	}
+	)
 	if fetchShared {
 		argv = append(argv, "--fetch-shared")
 	}
