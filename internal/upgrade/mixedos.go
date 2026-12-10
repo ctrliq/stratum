@@ -44,8 +44,9 @@ func (o ClusterOptions) stagedPath(n Node) string {
 // stagedSHA256 is the sha256 n's staged upgrade binary must have, or "" when
 // the run has no pin for n's operating system and architecture. A Linux node
 // of this orchestrator's architecture runs the bytes of the local --from; a
-// Windows node runs the bytes --windows-sha256 names; any other node runs
-// another binary of the same build, which only the build ID can pin.
+// Windows node runs the bytes --windows-sha256 names, its only pin; any
+// other node runs another binary of the same build, which only the build ID
+// can pin.
 func (o ClusterOptions) stagedSHA256(n Node) string {
 	switch {
 	case n.Windows() && n.Arch == windowsArch:
@@ -120,22 +121,31 @@ func windowsFlags(o ClusterOptions) string {
 	return flags
 }
 
-// The wait for a Windows node after its upgrade Job: as long as the Ready
-// wait a Linux node gets, at the same interval. Vars so tests can shorten
-// them.
+// The window a Windows node has after its upgrade Job to come back and to
+// run the new build: as long as the Ready wait a Linux node gets, polled at
+// the same interval. Vars so tests can shorten them.
 var (
 	windowsConfirmAttempts = 60
 	windowsConfirmInterval = 5 * time.Second
 )
 
 // confirmWindowsNode waits for a Windows node to come back from its upgrade:
-// Ready, with its kubelet reporting target, and so again after soak. A
-// Windows node's upgrade Job cannot wait for that itself. The stratum service
-// must restart to run the new binary, and the restart ends the Job's own
-// container, so the Job swaps the binary, leaves the restart to follow, and
-// exits; its success says the swap was made, and the Node says the node came
-// back on it.
-func confirmWindowsNode(ctx context.Context, cs kubernetes.Interface, name, target string, soak time.Duration) error {
+// Ready with its kubelet reporting target, its running stratum service the
+// staged build, and Ready at target again after soak. A Windows node's upgrade
+// Job cannot wait for that itself. The stratum service must restart to run the
+// new binary, and the restart ends the Job's own container, so the Job swaps
+// the binary, leaves the restart to follow, and exits; its success says only
+// that the swap was made.
+//
+// The Node cannot say the service restarted when the new binary's kubelet
+// reports the version the old one did, so running asks the node: it runs the
+// staged binary's --check and returns its exit code, which is 0 only once the
+// running service is that build. The old service runs on for a while after
+// the Job exits and the check's pod cannot start while the kubelet is down, so
+// ExitUpgradeNeeded and an error are both asked again until the window that
+// began with the Ready wait ends; any other exit code is the node's refusal
+// and ends the wait at once.
+func confirmWindowsNode(ctx context.Context, cs kubernetes.Interface, name, target string, soak time.Duration, running func(context.Context) (int, error)) error {
 	at := func(ctx context.Context) (bool, string) {
 		gctx, cancel := context.WithTimeout(ctx, apiCallTimeout)
 		defer cancel()
@@ -168,8 +178,35 @@ func confirmWindowsNode(ctx context.Context, cs kubernetes.Interface, name, targ
 		return fmt.Errorf("Windows node %s did not come back Ready at %s in time after its upgrade Job (%s); "+
 			"its stratum service restarts to run the new binary once the Job exits, so check the service and its log on the node", name, target, why)
 	}
+	deadline := time.Now().Add(time.Duration(windowsConfirmAttempts) * windowsConfirmInterval)
 	if err := wait(ctx); err != nil {
 		return err
+	}
+	for {
+		code, err := running(ctx)
+		if err == nil && code == 0 {
+			break
+		}
+		if err == nil && code != ExitUpgradeNeeded {
+			return fmt.Errorf("Windows node %s refused the check of its running build after its upgrade Job (exit %d; logs: kubectl -n %s logs job/%s)",
+				name, code, cuNamespace, jobName(name))
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if !time.Now().Before(deadline) {
+			last := "the node's last answer was that it still needs the upgrade"
+			if err != nil {
+				last = "the last check of it failed: " + err.Error()
+			}
+			return fmt.Errorf("Windows node %s did not restart its service onto the new build in time after its upgrade Job, although the node is Ready at %s (%s). "+
+				"Check the service and its log on the node; `stratum.exe rollback` on the node puts back the binary the upgrade replaced", name, target, last)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(windowsConfirmInterval):
+		}
 	}
 	if err := holdSoak(ctx, soak); err != nil {
 		return err
@@ -216,5 +253,5 @@ func printWindowsPlan(w io.Writer, o ClusterOptions, nodes []Node) {
 	}
 	fmt.Fprintf(w, "  Windows node(s) %s: each upgrades from %s on the node, held to --windows-sha256; no images are imported on them, "+
 		"the SELinux and AppArmor prerequisite checks and the post-upgrade checks are not run on them, and each is confirmed by its Node "+
-		"reporting Ready at %s once its stratum service has restarted\n", strings.Join(names, ", "), o.WindowsFrom, o.Target)
+		"reporting Ready at %s and its restarted stratum service reporting the new build\n", strings.Join(names, ", "), o.WindowsFrom, o.Target)
 }

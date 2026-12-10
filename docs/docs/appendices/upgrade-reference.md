@@ -114,9 +114,13 @@ neither run nor read that file, so two flags describe it:
 | `--windows-from <path>` | runs the file at this path on every Windows node. The default is `C:\ProgramData\stratum\data\upgrade\stratum.exe` |
 | `--windows-sha256 <sha256>` | has every Windows node refuse a staged file with another sha256. Uppercase and lowercase digits are both accepted |
 
-The build ID of the `--from` binary pins the Windows binary as it pins every
-other node's: a Windows node whose staged binary is another build refuses. The
-sha256 of the `--from` binary is never applied to a Windows node.
+The sha256 is the only pin a Windows node gets: it holds the staged file to
+those exact bytes. Neither the build ID nor the sha256 of the `--from` binary
+is applied to a Windows node.
+
+Stage the file from an elevated session. A Windows node refuses a staged
+binary that is not owned by Administrators or SYSTEM, or that other users can
+write.
 
 A run on a cluster with a Windows node refuses, before it takes its leases or
 touches any node, when:
@@ -137,20 +141,27 @@ These parts differ:
 | Step | On a Windows node |
 |---|---|
 | The upgrade Job's pod | a HostProcess pod that runs as `NT AUTHORITY\SYSTEM` on the host's network, from the pause image the node already holds. A Linux node's Job is a privileged `hostPID` pod |
-| The command | `<--windows-from> upgrade --from <--windows-from> --target <version>`, with the build and sha256 pins, run directly with no shell. `--soak`, `--skip-snapshot` and the control-plane flags are not passed |
+| The command | `<--windows-from> upgrade --from <--windows-from> --target <version> --expect-sha256 <--windows-sha256>`, run directly with no shell. `--soak`, `--skip-snapshot` and the control-plane flags are not passed |
 | SELinux and AppArmor prerequisite checks | not run; the run prints `<node> is a Windows node: the SELinux and AppArmor prerequisite checks do not apply and are not run; …` |
 | Image import | not run: the Windows binary carries no images, and the add-ons the import is for run on Linux nodes. The run prints `<node> is a Windows node: no images are imported, …` |
 | Build check before the drain | run, with `--check`, as on a Linux node: a node that already runs this build is not drained, and a node with another binary staged refuses before it is cordoned |
 | The staged binary check that MCP adds | not run: it is a host shell script. The sha256 pin covers the file's bytes |
-| After the Job | the Job replaces the binary and exits, and the node's `stratum` service then restarts into the new one. The run waits up to 5 minutes for the Node to be Ready with its kubelet at `--target`, holds `--soak` seconds, and checks again |
+| After the Job | the Job replaces the binary and exits, and the node's `stratum` service then restarts into the new one. The run waits up to 5 minutes for the Node to be Ready with its kubelet at `--target`, and then, within the same 5 minutes, for the node's running `stratum` service to report the staged build: it runs the build check again until that answers that the node is current. An answer that the node still needs the upgrade is expected for the first seconds, while the old service is still running. The run then holds `--soak` seconds and checks the Node again |
 | [Post-upgrade node checks](#post-upgrade-node-checks) | not run: a check's command is a path on a Linux host. For each check whose selector matches the node, the run prints `<node> is a Windows node: post-upgrade check <name> selects it and is not run, …` |
 
-A Windows node whose Job fails, or which does not come back Ready at `--target`
-in time, stops the run like any other failed node: it stays cordoned, and the
-error ends with the command that finishes it, which carries `--windows-sha256`.
-`Windows node <node> did not come back Ready at <version> in time after its upgrade Job (…)`
-names what the Node last reported. Check the `stratum` service and its log on
-that node, then re-run.
+A Windows node whose Job fails, which does not come back Ready at `--target`
+in time, or whose service is not running the new build in time, stops the run
+like any other failed node: it stays cordoned, and the error ends with the
+command that finishes it, which carries `--windows-sha256`.
+
+| Error | Meaning |
+|---|---|
+| `Windows node <node> did not come back Ready at <version> in time after its upgrade Job (…)` | names what the Node last reported |
+| `Windows node <node> did not restart its service onto the new build in time after its upgrade Job, although the node is Ready at <version> (…)` | the binary was replaced and the service is still the old build, or is not running |
+| `Windows node <node> refused the check of its running build after its upgrade Job (exit <code>; …)` | the node refused the staged binary after the upgrade, for the reason in the Job's log |
+
+Check the `stratum` service and its log on that node, then re-run.
+`stratum.exe rollback` on the node puts back the binary the upgrade replaced.
 
 ## What a cluster upgrade creates
 

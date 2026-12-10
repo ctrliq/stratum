@@ -872,8 +872,10 @@ func upgradeOneNode(w io.Writer, ctx context.Context, cs kubernetes.Interface, n
 	switch {
 	case err != nil:
 	case n.Windows():
-		fmt.Fprintf(w, "  %s's upgrade Job succeeded; waiting for its stratum service to restart and the node to report Ready at %s\n", n.Name, o.Target)
-		err = confirmWindowsNode(ctx, cs, n.Name, o.Target, windowsSoak(o))
+		fmt.Fprintf(w, "  %s's upgrade Job succeeded; waiting for the node to report Ready at %s and its restarted stratum service to report the new build\n", n.Name, o.Target)
+		err = confirmWindowsNode(ctx, cs, n.Name, o.Target, windowsSoak(o), func(ctx context.Context) (int, error) {
+			return runBuildCheck(ctx, w, cs, n, o, "running build check")
+		})
 	default:
 		err = nodejob.WaitReady(ctx, cs, n.Name, 60)
 	}
@@ -1056,7 +1058,9 @@ func nodeUpgradeArgv(o ClusterOptions, n Node) []string {
 // a Job on that operating system reaches it (nodejob.HostArgv). The
 // verifyStagedScript step is a host shell script, so it is a Linux node's
 // only: a Windows node always carries its sha256 pin, which its own binary
-// checks.
+// checks. That sha256 is a Windows node's one pin. The build ID is not passed
+// to it: the ID covers the build tags, the payload and the dashboard, which a
+// Windows worker binary of the same release need not share with --from.
 func stagedUpgradeArgv(o ClusterOptions, n Node) []string {
 	staged := o.stagedPath(n)
 	// Exact bytes only where they can match: a node of another operating
@@ -1071,7 +1075,7 @@ func stagedUpgradeArgv(o ClusterOptions, n Node) []string {
 		"--from", staged,
 		"--target", o.Target,
 	)
-	if o.expectBuild != "" {
+	if o.expectBuild != "" && !n.Windows() {
 		command = append(command, "--expect-build", o.expectBuild)
 	}
 	if sum != "" {
@@ -1193,19 +1197,7 @@ func nodeRunsThisBuild(ctx context.Context, w io.Writer, cs kubernetes.Interface
 	if err := o.leaseErr(); err != nil {
 		return false, err
 	}
-	code, err := runExitCode(ctx, cs, nodejob.Spec{
-		Output:         w,
-		Namespace:      cuNamespace,
-		Name:           jobName(n.Name),
-		Node:           n.Name,
-		OS:             n.OS,
-		LabelKey:       upgradeJobLabel,
-		Container:      "upgrade",
-		Argv:           nodeCheckArgv(o, n),
-		ActiveDeadline: 120 * time.Second,
-		PollAttempts:   24, // ~2 min
-		Kind:           "build check",
-	})
+	code, err := runBuildCheck(ctx, w, cs, n, o, "build check")
 	if err != nil {
 		return false, err
 	}
@@ -1225,6 +1217,24 @@ func nodeRunsThisBuild(ctx context.Context, w io.Writer, cs kubernetes.Interface
 	default:
 		return false, fmt.Errorf("build check exited %d (logs: kubectl -n %s logs job/%s)", code, cuNamespace, jobName(n.Name))
 	}
+}
+
+// runBuildCheck runs the staged upgrade binary's --check on n in a Job of the
+// given kind and returns its exit code. The Job changes nothing on the host.
+func runBuildCheck(ctx context.Context, w io.Writer, cs kubernetes.Interface, n Node, o ClusterOptions, kind string) (int, error) {
+	return runExitCode(ctx, cs, nodejob.Spec{
+		Output:         w,
+		Namespace:      cuNamespace,
+		Name:           jobName(n.Name),
+		Node:           n.Name,
+		OS:             n.OS,
+		LabelKey:       upgradeJobLabel,
+		Container:      "upgrade",
+		Argv:           nodeCheckArgv(o, n),
+		ActiveDeadline: 120 * time.Second,
+		PollAttempts:   24, // ~2 min
+		Kind:           kind,
+	})
 }
 
 // runNodeJob is nodejob.Run for the upgrade Job; a var so a test can stop a

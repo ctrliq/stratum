@@ -44,10 +44,31 @@ func mixedNodesFixture() []runtime.Object {
 	}
 }
 
-// ranJobs records every node Job a run dispatches, by kind.
+// ranJobs records every node Job a run dispatches, by kind. running, when
+// set, answers the i-th check of a node's running build after its upgrade
+// Job; unset, the node's restarted service is the new build at once.
 type ranJobs struct {
-	mu    sync.Mutex
-	specs []nodejob.Spec
+	mu      sync.Mutex
+	specs   []nodejob.Spec
+	asked   int
+	running func(i int) (int, error)
+}
+
+func (r *ranJobs) checks() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.asked
+}
+
+func (r *ranJobs) runningBuild() (int, error) {
+	r.mu.Lock()
+	i, answer := r.asked, r.running
+	r.asked++
+	r.mu.Unlock()
+	if answer == nil {
+		return 0, nil
+	}
+	return answer(i)
 }
 
 func (r *ranJobs) add(s nodejob.Spec) {
@@ -86,6 +107,9 @@ func recordEveryJob(t *testing.T, cs *fake.Clientset, restartsAt string) *ranJob
 	})
 	swap(t, &runExitCode, func(_ context.Context, _ kubernetes.Interface, s nodejob.Spec) (int, error) {
 		ran.add(s)
+		if s.Kind == "running build check" {
+			return ran.runningBuild()
+		}
 		return ExitUpgradeNeeded, nil
 	})
 	swap(t, &runImageImport, func(_ context.Context, _ kubernetes.Interface, s nodejob.Spec) error {
@@ -136,9 +160,9 @@ func TestStagedSHA256IsPinnedPerOSAndArchitecture(t *testing.T) {
 }
 
 // TestWindowsNodeArgv: a Windows node's Jobs exec the Windows staged binary
-// directly, with the build pin every node gets and its own sha256, and with
-// none of what a Linux node or a control plane takes: no nsenter, no shell,
-// no verify script, no soak, snapshot or cordon flag.
+// directly, pinned by its own sha256 alone, and with none of what a Linux
+// node or a control plane takes: no nsenter, no shell, no verify script, no
+// build ID, no soak, snapshot or cordon flag.
 func TestWindowsNodeArgv(t *testing.T) {
 	o := ClusterOptions{
 		From: "/var/lib/stratum/upgrade/stratum", Target: "v1.37.2",
@@ -149,7 +173,7 @@ func TestWindowsNodeArgv(t *testing.T) {
 	win := Node{Name: "win1", OS: "windows", Arch: "amd64"}
 	base := []string{
 		testWindowsFrom, "upgrade", "--from", testWindowsFrom, "--target", "v1.37.2",
-		"--expect-build", "build-1", "--expect-sha256", testWindowsSHA,
+		"--expect-sha256", testWindowsSHA,
 	}
 	if got := nodeUpgradeArgv(o, win); !slices.Equal(got, base) {
 		t.Errorf("upgrade argv = %q\n              want %q", got, base)
@@ -164,6 +188,9 @@ func TestWindowsNodeArgv(t *testing.T) {
 	}
 	if slices.Contains(linux, testWindowsFrom) || slices.Contains(linux, testWindowsSHA) {
 		t.Errorf("a Linux node's argv carries a Windows value: %q", linux)
+	}
+	if i := slices.Index(linux, "--expect-build"); i < 0 || linux[i+1] != "build-1" {
+		t.Errorf("a Linux node is not pinned to the build ID: %q", linux)
 	}
 	if i := slices.Index(linux, "--expect-sha256"); i < 0 || linux[i+1] != "linux-sum" {
 		t.Errorf("a Linux node of this architecture is not pinned to the local binary: %q", linux)
@@ -265,8 +292,24 @@ func TestUpgradeClusterRefusesWindowsNodesWithoutTheirPin(t *testing.T) {
 func TestUpgradeClusterRollsAWindowsWorker(t *testing.T) {
 	cs := fake.NewSimpleClientset(mixedNodesFixture()...)
 	ran := recordEveryJob(t, cs, "v1.37.1")
+	ran.running = func(i int) (int, error) {
+		switch i {
+		case 0:
+			return 0, errors.New("the check's pod did not start")
+		case 1:
+			return ExitUpgradeNeeded, nil
+		}
+		return 0, nil
+	}
 	var soaked []time.Duration
-	swap(t, &holdSoak, func(_ context.Context, d time.Duration) error { soaked = append(soaked, d); return nil })
+	swap(t, &holdSoak, func(_ context.Context, d time.Duration) error {
+		if n := ran.checks(); n != 3 {
+			t.Errorf("the soak began after %d check(s) of win1's running build, want after the third answered 0", n)
+		}
+		soaked = append(soaked, d)
+		return nil
+	})
+	swap(t, &windowsConfirmAttempts, 5000)
 
 	var out bytes.Buffer
 	err := UpgradeCluster(&out, ClusterOptions{Target: "v1.37.1", From: stagedBinary(t), Client: cs,
@@ -289,7 +332,7 @@ func TestUpgradeClusterRollsAWindowsWorker(t *testing.T) {
 	}
 
 	kinds, specs := ran.on("win1")
-	if want := []string{"build check", "per-node upgrade"}; !slices.Equal(kinds, want) {
+	if want := []string{"build check", "per-node upgrade", "running build check", "running build check", "running build check"}; !slices.Equal(kinds, want) {
 		t.Fatalf("win1 ran %q, want only %q", kinds, want)
 	}
 	for _, s := range specs {
@@ -299,10 +342,15 @@ func TestUpgradeClusterRollsAWindowsWorker(t *testing.T) {
 		if s.Argv[0] != testWindowsFrom || !slices.Contains(s.Argv, testWindowsSHA) {
 			t.Errorf("win1's %s Job does not run the pinned Windows binary: %q", s.Kind, s.Argv)
 		}
-		for _, linuxOnly := range []string{"nsenter", "/bin/sh", "--soak", "--skip-snapshot", "--keep-cordon", "--import-images"} {
+		for _, linuxOnly := range []string{"nsenter", "/bin/sh", "--expect-build", "--soak", "--skip-snapshot", "--keep-cordon", "--import-images"} {
 			if slices.Contains(s.Argv, linuxOnly) {
 				t.Errorf("win1's %s Job carries %s: %q", s.Kind, linuxOnly, s.Argv)
 			}
+		}
+	}
+	for _, s := range specs[2:] {
+		if !slices.Equal(s.Argv, specs[0].Argv) {
+			t.Errorf("win1's running build check is not the build check's command: %q, want %q", s.Argv, specs[0].Argv)
 		}
 	}
 	if !slices.Contains(specs[0].Argv, "--check") || slices.Contains(specs[1].Argv, "--check") {
@@ -360,6 +408,60 @@ func TestUpgradeClusterHoldsAWindowsNodeThatDoesNotComeBackAtTarget(t *testing.T
 	}
 	if !n.Spec.Unschedulable || n.Annotations[k8sutil.VersionAnnotation] != "" {
 		t.Errorf("win1 was uncordoned or stamped: unschedulable=%v annotations=%v", n.Spec.Unschedulable, n.Annotations)
+	}
+}
+
+// TestUpgradeClusterHoldsAWindowsNodeWhoseServiceDidNotRestart: a Node that is
+// Ready at the target does not finish a Windows node whose running service
+// still answers that it needs the upgrade when the window ends. The node is
+// asked more than once, is not soaked, stamped or uncordoned, and the error
+// says the service did not restart and names the rollback.
+func TestUpgradeClusterHoldsAWindowsNodeWhoseServiceDidNotRestart(t *testing.T) {
+	cs := fake.NewSimpleClientset(mixedNodesFixture()...)
+	ran := recordEveryJob(t, cs, "v1.37.1")
+	ran.running = func(int) (int, error) { return ExitUpgradeNeeded, nil }
+	swap(t, &windowsConfirmAttempts, 200)
+	swap(t, &holdSoak, func(context.Context, time.Duration) error {
+		t.Error("the run soaked a Windows node whose service never ran the new build")
+		return nil
+	})
+
+	err := UpgradeCluster(io.Discard, ClusterOptions{Target: "v1.37.1", From: stagedBinary(t), Client: cs, WindowsSHA256: testWindowsSHA})
+	if err == nil {
+		t.Fatal("the run finished a Windows node whose service did not restart onto the new build")
+	}
+	for _, want := range []string{"worker win1", "did not restart its service onto the new build", "Ready at v1.37.1", "still needs the upgrade", "stratum.exe rollback", "--windows-sha256 " + testWindowsSHA} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error is missing %q: %v", want, err)
+		}
+	}
+	if n := ran.checks(); n < 2 {
+		t.Errorf("the node was asked %d time(s); one answer of %d must not fail it", n, ExitUpgradeNeeded)
+	}
+	n, gerr := cs.CoreV1().Nodes().Get(context.Background(), "win1", metav1.GetOptions{})
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	if !n.Spec.Unschedulable || n.Annotations[k8sutil.VersionAnnotation] != "" {
+		t.Errorf("win1 was uncordoned or stamped: unschedulable=%v annotations=%v", n.Spec.Unschedulable, n.Annotations)
+	}
+}
+
+// TestUpgradeClusterHoldsAWindowsNodeThatRefusesTheRunningCheck: an exit code
+// that is neither "current" nor "needs the upgrade" is the node's refusal,
+// which waiting cannot change, so the first one fails the node.
+func TestUpgradeClusterHoldsAWindowsNodeThatRefusesTheRunningCheck(t *testing.T) {
+	cs := fake.NewSimpleClientset(mixedNodesFixture()...)
+	ran := recordEveryJob(t, cs, "v1.37.1")
+	ran.running = func(int) (int, error) { return 1, nil }
+	swap(t, &windowsConfirmAttempts, 5000)
+
+	err := UpgradeCluster(io.Discard, ClusterOptions{Target: "v1.37.1", From: stagedBinary(t), Client: cs, WindowsSHA256: testWindowsSHA})
+	if err == nil || !strings.Contains(err.Error(), "refused the check of its running build") || !strings.Contains(err.Error(), "exit 1") {
+		t.Fatalf("UpgradeCluster = %v, want the node's refusal", err)
+	}
+	if n := ran.checks(); n != 1 {
+		t.Errorf("the node was asked %d time(s) after it refused, want once", n)
 	}
 }
 
