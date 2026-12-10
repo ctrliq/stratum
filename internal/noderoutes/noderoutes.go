@@ -200,7 +200,7 @@ func (c Cluster) checkRecord(nodes []Node) error {
 		}
 		if own, ok := podRange(n); ok && !c.holds(own) {
 			return fmt.Errorf("%w: the cluster gave this node the pod range %s, which is not a part of %s, the cluster pod "+
-				"range this node has on record, so it can check no route and keeps none. A worker has the range its join "+
+				"range this node has on record, so it can check no route and adds and removes none until it is restarted. A worker has the range its join "+
 				"line gave it, and the default without one: restart it with `stratum up --worker --pod-cidr <the cluster's "+
 				"pod range>`, the --pod-cidr `stratum token create` prints on a control plane", ErrPodRangeRecord, own, c.PodCIDR)
 		}

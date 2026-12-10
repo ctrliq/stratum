@@ -632,7 +632,8 @@ a `WARN: node routes` line in the log of each node that refused it.
 
 A worker checks ranges against the pod range its join line gave it, which is
 the default range without `--pod-cidr`. A worker that holds the wrong range
-keeps no routes and says so in one `WARN: node routes` line: restart it with
+adds and removes no route until it is restarted, and says so in one
+`WARN: node routes` line: restart it with
 `stratum up --worker --pod-cidr <the cluster's pod range>`.
 
 Pod traffic to and from a Windows worker is not encapsulated, so a Windows
