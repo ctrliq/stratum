@@ -123,6 +123,59 @@ registers that label for those files. Copying a file in does not label it, so
 run it after every copy:
 `sudo restorecon /var/lib/stratum/upgrade/stratum-v1.36.4`.
 
+## Upgrade a Windows worker
+
+A Windows worker upgrades with the same command. It replaces `stratum.exe` and
+restarts the `stratum` service on it, and the new binary unpacks its own
+kubelet, containerd, kube-proxy and CNI plugins when the service starts.
+
+Stage the Windows build in a directory that only administrators and the system
+can write, such as a directory under `C:\Program Files\stratum`. The upgrade
+refuses a staged file that is a link, that an administrator or the system does
+not own, or that another account can write or replace.
+
+1. From an elevated PowerShell, preview the upgrade. It prints the plan and
+   changes nothing:
+
+    ```console
+    PS> & "C:\Program Files\stratum\stratum.exe" upgrade --target v1.36.4 --from "C:\Program Files\stratum\upgrade\stratum-v1.36.4.exe" --dry-run
+    ```
+
+2. Run the upgrade:
+
+    ```console
+    PS> & "C:\Program Files\stratum\stratum.exe" upgrade --target v1.36.4 --from "C:\Program Files\stratum\upgrade\stratum-v1.36.4.exe"
+    ```
+
+3. Check the installed versions once the service is back:
+
+    ```console
+    PS> & "C:\Program Files\stratum\stratum.exe" version --components
+    ```
+
+Before it changes anything, the upgrade checks the staged binary: its version
+against `--target`, its build against `--expect-build` and its checksum against
+`--expect-sha256` when you pass them, and that it carries a payload. It then
+moves the installed binary aside to
+`C:\Program Files\stratum\stratum.exe.bak-<date>-<time>` and puts the new one
+in its place. If the new binary cannot be put in place, the upgrade moves the
+old one back and fails. The node keeps the two newest backups.
+
+The upgrade then asks the running service to restart and exits. About 10
+seconds later the service stops containerd, the kubelet and kube-proxy and
+ends, and Windows starts it again on the new binary about 5 seconds after
+that. Pods on the node restart. The upgrade does not wait for the service to
+come back, so that a run from inside a container on the node can finish before
+the restart ends it. Watch the Node become `Ready` on the new version from a
+control plane.
+
+If the service is installed but stopped, the upgrade starts it. The upgrade
+refuses, and changes nothing, on a node that was started by hand instead of by
+the service, and on a node whose service is running but does not answer.
+
+A Windows worker upgrades one node at a time. `--cluster` runs on a Linux
+control plane.
+
 ## Upgrade a whole cluster
 
 `upgrade --cluster` drains and upgrades every node: control planes first, one at
@@ -486,6 +539,30 @@ It works only on a single control plane. A restore resets etcd to a new
 one-member cluster, so rollback refuses when etcd has more than one member, or
 when it cannot confirm the member count. For an HA cluster, use
 [`snapshot restore` and `rejoin`](snapshot-restore.md#restoring) instead.
+
+### Roll back a Windows worker
+
+On a Windows worker, `stratum rollback` copies the newest
+`stratum.exe.bak-<date>-<time>` back to
+`C:\Program Files\stratum\stratum.exe` and restarts the `stratum` service the
+way an upgrade does. The backup stays, so running the rollback again restores
+the same binary. From an elevated PowerShell:
+
+```console
+PS> & "C:\Program Files\stratum\stratum.exe" rollback --dry-run
+PS> & "C:\Program Files\stratum\stratum.exe" rollback
+```
+
+If the `stratum` service does not start after an upgrade, the rollback restores
+the binary and starts the service. If `stratum.exe` itself does not run, put
+the backup back by hand and start the service:
+
+```console
+PS> Stop-Service stratum
+PS> Move-Item "C:\Program Files\stratum\stratum.exe" "C:\Program Files\stratum\stratum.exe.failed"
+PS> Copy-Item "C:\Program Files\stratum\stratum.exe.bak-<date>-<time>" "C:\Program Files\stratum\stratum.exe"
+PS> Start-Service stratum
+```
 
 ## When an upgrade fails
 
