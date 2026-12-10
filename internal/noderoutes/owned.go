@@ -173,6 +173,41 @@ func (t recordedTable) Add(r Route) error {
 	return err
 }
 
+// Keep moves a route this package added to the interface that carries the
+// node IP, when the address has left the one the route was created on: the
+// route still leads to the right node, and no longer by a way that reaches
+// it. The new route is there before the old one goes.
+func (t recordedTable) Keep(r Route) (bool, error) {
+	nodeIf, err := t.host.nodeInterface()
+	if err != nil {
+		return false, err
+	}
+	recorded, err := t.load()
+	if err != nil {
+		return false, err
+	}
+	stale := slices.DeleteFunc(slices.Clone(recorded), func(o hostRoute) bool { return o.Route != r || o.Interface == nodeIf })
+	if len(stale) == 0 {
+		return false, nil
+	}
+	if err := t.Add(r); err != nil {
+		return false, err
+	}
+	if recorded, err = t.load(); err != nil {
+		return true, err
+	}
+	for _, old := range stale {
+		if err := t.host.remove(old); err != nil {
+			return true, err
+		}
+		if err := t.forget(recorded, old); err != nil {
+			return true, err
+		}
+		recorded = slices.DeleteFunc(recorded, func(o hostRoute) bool { return o == old })
+	}
+	return true, nil
+}
+
 // Delete removes the route from the interface it was recorded on, and no
 // other: a route to the same range through the same node on another
 // interface is not this package's.

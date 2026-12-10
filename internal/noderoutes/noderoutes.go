@@ -46,24 +46,37 @@ type Node struct {
 	InternalIPs []string
 }
 
-// route is the route to n's pod range: its first IPv4 pod range through its
-// first IPv4 address. A node that lacks either, as one the controller manager
-// has not given a range yet, has none.
-func route(n Node) (Route, bool) {
-	var r Route
+// podRange is n's first IPv4 pod range. A node the controller manager has not
+// given a range yet has none.
+func podRange(n Node) (netip.Prefix, bool) {
 	for _, c := range n.PodCIDRs {
 		if p, err := netip.ParsePrefix(c); err == nil && p.Addr().Is4() {
-			r.Dst = p.Masked()
-			break
+			return p.Masked(), true
 		}
 	}
+	return netip.Prefix{}, false
+}
+
+// addresses are n's InternalIP addresses that parse.
+func addresses(n Node) []netip.Addr {
+	var out []netip.Addr
 	for _, a := range n.InternalIPs {
-		if ip, err := netip.ParseAddr(a); err == nil && ip.Is4() {
-			r.Via = ip
-			break
+		if ip, err := netip.ParseAddr(a); err == nil {
+			out = append(out, ip.Unmap())
 		}
 	}
-	return r, r.Dst.IsValid() && r.Via.IsValid()
+	return out
+}
+
+// nextHop is the address n's pod range is reached through: its first IPv4
+// address.
+func nextHop(n Node) (netip.Addr, bool) {
+	for _, ip := range addresses(n) {
+		if ip.Is4() {
+			return ip, true
+		}
+	}
+	return netip.Addr{}, false
 }
 
 // Cluster is what a node knows of the cluster without asking it, which every
@@ -83,16 +96,23 @@ type Dropped struct {
 
 // Routes are the routes to the pod ranges of the nodes named in to, or of
 // every node when to is nil, leaving out this node, sorted by range; and the
-// nodes among them whose route was refused. A route is taken only when its
-// range is a part of the cluster's pod range and not all of it, overlaps no
-// range taken before it, holds no node's address, and does not lead back to
-// this node.
+// nodes among them whose route was refused. A range is taken only when it is
+// a part of the cluster's pod range and not all of it, overlaps no range
+// taken before it and does not hold this node's address, and a route to it is
+// added only when it does not lead back to this node.
+//
+// A Node's addresses are its own word, and are believed of no node but the
+// one that gives them: a Node that says it is at an address inside the pod
+// range gets no route, and no other node's range is refused for it. Were a
+// range refused for holding another Node's address, any node could take a
+// route from another by claiming an address in its range.
 //
 // Ranges are taken in the order the Nodes were created, this node's own
 // first: the cluster gives every node a range no other has, so of two Nodes
 // that claim overlapping ones the later was written by something else, and a
 // Node's range cannot be changed without creating the Node anew. Nodes of one
-// age are taken by name, so the result does not flap.
+// age are taken by name, so the result does not flap. A node keeps its range
+// whether or not it has an address to be reached at.
 func Routes(nodes []Node, to map[string]bool, c Cluster) ([]Route, []Dropped) {
 	nodes = slices.Clone(nodes)
 	slices.SortFunc(nodes, func(a, b Node) int {
@@ -102,64 +122,90 @@ func Routes(nodes []Node, to map[string]bool, c Cluster) ([]Route, []Dropped) {
 		self := nodes[i]
 		nodes = slices.Insert(slices.Delete(nodes, i, i+1), 0, self)
 	}
-	addrs := map[netip.Addr]string{}
-	for _, n := range nodes {
-		for _, a := range n.InternalIPs {
-			if ip, err := netip.ParseAddr(a); err == nil {
-				addrs[ip.Unmap()] = "node " + n.Name
-			}
-		}
-	}
-	if c.SelfIP.IsValid() {
-		addrs[c.SelfIP.Unmap()] = "this node"
-	}
 	taken := map[netip.Prefix]string{}
 	var out []Route
 	var dropped []Dropped
 	for _, n := range nodes {
-		r, ok := route(n)
+		dst, ok := podRange(n)
 		if !ok {
 			continue
 		}
-		wanted := n.Name != c.Self && (to == nil || to[n.Name])
-		why := c.refuse(r, addrs, taken)
-		if why == "" && wanted && c.SelfIP.IsValid() && r.Via == c.SelfIP.Unmap() {
-			why = fmt.Sprintf("its address %s is this node's own", r.Via)
-		}
-		switch {
-		case why != "" && wanted:
-			dropped = append(dropped, Dropped{Node: n.Name, Reason: why})
-		case why == "":
-			taken[r.Dst] = n.Name
+		self := n.Name == c.Self
+		wanted := !self && (to == nil || to[n.Name])
+		why := c.refuse(dst, self, addresses(n), taken)
+		if why != "" {
 			if wanted {
-				out = append(out, r)
+				dropped = append(dropped, Dropped{Node: n.Name, Reason: why})
 			}
+			continue
+		}
+		taken[dst] = n.Name
+		via, ok := nextHop(n)
+		switch {
+		case !wanted || !ok:
+		case c.SelfIP.IsValid() && via == c.SelfIP.Unmap():
+			dropped = append(dropped, Dropped{Node: n.Name, Reason: fmt.Sprintf("its address %s is this node's own", via)})
+		default:
+			out = append(out, Route{Dst: dst, Via: via})
 		}
 	}
 	slices.SortFunc(out, compareRoutes)
 	return out, dropped
 }
 
-// refuse says why r's range is not one to route to, or nothing when it is.
-// addrs are the nodes' addresses and taken the ranges of the nodes before
-// r's, each with whose it is.
-func (c Cluster) refuse(r Route, addrs map[netip.Addr]string, taken map[netip.Prefix]string) string {
-	if !c.PodCIDR.IsValid() || !c.PodCIDR.Contains(r.Dst.Addr()) || r.Dst.Bits() <= c.PodCIDR.Bits() {
-		return fmt.Sprintf("its pod range %s is not a part of the cluster's pod range %s", r.Dst, c.PodCIDR)
+// refuse says why dst, the range of a node at addrs, is not one to keep for
+// it, or nothing when it is. taken are the ranges of the nodes before it,
+// each with whose it is. This node's own range is not held against its own
+// address.
+func (c Cluster) refuse(dst netip.Prefix, self bool, addrs []netip.Addr, taken map[netip.Prefix]string) string {
+	if !c.holds(dst) {
+		return fmt.Sprintf("its pod range %s is not a part of the cluster's pod range %s", dst, c.PodCIDR)
+	}
+	for _, ip := range addrs {
+		if c.PodCIDR.Contains(ip) {
+			return fmt.Sprintf("its address %s is inside the cluster's pod range %s, where no node is", ip, c.PodCIDR)
+		}
 	}
 	for _, other := range slices.SortedFunc(maps.Keys(taken), func(a, b netip.Prefix) int {
 		return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
 	}) {
-		if other.Overlaps(r.Dst) {
-			return fmt.Sprintf("its pod range %s overlaps %s, the pod range of node %s", r.Dst, other, taken[other])
+		if other.Overlaps(dst) {
+			return fmt.Sprintf("its pod range %s overlaps %s, the pod range of node %s", dst, other, taken[other])
 		}
 	}
-	for _, ip := range slices.SortedFunc(maps.Keys(addrs), netip.Addr.Compare) {
-		if r.Dst.Contains(ip) {
-			return fmt.Sprintf("its pod range %s holds %s, the address of %s", r.Dst, ip, addrs[ip])
-		}
+	if !self && c.SelfIP.IsValid() && dst.Contains(c.SelfIP.Unmap()) {
+		return fmt.Sprintf("its pod range %s holds %s, this node's address", dst, c.SelfIP.Unmap())
 	}
 	return ""
+}
+
+// holds reports whether p is a part of the cluster's pod range, and not all
+// of it.
+func (c Cluster) holds(p netip.Prefix) bool {
+	return c.PodCIDR.IsValid() && c.PodCIDR.Contains(p.Addr()) && p.Bits() > c.PodCIDR.Bits()
+}
+
+// ErrPodRangeRecord is the error of a pass on a node whose record of the
+// cluster's pod range is not the cluster's.
+var ErrPodRangeRecord = errors.New("this node's record of the cluster's pod range is wrong")
+
+// checkRecord tells a wrong record of the cluster's pod range from wrong
+// Nodes: the cluster cut this node's own range from its pod range, so when
+// the range on record does not hold it, the record is what is wrong, and
+// every route would be refused for it.
+func (c Cluster) checkRecord(nodes []Node) error {
+	for _, n := range nodes {
+		if n.Name != c.Self {
+			continue
+		}
+		if own, ok := podRange(n); ok && !c.holds(own) {
+			return fmt.Errorf("%w: the cluster gave this node the pod range %s, which is not a part of %s, the cluster pod "+
+				"range this node has on record, so it can check no route and keeps none. A worker has the range its join "+
+				"line gave it, and the default without one: restart it with `stratum up --worker --pod-cidr <the cluster's "+
+				"pod range>`, the --pod-cidr `stratum token create` prints on a control plane", ErrPodRangeRecord, own, c.PodCIDR)
+		}
+	}
+	return nil
 }
 
 func compareRoutes(a, b Route) int {
@@ -175,6 +221,13 @@ type Table interface {
 	Add(Route) error
 	// Delete removes a route Owned listed.
 	Delete(Route) error
+}
+
+// keeper is a Table whose routes can need changing while they stay wanted:
+// one that keeps a route on an interface, which the node's address can
+// leave. Keep puts such a route right, and reports whether it changed it.
+type keeper interface {
+	Keep(Route) (changed bool, err error)
 }
 
 // diff is what turns have into want: the routes to remove and the routes to
@@ -194,8 +247,9 @@ func diff(have, want []Route) (remove, add []Route) {
 }
 
 // Sync makes the routes t owns equal to want, removing before adding so a
-// changed next hop never meets its old route, and returns what it changed. It
-// goes on past a route that fails and returns every failure.
+// changed next hop never meets its old route, and returns what it changed: a
+// route that was kept but moved is both removed and added. It goes on past a
+// route that fails and returns every failure.
 func Sync(t Table, want []Route) (removed, added []Route, err error) {
 	have, err := t.Owned()
 	if err != nil {
@@ -203,6 +257,20 @@ func Sync(t Table, want []Route) (removed, added []Route, err error) {
 	}
 	remove, add := diff(have, want)
 	var errs []error
+	if k, ok := t.(keeper); ok {
+		for _, r := range have {
+			if !slices.Contains(want, r) {
+				continue
+			}
+			changed, err := k.Keep(r)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("keep the route %s: %w", r, err))
+			}
+			if changed {
+				removed, added = append(removed, r), append(added, r)
+			}
+		}
+	}
 	for _, r := range remove {
 		if err := t.Delete(r); err != nil {
 			errs = append(errs, fmt.Errorf("remove the route %s: %w", r, err))
@@ -254,6 +322,12 @@ type Reconciler struct {
 	// the Nodes are read at IdleInterval.
 	idle    bool
 	lastErr string
+	// filtered is the Nodes the selector picked when every Node was last
+	// read, all is what that read gave, and allAt when it was.
+	filtered, all []Node
+	allAt         time.Time
+	// now is the clock, which a test replaces.
+	now func() time.Time
 	// dropped is the nodes the last pass refused a route to, each with the
 	// reason it was told.
 	dropped map[string]string
@@ -299,9 +373,12 @@ func (r *Reconciler) pass(ctx context.Context) error {
 		for _, n := range nodes {
 			to[n.Name] = true
 		}
-		if nodes, err = r.Source.Nodes(ctx, ""); err != nil {
+		if nodes, err = r.everyNode(ctx, nodes); err != nil {
 			return fmt.Errorf("list the cluster's nodes: %w", err)
 		}
+	}
+	if err := r.Cluster.checkRecord(nodes); err != nil {
+		return err
 	}
 	want, dropped := Routes(nodes, to, r.Cluster)
 	r.warnDropped(dropped)
@@ -338,6 +415,34 @@ func (r *Reconciler) pass(ctx context.Context) error {
 	r.settled = err == nil && len(want) == 0
 	r.idle = r.settled && nothing
 	return err
+}
+
+// everyNode is every Node of the cluster, for the picked ones to be checked
+// against. The whole list is large on a large cluster and every node reads
+// it, so it is read when the picked Nodes changed, which is when a route
+// may, and otherwise at IdleInterval: until then the last one stands.
+func (r *Reconciler) everyNode(ctx context.Context, picked []Node) ([]Node, error) {
+	now := time.Now
+	if r.now != nil {
+		now = r.now
+	}
+	picked = slices.Clone(picked)
+	slices.SortFunc(picked, func(a, b Node) int { return cmp.Compare(a.Name, b.Name) })
+	fresh := r.all != nil && r.IdleInterval > 0 && now().Sub(r.allAt) < r.IdleInterval
+	if fresh && slices.EqualFunc(picked, r.filtered, sameNode) {
+		return r.all, nil
+	}
+	all, err := r.Source.Nodes(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	r.filtered, r.all, r.allAt = picked, all, now()
+	return all, nil
+}
+
+func sameNode(a, b Node) bool {
+	return a.Name == b.Name && a.Created.Equal(b.Created) &&
+		slices.Equal(a.PodCIDRs, b.PodCIDRs) && slices.Equal(a.InternalIPs, b.InternalIPs)
 }
 
 // warnDropped says which nodes get no route, each once for as long as its
