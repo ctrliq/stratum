@@ -1122,10 +1122,10 @@ Drain the node first, as for any worker. With `--yes`, uninstall:
    delete the containers and their images;
 2. stops and deletes the `stratum` service and its event-log source;
 3. deletes the Windows Firewall rules Stratum added;
-4. deletes the pod network `stratum` and the host's endpoint on it from the
-   Host Networking Service;
-5. deletes the host routes to other nodes' pods that Stratum added, and leaves
+4. deletes the host routes to other nodes' pods that Stratum added, and leaves
    every other route alone;
+5. deletes the pod network `stratum` and the host's endpoint on it from the
+   Host Networking Service;
 6. deletes `C:\ProgramData\stratum`, which holds the node's data,
    configuration and runtime state, and the backups upgrades left beside
    `stratum.exe`.
