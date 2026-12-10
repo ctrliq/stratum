@@ -2,11 +2,14 @@ package mcp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ctrliq/stratum/internal/upgrade"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -100,5 +103,42 @@ func TestUpgradeApplyClusterRefusesAnUnstagedBinary(t *testing.T) {
 	_, _, err := UpgradeApplyHandler(nil)(context.Background(), nil, UpgradeApplyIn{Scope: "cluster", From: "/tmp/anything"})
 	if err == nil || !strings.Contains(err.Error(), "is not a binary in") {
 		t.Fatalf("upgrade_apply scope=cluster from=/tmp/anything: %v, want a refusal naming the stage directory", err)
+	}
+}
+
+// TestWindowsUpgradeHintNamesTheToolInput: a cluster upgrade refused for its
+// Windows options names the CLI's flags, so the tool adds its own input's name
+// to that refusal, and to no other error.
+func TestWindowsUpgradeHintNamesTheToolInput(t *testing.T) {
+	refused := fmt.Errorf("%w: --windows-sha256 is not set", upgrade.ErrWindowsOptions)
+	got := windowsUpgradeHint(refused)
+	if !errors.Is(got, upgrade.ErrWindowsOptions) {
+		t.Fatalf("the hint dropped the refusal: %v", got)
+	}
+	for _, want := range []string{"--windows-sha256 is not set", "windows_sha256", version.WindowsUpgradeStagePath} {
+		if !strings.Contains(got.Error(), want) {
+			t.Errorf("the hinted refusal is missing %q: %v", want, got)
+		}
+	}
+	other := errors.New("drain: timed out")
+	if got := windowsUpgradeHint(other); got != other {
+		t.Errorf("an unrelated error was rewritten: %v", got)
+	}
+	if got := windowsUpgradeHint(nil); got != nil {
+		t.Errorf("no error became %v", got)
+	}
+}
+
+// TestWindowsPlanNote: the plan says nothing more for a Linux cluster, and
+// for one with Windows nodes names them and the input upgrade_apply needs.
+func TestWindowsPlanNote(t *testing.T) {
+	if got := windowsPlanNote([]upgrade.Node{{Name: "cp1", IsCP: true}, {Name: "w1", OS: "linux"}}); got != "" {
+		t.Errorf("a Linux cluster's plan adds %q", got)
+	}
+	got := windowsPlanNote([]upgrade.Node{{Name: "cp1", IsCP: true}, {Name: "win1", OS: "windows"}, {Name: "win2", OS: "windows"}})
+	for _, want := range []string{"win1, win2", "windows_sha256", version.WindowsUpgradeStagePath, "not run on them"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the note is missing %q: %s", want, got)
+		}
 	}
 }

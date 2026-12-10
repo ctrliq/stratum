@@ -12,10 +12,10 @@ func setPlatformRoots() {
 }
 
 const (
-	defaultConfDir     = `C:\ProgramData\stratum\etc`
-	defaultDataDir     = `C:\ProgramData\stratum\data`
-	defaultRunDir      = `C:\ProgramData\stratum\run`
-	defaultInstallPath = `C:\Program Files\stratum\stratum.exe`
+	defaultConfDir     = WindowsConfDir
+	defaultDataDir     = WindowsDataDir
+	defaultRunDir      = WindowsRunDir
+	defaultInstallPath = WindowsInstallPath
 
 	// ContainerdSock is the CRI endpoint used in the kubelet config.
 	ContainerdSock = "npipe:////./pipe/stratum-containerd"

@@ -1918,6 +1918,11 @@ func TestDestructiveHandlers_PassTheValidatedOptions(t *testing.T) {
 					t.Errorf("UpgradeCluster received %+v", gotCluster)
 				}
 			}},
+			{"the Windows pin reaches UpgradeCluster, and the path is never the caller's", UpgradeApplyIn{Scope: "cluster", From: stagedA, WindowsSHA256: "abc123"}, "upgradeCluster", "", func(t *testing.T) {
+				if gotCluster.WindowsSHA256 != "abc123" || gotCluster.WindowsFrom != "" {
+					t.Errorf("UpgradeCluster received Windows pin %q and path %q, want the pin and the default path", gotCluster.WindowsSHA256, gotCluster.WindowsFrom)
+				}
+			}},
 			{"no scope", UpgradeApplyIn{}, "", "scope is required", nil},
 			{"an unknown scope", UpgradeApplyIn{Scope: "weekly"}, "", "unknown scope", nil},
 			{"a cluster scope without a staged binary", UpgradeApplyIn{Scope: "cluster"}, "", "scope=cluster requires from", nil},

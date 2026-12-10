@@ -628,9 +628,27 @@ func UpgradePlanHandler(conn *kube.Connector) sdk.ToolHandlerFor[UpgradePlanIn, 
 			out.Steps = append(out.Steps, step)
 		}
 		out.Note = "This is a preview. Nothing has changed. Control planes are always upgraded one at a " +
-			"time so two etcd members are never down together."
+			"time so two etcd members are never down together." + windowsPlanNote(plan.Nodes)
 		return nil, out, nil
 	}
+}
+
+// windowsPlanNote is what the plan adds for a cluster with Windows nodes:
+// they upgrade from their own binary, which upgrade_apply must be given the
+// sha256 of, and without the steps that only apply to a Linux node.
+func windowsPlanNote(nodes []upgrade.Node) string {
+	var names []string
+	for _, n := range nodes {
+		if n.Windows() {
+			names = append(names, n.Name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" Windows node(s) %s upgrade from the Windows upgrade binary staged on each at %s: upgrade_apply refuses "+
+		"this cluster without windows_sha256, that binary's sha256. No images are imported on them, and the SELinux and AppArmor "+
+		"prerequisite checks and the post-upgrade node checks are not run on them.", strings.Join(names, ", "), version.WindowsUpgradeStagePath)
 }
 
 // ------------------------------------------------------ uninstall_preview

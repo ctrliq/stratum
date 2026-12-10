@@ -20,6 +20,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -146,6 +148,38 @@ func confirmMaintenanceLease(ctx context.Context, guard *maintlease.Guard, what 
 type cnode struct {
 	Name string
 	IsCP bool
+	// Windows is set for a node whose status.nodeInfo.operatingSystem is
+	// windows. Its stratum has no certs command, so no phase can run on it.
+	Windows bool
+}
+
+// ErrWindowsNodes marks a cluster certificate operation refused, before
+// anything is changed, because the cluster has Windows nodes: every phase is
+// a `stratum certs` command run on each node, and a Windows node's stratum
+// has none.
+var ErrWindowsNodes = errors.New("the cluster has Windows nodes, which cannot run this operation's node step")
+
+// refuseWindowsNodes refuses operation on a cluster with a Windows node,
+// naming each. left is what going ahead would leave on them, in the refusal's
+// words. Nothing can be run on a Windows node in their place, so the way
+// through is to take them out of the cluster for the operation: a node that
+// joins afterwards takes the cluster's trust and its own credentials as they
+// are then.
+func refuseWindowsNodes(operation, left string, nodes []cnode) error {
+	var names []string
+	for _, n := range nodes {
+		if n.Windows {
+			names = append(names, n.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	return fmt.Errorf("certs: refusing `%s` (nothing has been changed): %w. Windows node(s): %s. Each step is a `stratum certs` command run on every node, "+
+		"which runs on Linux nodes only, so %s. Drain and delete each Windows node (`stratum kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`, "+
+		"then `stratum kubectl delete node <node>`), run `%s` again, and join the Windows nodes back when it has finished",
+		operation, ErrWindowsNodes, strings.Join(names, ", "), left, operation)
 }
 
 // fetchStagedMaterial (follower CP, trust-new) pulls the initiator's staged CA
@@ -930,7 +964,12 @@ func RotateCAClusterContext(ctx context.Context, w io.Writer, o CARotateOptions,
 		return err
 	}
 	d := &prodCADriver{ctx: ctx, w: w, build: build, o: o, me: me, cs: cs}
-	if _, err := d.Survey(); err != nil {
+	nodes, err := d.Survey()
+	if err != nil {
+		return err
+	}
+	if err := refuseWindowsNodes("stratum certs rotate-ca --cluster",
+		"the rotation would finish with them still trusting only the old CA and holding credentials it signed, which the other nodes no longer accept", nodes); err != nil {
 		return err
 	}
 	// A halted rotation is not refused: a re-run of this command IS the resume —
@@ -1360,6 +1399,11 @@ func FinalizePreflight(ctx context.Context, w io.Writer, cs kubernetes.Interface
 		return err
 	}
 	for i := range nl.Items {
+		if nl.Items[i].Status.NodeInfo.OperatingSystem == nodejob.Windows {
+			return fmt.Errorf("node %s is a Windows node that joined while this rotation was running, and has run none of its phases: %w. "+
+				"Drain and delete it (`stratum kubectl drain %[1]s --ignore-daemonsets --delete-emptydir-data`, then `stratum kubectl delete node %[1]s`), "+
+				"run the rotation again to finish it, and join the node back afterwards", nl.Items[i].Name, ErrWindowsNodes)
+		}
 		if !nodejob.Ready(&nl.Items[i]) {
 			return fmt.Errorf("node %s is not Ready", nl.Items[i].Name)
 		}
@@ -1458,7 +1502,7 @@ func classifyForCA(ctx context.Context, cs kubernetes.Interface) ([]cnode, error
 	for i := range nl.Items {
 		cp := nl.Items[i].Labels[k8sutil.ControlPlaneLabel] == "true"
 		anyCP = anyCP || cp
-		out = append(out, cnode{Name: nl.Items[i].Name, IsCP: cp})
+		out = append(out, cnode{Name: nl.Items[i].Name, IsCP: cp, Windows: nl.Items[i].Status.NodeInfo.OperatingSystem == nodejob.Windows})
 	}
 	if !anyCP {
 		return nil, fmt.Errorf("no node carries the %s label — label the control planes first (stratum kubectl label node <cp> %s=true)",
@@ -1537,12 +1581,11 @@ func runCAJob(w io.Writer, ctx context.Context, cs kubernetes.Interface, n cnode
 // shell features, pass the values in as environment variables and read them
 // quoted, rather than re-introducing interpolation here.
 func caNodeArgv(phase string, fetchShared, force bool, runID ...string) []string {
-	argv := []string{
-		"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+	argv := nodejob.HostArgv(nodejob.Linux,
 		version.StratumInstallPath, "certs", "rotate-ca",
 		"--phase", phase,
 		"--yes",
-	}
+	)
 	if len(runID) > 0 && runID[0] != "" {
 		argv = append(argv, "--rotation-run", runID[0])
 	}

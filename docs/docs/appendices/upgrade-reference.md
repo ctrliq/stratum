@@ -20,6 +20,8 @@ Rollback page.
 | `--target <version>` | one node: the `--from` binary's version, else this binary's; `--cluster`: the version of the binary that starts the run | the bare Kubernetes version, `vMAJOR.MINOR.PATCH` |
 | `--cluster` | off | roll the whole cluster; run it on a control-plane node |
 | `--yes` | off | required with `--cluster`, unless `--dry-run` is set |
+| `--windows-from <path>` | `C:\ProgramData\stratum\data\upgrade\stratum.exe` | with `--cluster`, the Windows upgrade binary, staged at this path on every Windows node; see [Windows workers](#windows-workers) |
+| `--windows-sha256 <sha256>` | none | with `--cluster`, the sha256 of the Windows upgrade binary; required when the cluster has a Windows node |
 | `--workers-max-unavailable <n>` | `1` | with `--cluster`, how many workers upgrade at once; control planes always upgrade one at a time |
 | `--drain-grace <seconds>` | `60` | with `--cluster`, the drain's grace period |
 | `--soak <seconds>` | `15` | how long to wait before the health gate |
@@ -53,6 +55,7 @@ every node converges on the target. The downgrade check compares it with the
 | `control-plane not quorum-healthy: <ready>/<total> CP nodes Ready` | half or fewer of the control planes are Ready |
 | `control-plane has no margin: …` | a control plane is NotReady, and draining another would leave etcd without quorum. Three control planes with one NotReady are refused. Bring the NotReady one back, or upgrade it on its own with `stratum upgrade --from`, then retry |
 | `node <node> has an unfinished upgrade to <v> …` | a node's interrupted upgrade went to a different version. Finish it with that `--target`, or run `stratum rollback` on that node |
+| `the cluster has Windows nodes this run cannot upgrade: …` | the cluster has a Windows node and `--windows-sha256` is missing or is not a sha256, `--windows-from` is not an absolute Windows path, a Windows node carries the control-plane label, or a Windows node is not `amd64`. See [Windows workers](#windows-workers) |
 
 A single node also refuses a `--target` its binary does not install:
 `--target <t> does not match the upgrade binary <path>, which installs Kubernetes <v> — wrong artifact staged?`.
@@ -100,6 +103,69 @@ The installed `stratum` that starts the rollout makes the build check, not the
 every node, and installs the new build only if the `--from` binary has the
 check.
 
+## Windows workers
+
+A Windows worker upgrades from its own binary, `stratum.exe`, not from the
+file at `--from`. `upgrade --cluster` runs on a Linux control plane, which can
+neither run nor read that file, so two flags describe it:
+
+| Flag | What the run does with it |
+|---|---|
+| `--windows-from <path>` | runs the file at this path on every Windows node. The default is `C:\ProgramData\stratum\data\upgrade\stratum.exe` |
+| `--windows-sha256 <sha256>` | has every Windows node refuse a staged file with another sha256. Uppercase and lowercase digits are both accepted |
+
+The sha256 is the only pin a Windows node gets: it holds the staged file to
+those exact bytes. Neither the build ID nor the sha256 of the `--from` binary
+is applied to a Windows node.
+
+Stage the file from an elevated session. A Windows node refuses a staged
+binary that is not owned by Administrators or SYSTEM, or that other users can
+write.
+
+A run on a cluster with a Windows node refuses, before it takes its leases or
+touches any node, when:
+
+- `--windows-sha256` is not set, or is not 64 hexadecimal digits
+- `--windows-from` is not an absolute Windows path
+- a Windows node carries `stratum.ciq.com/control-plane=true`: a Windows node
+  is always a worker
+- a Windows node is not `amd64`: the Windows binary is built for `amd64` only,
+  and `--windows-sha256` pins that one file. The refusal names each such node
+  and its architecture
+
+`upgrade --cluster --dry-run` prints the same refusal as
+`this run would refuse: …`, and one line that names the Windows nodes and the
+path they upgrade from. A cluster with no Windows node needs neither flag.
+
+Each Windows node goes through the same cordon, drain, upgrade Job, stamp and
+uncordon as a Linux worker, in the same batches of `--workers-max-unavailable`.
+These parts differ:
+
+| Step | On a Windows node |
+|---|---|
+| The upgrade Job's pod | a HostProcess pod that runs as `NT AUTHORITY\SYSTEM` on the host's network, from the pause image the node already holds. A Linux node's Job is a privileged `hostPID` pod |
+| The command | `<--windows-from> upgrade --from <--windows-from> --target <version> --expect-sha256 <--windows-sha256>`, run directly with no shell. `--soak`, `--skip-snapshot` and the control-plane flags are not passed |
+| SELinux and AppArmor prerequisite checks | not run; the run prints `<node> is a Windows node: the SELinux and AppArmor prerequisite checks do not apply and are not run; …` |
+| Image import | not run: the Windows binary carries no images, and the add-ons the import is for run on Linux nodes. The run prints `<node> is a Windows node: no images are imported, …` |
+| Build check before the drain | run, with `--check`, as on a Linux node: a node that already runs this build is not drained, and a node with another binary staged refuses before it is cordoned |
+| The staged binary check that MCP adds | not run: it is a host shell script. The sha256 pin covers the file's bytes |
+| After the Job | the Job replaces the binary and exits, and the node's `stratum` service then restarts into the new one. The run waits up to 5 minutes for the Node to be Ready with its kubelet at `--target`, and then, within the same 5 minutes, for the node's running `stratum` service to report the staged build: it runs the build check again until that answers that the node is current. An answer that the node still needs the upgrade is expected for the first seconds, while the old service is still running, and a check that is running when the service restarts is killed and fails; the run asks again after either. Only a check that exits 1 twice in a row, the node refusing the staged binary, ends the wait early. The run then holds `--soak` seconds and checks the Node again |
+| [Post-upgrade node checks](#post-upgrade-node-checks) | not run: a check's command is a path on a Linux host. For each check whose selector matches the node, the run prints `<node> is a Windows node: post-upgrade check <name> selects it and is not run, …` |
+
+A Windows node whose Job fails, which does not come back Ready at `--target`
+in time, or whose service is not running the new build in time, stops the run
+like any other failed node: it stays cordoned, and the error ends with the
+command that finishes it, which carries `--windows-sha256`.
+
+| Error | Meaning |
+|---|---|
+| `Windows node <node> did not come back Ready at <version> in time after its upgrade Job (…)` | names what the Node last reported |
+| `Windows node <node> did not restart its service onto the new build in time after its upgrade Job, although the node is Ready at <version> (…)` | the binary was replaced and the service is still the old build, or is not running |
+| `Windows node <node> refused the check of its running build twice after its upgrade Job (exit 1; …)` | the node refused the staged binary after the upgrade, in two checks in a row, for the reason in the Job's log |
+
+Check the `stratum` service and its log on that node, then re-run.
+`stratum.exe rollback` on the node puts back the binary the upgrade replaced.
+
 ## What a cluster upgrade creates
 
 | Object | Name | Purpose |
@@ -145,8 +211,9 @@ check.
 - Control planes upgrade first, one at a time, so etcd keeps its quorum.
   Workers follow, up to `--workers-max-unavailable` at once.
 - Before it touches any node, the run imports the upgrade binary's images on
-  every Ready node, up to four at a time. A node that cannot import them stops
-  the run before anything is cordoned. A NotReady node is skipped with a warning.
+  every Ready Linux node, up to four at a time. A node that cannot import them
+  stops the run before anything is cordoned. A NotReady node is skipped with a
+  warning, and a [Windows worker](#windows-workers) imports nothing.
 - Each node is drained before it is upgraded. The drain uses the eviction API,
   so the API server enforces PodDisruptionBudgets however many nodes drain at
   once.
@@ -475,6 +542,10 @@ With checks declared, those steps offer only the re-run.
   check it does not name, before it changes anything.
 - **Only cluster upgrades run checks.** A one-node `stratum upgrade` and
   `stratum rollback` run none.
+- **No check runs on a Windows node.** A check whose selector matches a
+  [Windows worker](#windows-workers) is named in the run's output and skipped
+  there, and the node is uncordoned without it. Keep Windows nodes out of a
+  check's `nodeSelector`, for example with `kubernetes.io/os=linux`.
 
 ## The supervisor restart
 

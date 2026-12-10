@@ -242,3 +242,51 @@ func TestUpgradeNodeChecksReachTheClusterUpgrade(t *testing.T) {
 		t.Errorf("--node-checks without --cluster = %v, want it refused", err)
 	}
 }
+
+// TestUpgradeWindowsFlagsReachTheClusterUpgrade: --windows-from and
+// --windows-sha256 name the binary a cluster upgrade runs on Windows nodes.
+// The path defaults to the Windows node's staging path, and neither flag
+// means anything to one node's upgrade.
+func TestUpgradeWindowsFlagsReachTheClusterUpgrade(t *testing.T) {
+	oldVersion := version.K8sVersion
+	version.K8sVersion = "v1.37.1"
+	t.Cleanup(func() { version.K8sVersion = oldVersion })
+	var got *upgrade.ClusterOptions
+	old := upgradeCluster
+	upgradeCluster = func(_ io.Writer, o upgrade.ClusterOptions) error { got = &o; return nil }
+	t.Cleanup(func() { upgradeCluster = old })
+	const sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	run := func(args ...string) error {
+		got = nil
+		root := NewRootCommand()
+		root.SetArgs(args)
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		return root.Execute()
+	}
+	cluster := []string{"upgrade", "--cluster", "--dry-run", "--from", "/var/lib/stratum/upgrade/stratum-next"}
+
+	if err := run(cluster...); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.WindowsFrom != `C:\ProgramData\stratum\data\upgrade\stratum.exe` || got.WindowsSHA256 != "" {
+		t.Fatalf("ClusterOptions = %+v, want the default Windows path and no pin", got)
+	}
+
+	if err := run(append(cluster, "--windows-from", `D:\stage\stratum.exe`, "--windows-sha256", sum)...); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.WindowsFrom != `D:\stage\stratum.exe` || got.WindowsSHA256 != sum {
+		t.Fatalf("ClusterOptions = %+v, want the given Windows path and pin", got)
+	}
+
+	for _, args := range [][]string{
+		{"upgrade", "--windows-sha256", sum},
+		{"upgrade", "--windows-from", `D:\stage\stratum.exe`},
+	} {
+		if err := run(args...); err == nil || !strings.Contains(err.Error(), "they need --cluster") {
+			t.Errorf("%q = %v, want it refused without --cluster", args, err)
+		}
+	}
+}

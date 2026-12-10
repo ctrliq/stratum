@@ -411,12 +411,11 @@ func parseStaleLines(log string) []staleToken {
 
 // scanNodeArgv is the argv of a node's scan Job; shell-free, as caNodeArgv is.
 func scanNodeArgv(oldKid string, restart bool) []string {
-	argv := []string{
-		"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+	argv := nodejob.HostArgv(nodejob.Linux,
 		version.StratumInstallPath, "certs", "rotate-ca",
 		"--scan-tokens", "--old-kid", oldKid,
 		"--yes",
-	}
+	)
 	if restart {
 		argv = append(argv, "--restart-kubelet")
 	}

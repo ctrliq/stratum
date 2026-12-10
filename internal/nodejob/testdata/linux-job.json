@@ -1,0 +1,52 @@
+{
+  "metadata": {
+    "name": "stratum-upgrade-node1",
+    "namespace": "kube-system",
+    "labels": {
+      "stratum.ciq.com/upgrade": "node1"
+    },
+    "annotations": {
+      "stratum.ciq.com/node": "node1"
+    }
+  },
+  "spec": {
+    "activeDeadlineSeconds": 900,
+    "backoffLimit": 0,
+    "template": {
+      "metadata": {},
+      "spec": {
+        "containers": [
+          {
+            "name": "upgrade",
+            "image": "ghcr.io/ctrliq/stratum/busybox:unknown",
+            "command": [
+              "nsenter",
+              "-t",
+              "1",
+              "--",
+              "/bin/stratum",
+              "upgrade"
+            ],
+            "resources": {},
+            "imagePullPolicy": "IfNotPresent",
+            "securityContext": {
+              "privileged": true
+            }
+          }
+        ],
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 30,
+        "nodeName": "node1",
+        "hostNetwork": true,
+        "hostPID": true,
+        "tolerations": [
+          {
+            "operator": "Exists"
+          }
+        ],
+        "priorityClassName": "system-node-critical"
+      }
+    }
+  },
+  "status": {}
+}

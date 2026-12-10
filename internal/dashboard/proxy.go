@@ -190,11 +190,14 @@ func isStreaming(r *http.Request) bool {
 type proxy struct {
 	rp        *httputil.ReverseProxy
 	nodeShell bool
-	log       *slog.Logger
+	// nodeOS reads a Node's status.nodeInfo.operatingSystem as the request's
+	// own user, for checkWindowsNodeShell.
+	nodeOS func(ctx context.Context, node string) (string, error)
+	log    *slog.Logger
 }
 
 func newProxy(t *target, enableNodeShell bool, log *slog.Logger) *proxy {
-	p := &proxy{nodeShell: enableNodeShell, log: log}
+	p := &proxy{nodeShell: enableNodeShell, nodeOS: nodeOSFrom(t), log: log}
 	p.rp = &httputil.ReverseProxy{
 		Rewrite:       func(pr *httputil.ProxyRequest) { rewriteRequest(pr.Out, k8sPrefix, *t) },
 		Transport:     t.Transport,
@@ -253,6 +256,9 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Before forwarding, always: a refusal that ran after the apiserver had
 	// already created the pod would not be a gate.
 	if refused := p.checkNodeShell(w, r, stripped.Path); refused {
+		return
+	}
+	if refused := p.checkWindowsNodeShell(w, r, stripped.Path); refused {
 		return
 	}
 

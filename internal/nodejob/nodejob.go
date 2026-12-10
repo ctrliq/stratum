@@ -1,13 +1,15 @@
-// Package nodejob runs a privileged, node-pinned Job that nsenters PID 1 and
-// execs the on-host stratum binary, then gates on the Job result. It is the one
-// implementation of a mechanism that internal/upgrade (rolling upgrades) and
-// internal/certs (cluster CA rotation) both drive, so the two drivers cannot
-// diverge. Every change to the privileged-Job runner — stale-Job
-// guard, image pin, security-context tightening — lives here once.
+// Package nodejob runs a node-pinned Job that execs the on-host stratum
+// binary, then gates on the Job result. It is the one implementation of a
+// mechanism that internal/upgrade (rolling upgrades) and internal/certs
+// (cluster CA rotation) both drive, so the two drivers cannot diverge. Every
+// change to the Job runner — stale-Job guard, image pin, security-context
+// tightening — lives here once.
 //
-// The Job pod is deliberately hostPID/hostNetwork + privileged and runs a
-// shell-free argv (nsenter execs the binary directly; no /bin/bash -c), so no
-// interpreter ever re-parses a caller value.
+// On a Linux node the Job pod is deliberately hostPID/hostNetwork + privileged
+// and nsenters PID 1; on a Windows node it is a HostProcess pod, which runs on
+// the host as it is. Either way it runs a shell-free argv (HostArgv: the
+// binary is exec'd directly; no /bin/bash -c, no cmd.exe), so no interpreter
+// ever re-parses a caller value.
 package nodejob
 
 import (
@@ -54,19 +56,22 @@ func readTimeout() time.Duration {
 // maxNameLen is the Kubernetes object-name limit; TruncName fits Job names to it.
 const maxNameLen = 63
 
-// Spec describes one privileged node Job. Namespace/Name/Node/LabelKey/Container/
-// Argv define the pod; ActiveDeadline and PollAttempts bound it; Kind names it
-// in the error messages so each caller keeps its own wording.
+// Spec describes one privileged node Job. Namespace/Name/Node/OS/LabelKey/
+// Container/Argv define the pod; ActiveDeadline and PollAttempts bound it; Kind
+// names it in the error messages so each caller keeps its own wording.
 type Spec struct {
 	// Output receives cleanup warnings. Nil preserves stdout for standalone
 	// callers; operations serving MCP supply their own progress writer.
-	Output         io.Writer
-	Namespace      string
-	Name           string   // Job name; use TruncName to respect the 63-char limit
-	Node           string   // pod NodeName, and the value of the LabelKey label
+	Output    io.Writer
+	Namespace string
+	Name      string // Job name; use TruncName to respect the 63-char limit
+	Node      string // pod NodeName, and the value of the LabelKey label
+	// OS is the node's status.nodeInfo.operatingSystem. Empty means Linux;
+	// Windows gets the HostProcess pod.
+	OS             string
 	LabelKey       string   // label whose value is Node (e.g. stratum.ciq.com/upgrade)
 	Container      string   // container name
-	Argv           []string // full shell-free command: nsenter … -- <binary> …
+	Argv           []string // full shell-free command, from HostArgv with the same OS
 	ActiveDeadline time.Duration
 	PollAttempts   int    // completion polls, one every pollInterval
 	Kind           string // noun for error messages, e.g. "per-node upgrade" / "carotate"
@@ -82,6 +87,35 @@ func (s Spec) output() io.Writer {
 		return s.Output
 	}
 	return os.Stdout
+}
+
+// Linux and Windows are status.nodeInfo.operatingSystem on a node of each,
+// as Spec.OS and HostArgv take it. Windows is the one value that does not
+// mean Linux.
+const (
+	Linux   = "linux"
+	Windows = version.WindowsOS
+)
+
+// windowsRunAs is the account a Windows node Job runs as: the one the stratum
+// service itself runs under.
+const windowsRunAs = `NT AUTHORITY\SYSTEM`
+
+// nsenterPrefix enters every namespace of the host's PID 1 from the Job's
+// privileged hostPID container, so what follows it runs on the host.
+var nsenterPrefix = []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--"}
+
+// HostArgv is the container argv that runs command on the host of a node
+// running os, which is a Node's status.nodeInfo.operatingSystem and means
+// Linux when empty. A Linux Job's container reaches the host through nsenter;
+// a Windows Job's HostProcess container is already on it, so its argv is
+// command itself. It is the one definition of that prefix: command[0] is
+// exec'd directly either way, with no shell between.
+func HostArgv(os string, command ...string) []string {
+	if os == Windows {
+		return append([]string{}, command...)
+	}
+	return append(append([]string{}, nsenterPrefix...), command...)
 }
 
 // NodeAnnotation carries the target node's name verbatim.
@@ -127,6 +161,10 @@ func TruncName(name string) string {
 // Build renders the Job object for s. Pure — split out so the pod spec is
 // unit-testable without a cluster.
 func Build(s Spec) *batchv1.Job {
+	pod := linuxPod(s)
+	if s.OS == Windows {
+		pod = windowsPod(s)
+	}
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        s.Name,
@@ -137,28 +175,60 @@ func Build(s Spec) *batchv1.Job {
 		Spec: batchv1.JobSpec{
 			BackoffLimit:          ptr.To(int32(0)),
 			ActiveDeadlineSeconds: ptr.To(int64(s.ActiveDeadline.Seconds())),
-			Template: corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{
-					PriorityClassName:             priorityClass(s.Critical),
-					NodeName:                      s.Node,
-					HostPID:                       true,
-					HostNetwork:                   true,
-					RestartPolicy:                 corev1.RestartPolicyNever,
-					TerminationGracePeriodSeconds: ptr.To(int64(30)),
-					Tolerations:                   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
-					Containers: []corev1.Container{{
-						Name: s.Container,
-						// Never pull: the image ships in the airgap payload, and an
-						// upgrade or CA rotation is exactly when a node may have no
-						// registry reachable.
-						Image:           version.NsenterImage,
-						ImagePullPolicy: corev1.PullIfNotPresent,
-						SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true)},
-						Command:         s.Argv,
-					}},
-				},
+			Template:              corev1.PodTemplateSpec{Spec: pod},
+		},
+	}
+}
+
+func linuxPod(s Spec) corev1.PodSpec {
+	return corev1.PodSpec{
+		PriorityClassName:             priorityClass(s.Critical),
+		NodeName:                      s.Node,
+		HostPID:                       true,
+		HostNetwork:                   true,
+		RestartPolicy:                 corev1.RestartPolicyNever,
+		TerminationGracePeriodSeconds: ptr.To(int64(30)),
+		Tolerations:                   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+		Containers: []corev1.Container{{
+			Name: s.Container,
+			// Never pull: the image ships in the airgap payload, and an
+			// upgrade or CA rotation is exactly when a node may have no
+			// registry reachable.
+			Image:           version.NsenterImage,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true)},
+			Command:         s.Argv,
+		}},
+	}
+}
+
+// windowsPod is the pod of a Job on a Windows node: a HostProcess pod, which
+// runs its command on the host as SYSTEM, where the Linux pod needs hostPID,
+// privileged and nsenter to get there. HostProcess requires the host's
+// network. The image is the node's own pause image: a HostProcess container
+// runs the host's files, not its image's, and every Windows node already holds
+// that one, so the Job pulls nothing.
+func windowsPod(s Spec) corev1.PodSpec {
+	return corev1.PodSpec{
+		PriorityClassName:             priorityClass(s.Critical),
+		NodeName:                      s.Node,
+		OS:                            &corev1.PodOS{Name: corev1.Windows},
+		HostNetwork:                   true,
+		RestartPolicy:                 corev1.RestartPolicyNever,
+		TerminationGracePeriodSeconds: ptr.To(int64(30)),
+		Tolerations:                   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+		SecurityContext: &corev1.PodSecurityContext{
+			WindowsOptions: &corev1.WindowsSecurityContextOptions{
+				HostProcess:   ptr.To(true),
+				RunAsUserName: ptr.To(windowsRunAs),
 			},
 		},
+		Containers: []corev1.Container{{
+			Name:            s.Container,
+			Image:           version.WindowsSandboxImage,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			Command:         s.Argv,
+		}},
 	}
 }
 
