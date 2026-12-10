@@ -297,6 +297,9 @@ func InstallUnit(argv []string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkServiceBinary(argv[0]); err != nil {
+		return err
+	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("connect to the Service Control Manager: %w", err)
@@ -341,6 +344,23 @@ func InstallUnit(argv []string) error {
 	}
 	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
 		return fmt.Errorf("set the %s service to restart after a failed start: %w", ServiceName, err)
+	}
+	return nil
+}
+
+// checkServiceBinary refuses to register a binary outside Program Files as
+// the service: the service runs as the system at every boot, and whoever can
+// replace the file it names runs as the system too. Program Files is the
+// directory Windows keeps closed to everyone but administrators.
+func checkServiceBinary(exe string) error {
+	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return fmt.Errorf("find Program Files: %w", err)
+	}
+	if !underDir(exe, programFiles) {
+		return fmt.Errorf("%s is not under %s, where only an administrator can replace it; "+
+			"copy it to %s and run it from there so this node comes back after a reboot",
+			exe, programFiles, version.StratumInstallPath)
 	}
 	return nil
 }

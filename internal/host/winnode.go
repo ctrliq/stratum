@@ -186,3 +186,28 @@ func splitDACL(sddl string) (flags, entries string, ok bool) {
 	}
 	return flags, "(" + entries, true
 }
+
+// underDir reports whether path is inside dir, comparing as Windows does,
+// without regard to case.
+func underDir(path, dir string) bool {
+	path, dir = strings.ToLower(windowsClean(path)), strings.ToLower(windowsClean(dir))
+	return strings.HasPrefix(path, dir+`\`)
+}
+
+// windowsClean removes . and .. elements and repeated separators from a
+// Windows path, on any host.
+func windowsClean(p string) string {
+	var out []string
+	for _, e := range strings.FieldsFunc(p, func(r rune) bool { return r == '\\' || r == '/' }) {
+		switch e {
+		case ".":
+		case "..":
+			if len(out) > 1 {
+				out = out[:len(out)-1]
+			}
+		default:
+			out = append(out, e)
+		}
+	}
+	return strings.Join(out, `\`)
+}
