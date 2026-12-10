@@ -17,3 +17,7 @@ const (
 	// ExeSuffix is what the operating system appends to an executable's name.
 	ExeSuffix = ""
 )
+
+// setPlatformRoots does nothing: the containerd registry paths are the
+// host's, not under the stratum roots.
+func setPlatformRoots() {}

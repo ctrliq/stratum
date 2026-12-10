@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -28,7 +29,7 @@ func visibleCommands(t *testing.T) []string {
 
 func TestWindowsOffersOnlyTheWorkerCommands(t *testing.T) {
 	onWindows(t)
-	want := []string{"kubectl", "registry", "rollback", "stage", "uninstall", "up", "upgrade", "version", "which"}
+	want := []string{"kubectl", "registry", "rollback", "stage", "up", "upgrade", "version", "which"}
 	if got := visibleCommands(t); !slices.Equal(got, want) {
 		t.Fatalf("commands on Windows = %v, want %v", got, want)
 	}
@@ -82,5 +83,19 @@ func TestUpNeedsWorkerOnWindows(t *testing.T) {
 	}
 	if err := requireWorkerOnWindows(true); err != nil {
 		t.Fatalf("a worker start on Windows was refused: %v", err)
+	}
+}
+
+func TestUninstallRefusesOnWindowsAndSaysHowToRemoveTheNode(t *testing.T) {
+	onWindows(t)
+	root := NewRootCommand()
+	root.SetArgs([]string{"uninstall", "--yes"})
+	root.SilenceErrors, root.SilenceUsage = true, true
+	err := root.Execute()
+	if !errors.Is(err, errNoWindowsUninstall) {
+		t.Fatalf("uninstall on Windows = %v; want errNoWindowsUninstall", err)
+	}
+	if !strings.Contains(err.Error(), "sc.exe delete stratum") {
+		t.Errorf("the refusal does not say how to remove the service: %v", err)
 	}
 }

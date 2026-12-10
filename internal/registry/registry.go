@@ -169,7 +169,7 @@ func certsDirName(mirrorKey string) string {
 	if mirrorKey == "*" {
 		return "_default"
 	}
-	return mirrorKey
+	return hostDirName(mirrorKey)
 }
 
 // WildcardCredentialsIgnored is the one copy of the operator warning for a

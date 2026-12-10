@@ -200,7 +200,7 @@ func TestKubeletKeepsTheNodesResolvConf(t *testing.T) {
 	if err := os.WriteFile(p, []byte("resolvConf: /var/lib/stratum/config/resolv.conf\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeKubeletConfig(&nodestate.NodeState{Role: "worker", Hostname: "w1"}); err != nil {
+	if err := writeLinuxKubeletConfig(&nodestate.NodeState{Role: "worker", Hostname: "w1"}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(p); strings.Contains(string(b), "resolvConf") {
@@ -219,7 +219,7 @@ func TestWriteCoreDNSUpstream(t *testing.T) {
 		}
 		stdout := os.Stdout
 		os.Stdout = w
-		err = WriteCoreDNSUpstream(&nodestate.NodeState{Role: "worker", Hostname: "w1"})
+		err = writeLinuxCoreDNSUpstream(&nodestate.NodeState{Role: "worker", Hostname: "w1"})
 		os.Stdout = stdout
 		w.Close()
 		if err != nil {
@@ -240,7 +240,7 @@ func TestWriteCoreDNSUpstream(t *testing.T) {
 	r, w, _ := os.Pipe()
 	stdout := os.Stdout
 	os.Stdout = w
-	err := WriteCoreDNSUpstream(&nodestate.NodeState{Role: "worker", Hostname: "w1"})
+	err := writeLinuxCoreDNSUpstream(&nodestate.NodeState{Role: "worker", Hostname: "w1"})
 	os.Stdout = stdout
 	w.Close()
 	if err != nil {

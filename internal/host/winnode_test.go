@@ -151,3 +151,21 @@ func TestDACLCurrent(t *testing.T) {
 		t.Error("the public and private access lists do not tell themselves apart")
 	}
 }
+
+func TestUnderDirComparesAsWindowsDoes(t *testing.T) {
+	const pf = `C:\Program Files`
+	for path, want := range map[string]bool{
+		`C:\Program Files\stratum\stratum.exe`:         true,
+		`c:\program files\stratum\stratum.exe`:         true,
+		`C:/Program Files/stratum/stratum.exe`:         true,
+		`C:\Program Files\..\wintests\stratum.exe`:     false,
+		`C:\Program Files (x86)\stratum\stratum.exe`:   false,
+		`C:\wintests\stratum.exe`:                      false,
+		`C:\Program Files`:                             false,
+		`C:\Program Files\stratum\..\..\x\stratum.exe`: false,
+	} {
+		if got := underDir(path, pf); got != want {
+			t.Errorf("underDir(%q) = %t; want %t", path, got, want)
+		}
+	}
+}

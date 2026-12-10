@@ -5,15 +5,18 @@ package host
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 
 	"github.com/ctrliq/stratum/internal/interrupt"
@@ -22,8 +25,8 @@ import (
 
 // Preflight refuses a host that cannot run a Windows node: a session that is
 // not elevated, a release before Windows Server 2025, or one without the
-// Containers feature. It then takes ownership of the directory the node's
-// three roots share, which is the one change it makes, and has to come before
+// Containers feature. It then closes the directory the node's three roots
+// share, which is the one change it makes, and has to come before
 // the start writes anything under it: C:\ProgramData lets any user create a
 // directory, and a node started under one a user made would run that user's
 // binaries as an administrator.
@@ -121,6 +124,29 @@ func secureDir(path, sddl string) error {
 	if cur, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION); err == nil && daclCurrent(cur.String(), sd.String()) {
 		return nil
 	}
+	// The directory was open to whoever its old access list let in, and a
+	// file or directory a user made in it stays that user's, who can open it
+	// again. It is closed with a list that is not the wanted one before it is
+	// searched, and gets the wanted one only once the search passes, so a
+	// refusal repeats on the next start.
+	if err := setDACL(path, searchDirSDDL); err != nil {
+		return err
+	}
+	if err := checkTree(path); err != nil {
+		return err
+	}
+	return setDACL(path, sddl)
+}
+
+// searchDirSDDL closes a directory to everyone but administrators while
+// checkTree searches it. It matches neither list a directory ends with.
+const searchDirSDDL = "D:P(A;OICI;FA;;;BA)"
+
+func setDACL(path, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return fmt.Errorf("read the access list for %s: %w", path, err)
+	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
 		return fmt.Errorf("read the access list for %s: %w", path, err)
@@ -132,8 +158,50 @@ func secureDir(path, sddl string) error {
 	return nil
 }
 
-// checkOwner refuses a directory owned by anyone but the Administrators
-// group, the system, or the administrator running this.
+// checkTree refuses a directory that holds a link or anything an
+// administrator or the system does not own. It does not look inside the
+// directories containerd and the kubelet fill: image layers and pod volumes
+// hold links and files of other owners by design.
+func checkTree(root string) error {
+	runtimeOwned := []string{filepath.Join(version.DataDir, "containerd"), filepath.Join(version.DataDir, "kubelet")}
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			return fmt.Errorf("%s is a link, so what it holds cannot be trusted; remove it and run this again", path)
+		}
+		if err := checkOwner(path); err != nil {
+			return err
+		}
+		if d.IsDir() && slices.Contains(runtimeOwned, path) {
+			return fs.SkipDir
+		}
+		return nil
+	})
+}
+
+// trustedDir creates path when it is missing and refuses one that is a link
+// or that an administrator or the system does not own.
+func trustedDir(path string) error {
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory; remove it and run this again", path)
+	}
+	return checkOwner(path)
+}
+
+// checkOwner refuses a file or directory owned by anyone but the
+// Administrators group or the system. One the administrator running this
+// owns was made without elevation; it is handed to the Administrators group,
+// since the same account without elevation could otherwise open it again and
+// the service, which runs as the system, would refuse it.
 func checkOwner(path string) error {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 	if err != nil {
@@ -144,6 +212,13 @@ func checkOwner(path string) error {
 		return fmt.Errorf("read the owner of %s: %w", path, err)
 	}
 	if user, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && owner.Equals(user.User.Sid) {
+		admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+		if err != nil {
+			return err
+		}
+		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, admins, nil, nil, nil); err != nil {
+			return fmt.Errorf("give %s to the Administrators group: %w", path, err)
+		}
 		return nil
 	}
 	for _, t := range []windows.WELL_KNOWN_SID_TYPE{windows.WinBuiltinAdministratorsSid, windows.WinLocalSystemSid} {
@@ -167,7 +242,7 @@ func Dirs() error {
 		return err
 	}
 	for _, d := range []string{version.LogDir, version.BinDir, version.WindowsCNIConfDir(), version.CertsDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		if err := trustedDir(d); err != nil {
 			return err
 		}
 	}
@@ -222,6 +297,9 @@ func InstallUnit(argv []string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkServiceBinary(argv[0]); err != nil {
+		return err
+	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("connect to the Service Control Manager: %w", err)
@@ -258,11 +336,31 @@ func InstallUnit(argv []string) error {
 			}
 		}
 	}
+	// The source may be registered already; the service runs without it, and
+	// its events then only lack a formatted description.
+	_ = eventlog.InstallAsEventCreate(ServiceName, eventlog.Error|eventlog.Warning|eventlog.Info)
 	if err := s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: serviceRestartDelay}}, 24*60*60); err != nil {
 		return fmt.Errorf("set the %s service to restart: %w", ServiceName, err)
 	}
 	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
 		return fmt.Errorf("set the %s service to restart after a failed start: %w", ServiceName, err)
+	}
+	return nil
+}
+
+// checkServiceBinary refuses to register a binary outside Program Files as
+// the service: the service runs as the system at every boot, and whoever can
+// replace the file it names runs as the system too. Program Files is the
+// directory Windows keeps closed to everyone but administrators.
+func checkServiceBinary(exe string) error {
+	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return fmt.Errorf("find Program Files: %w", err)
+	}
+	if !underDir(exe, programFiles) {
+		return fmt.Errorf("%s is not under %s, where only an administrator can replace it; "+
+			"copy it to %s and run it from there so this node comes back after a reboot",
+			exe, programFiles, version.StratumInstallPath)
 	}
 	return nil
 }
@@ -279,8 +377,11 @@ func RunUnderServiceManager(run func() error) error {
 	if !isService {
 		return run()
 	}
+	if err := secureRoots(); err != nil {
+		return reportToEventLog(err)
+	}
 	if err := logToFile(filepath.Join(version.LogDir, "stratum.log")); err != nil {
-		return err
+		return reportToEventLog(err)
 	}
 	h := &serviceHandler{run: run}
 	if err := svc.Run(ServiceName, h); err != nil {
@@ -289,12 +390,26 @@ func RunUnderServiceManager(run func() error) error {
 	return h.err
 }
 
+// reportToEventLog writes a failure that came before the service had a log
+// file to the Windows event log, the one place a service with no console can
+// still leave it, and returns it.
+func reportToEventLog(err error) error {
+	if l, lerr := eventlog.Open(ServiceName); lerr == nil {
+		_ = l.Error(1, "stratum: "+err.Error())
+		_ = l.Close()
+	}
+	return err
+}
+
 // logToFile points this process's standard output and error at path. The
 // files os.Stdout and os.Stderr name are replaced in place, so a writer that
 // captured either before now follows them.
 func logToFile(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := trustedDir(filepath.Dir(path)); err != nil {
 		return err
+	}
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file; remove it and start the service again", path)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -322,10 +437,14 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	done := make(chan error, 1)
 	go func() { done <- h.run() }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	stopping := false
 	for {
 		select {
 		case h.err = <-done:
-			if h.err != nil {
+			// A node asked to stop while it was still starting returns an
+			// error that stands for a clean stop. Reported as a failure, it
+			// would have the manager start the service again.
+			if h.err != nil && !stopping {
 				return true, 1
 			}
 			return false, 0
@@ -334,6 +453,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 			case svc.Interrogate:
 				status <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
+				stopping = true
 				status <- svc.Status{State: svc.StopPending, WaitHint: uint32(serviceStopWait / time.Millisecond)}
 				interrupt.RequestStop()
 			}

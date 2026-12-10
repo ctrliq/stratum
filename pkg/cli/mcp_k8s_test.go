@@ -37,6 +37,9 @@ func TestMain(m *testing.M) {
 	prepareWorkerFn = func(context.Context, cluster.WorkerOptions) (*cluster.NodeState, error) {
 		return nil, errors.New("cli tests: prepareWorkerFn is not stubbed, and cluster.PrepareWorker would change this host's firewall and kernel settings")
 	}
+	// The host check would refuse a test run that is not elevated on Windows
+	// and close the real node directories on one that is.
+	hostPreflight = func() error { return nil }
 	// The port check would read the test host's firewalld.
 	warnClosedNodePorts = func(string, string, host.NodePortRole) {}
 	// The certs commands take the node maintenance lock
