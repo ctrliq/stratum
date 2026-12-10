@@ -3,6 +3,8 @@ package host
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -66,6 +68,16 @@ func windowsFirewallRules() []firewallRule {
 	}
 }
 
+// WindowsFirewallRuleNames names the Windows Firewall rules a Windows worker
+// adds, which are the ones an uninstall removes.
+func WindowsFirewallRuleNames() []string {
+	var names []string
+	for _, r := range windowsFirewallRules() {
+		names = append(names, r.Name)
+	}
+	return names
+}
+
 // addArgs and deleteArgs are the netsh command lines that add the rule and
 // remove every rule of its name.
 func (r firewallRule) addArgs() []string {
@@ -75,6 +87,12 @@ func (r firewallRule) addArgs() []string {
 
 func (r firewallRule) deleteArgs() []string {
 	return []string{"advfirewall", "firewall", "delete", "rule", "name=" + r.Name}
+}
+
+// showArgs is the netsh command line that succeeds when a rule of the name
+// exists and fails when none does.
+func (r firewallRule) showArgs() []string {
+	return []string{"advfirewall", "firewall", "show", "rule", "name=" + r.Name}
 }
 
 // ServiceName is the Windows service that starts the node after a reboot.
@@ -210,4 +228,92 @@ func windowsClean(p string) string {
 		}
 	}
 	return strings.Join(out, `\`)
+}
+
+// trustedInstallerSID is the Windows installer service, which owns what
+// Windows itself installs under Program Files.
+const trustedInstallerSID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+
+// trustedWriters are the accounts, as SDDL names them, that may change a
+// binary the service runs as the system: the system, the Administrators
+// group, the Windows installer, and the placeholders for whoever creates or
+// owns a file, since the owner is checked on its own.
+var trustedWriters = []string{"SY", "BA", "CO", "OW", trustedInstallerSID}
+
+// writeRights are the access rights that let their holder change a file, put
+// another in its place, or change who may: writing and appending, which on a
+// directory are adding a file and a directory, deleting it or a child,
+// rewriting its access list or its owner, and the generic rights that carry
+// those.
+const writeRights = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x10000000
+
+// sddlRights are the access rights SDDL spells with two letters.
+var sddlRights = map[string]uint32{
+	"GA": 0x10000000, "GX": 0x20000000, "GW": 0x40000000, "GR": 0x80000000,
+	"RC": 0x20000, "SD": 0x10000, "WD": 0x40000, "WO": 0x80000,
+	"FA": 0x1f01ff, "FR": 0x120089, "FW": 0x120116, "FX": 0x1200a0,
+	"CC": 0x1, "DC": 0x2, "LC": 0x4, "SW": 0x8, "RP": 0x10, "WP": 0x20, "DT": 0x40, "LO": 0x80, "CR": 0x100,
+}
+
+// sddlAccessMask reads the rights field of an SDDL access entry: a number, or
+// two-letter names run together. ok is false for one it cannot read.
+func sddlAccessMask(rights string) (mask uint32, ok bool) {
+	if strings.HasPrefix(rights, "0x") || strings.HasPrefix(rights, "0X") {
+		n, err := strconv.ParseUint(rights[2:], 16, 32)
+		return uint32(n), err == nil
+	}
+	if len(rights)%2 != 0 {
+		return 0, false
+	}
+	for i := 0; i < len(rights); i += 2 {
+		bits, known := sddlRights[rights[i:i+2]]
+		if !known {
+			return 0, false
+		}
+		mask |= bits
+	}
+	return mask, true
+}
+
+// untrustedWriters lists the accounts that sddl, the security descriptor of
+// a file or directory, lets change it, leaving out trustedWriters. An entry
+// it cannot read counts as one that does, and a descriptor with no access
+// list, which lets everyone in, is an error.
+func untrustedWriters(sddl string) ([]string, error) {
+	_, entries, ok := splitDACL(sddl)
+	if !ok {
+		return nil, errors.New("it has no access list, so anyone may change it")
+	}
+	var writers []string
+	for _, entry := range strings.Split(strings.Trim(entries, "()"), ")(") {
+		f := strings.Split(entry, ";")
+		if len(f) < 6 {
+			return nil, fmt.Errorf("its access list has the entry (%s), which cannot be read", entry)
+		}
+		kind, account := f[0], f[5]
+		if !slices.Contains([]string{"A", "XA", "OA", "ZA"}, kind) {
+			continue
+		}
+		if mask, known := sddlAccessMask(f[2]); known && mask&writeRights == 0 {
+			continue
+		}
+		if !slices.Contains(trustedWriters, account) && !slices.Contains(writers, account) {
+			writers = append(writers, account)
+		}
+	}
+	return writers, nil
+}
+
+// ServiceStatus is what the Service Control Manager says of the node's
+// service: whether it is installed, whether it is running or on its way up or
+// down, and the binary it starts.
+type ServiceStatus struct {
+	Installed, Running bool
+	Exe                string
+}
+
+// SameWindowsPath reports whether a and b name one path, compared as Windows
+// does, without regard to case or to which separator is used.
+func SameWindowsPath(a, b string) bool {
+	return strings.EqualFold(windowsClean(a), windowsClean(b))
 }

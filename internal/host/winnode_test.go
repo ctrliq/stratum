@@ -169,3 +169,58 @@ func TestUnderDirComparesAsWindowsDoes(t *testing.T) {
 		}
 	}
 }
+
+func TestUntrustedWritersNamesWhoElseMayChangeAFile(t *testing.T) {
+	const installer = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+	for _, tt := range []struct {
+		name, sddl string
+		want       []string
+	}{
+		{"a closed node directory", "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)", nil},
+		{"Program Files", "O:" + installer + "D:PAI(A;;FA;;;" + installer + ")(A;CIIO;GA;;;" + installer + ")(A;;0x1301bf;;;SY)" +
+			"(A;OICIIO;GA;;;SY)(A;;0x1301bf;;;BA)(A;OICIIO;GA;;;BA)(A;;0x1200a9;;;BU)(A;OICIIO;GXGR;;;BU)(A;OICIIO;GA;;;CO)" +
+			"(A;;0x1200a9;;;AC)(A;OICIIO;GXGR;;;AC)", nil},
+		{"users may modify", "D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;0x1301bf;;;BU)", []string{"BU"}},
+		{"everyone may write", "D:(A;;FA;;;BA)(A;;FW;;;WD)", []string{"WD"}},
+		{"a user may take ownership", "D:(A;;FA;;;BA)(A;;WO;;;S-1-5-21-1-2-3-1001)", []string{"S-1-5-21-1-2-3-1001"}},
+		{"a user may add files to the directory", "D:(A;;FA;;;SY)(A;CI;DC;;;AU)", []string{"AU"}},
+		{"a user named twice is listed once", "D:(A;;FW;;;BU)(A;OICIIO;GA;;;BU)", []string{"BU"}},
+		{"a denial grants nothing", "D:(D;;FA;;;BU)(A;;FA;;;BA)", nil},
+		{"rights that cannot be read count as write", "D:(A;;FA;;;BA)(A;;ZZ;;;BU)", []string{"BU"}},
+		{"a list followed by an audit list", "D:(A;;FA;;;BA)(A;;FR;;;BU)S:(AU;SA;FA;;;WD)", nil},
+	} {
+		got, err := untrustedWriters(tt.sddl)
+		if err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+			continue
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: untrustedWriters = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestUntrustedWritersRefusesAFileWithoutAnAccessList(t *testing.T) {
+	for _, sddl := range []string{"O:BAG:SY", "O:BAD:NO_ACCESS_CONTROL", "D:(A;;FA)"} {
+		if _, err := untrustedWriters(sddl); err == nil {
+			t.Errorf("untrustedWriters(%q) = nil error; a file anyone may change must not pass", sddl)
+		}
+	}
+}
+
+func TestSameWindowsPath(t *testing.T) {
+	if !SameWindowsPath(`C:\Program Files\stratum\stratum.exe`, `c:/program files/stratum/./STRATUM.EXE`) {
+		t.Error("one path spelled two ways is told apart")
+	}
+	if SameWindowsPath(`C:\Program Files\stratum\stratum.exe`, `C:\Program Files\other\stratum.exe`) {
+		t.Error("two paths are taken for one")
+	}
+}
+
+func TestFirewallRuleShowArgsNamesTheRule(t *testing.T) {
+	for _, r := range windowsFirewallRules() {
+		if got := strings.Join(r.showArgs(), " "); got != "advfirewall firewall show rule name="+r.Name {
+			t.Errorf("showArgs = %q", got)
+		}
+	}
+}

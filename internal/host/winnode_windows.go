@@ -31,7 +31,7 @@ import (
 // directory, and a node started under one a user made would run that user's
 // binaries as an administrator.
 func Preflight() error {
-	if !windows.GetCurrentProcessToken().IsElevated() {
+	if !Elevated() {
 		return errors.New("stratum up changes this host and must run elevated: start it from an Administrator PowerShell or command prompt")
 	}
 	if err := checkWindowsVersion(windows.RtlGetNtVersionNumbers()); err != nil {
@@ -203,13 +203,9 @@ func trustedDir(path string) error {
 // since the same account without elevation could otherwise open it again and
 // the service, which runs as the system, would refuse it.
 func checkOwner(path string) error {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	owner, err := fileOwner(path)
 	if err != nil {
-		return fmt.Errorf("read the owner of %s: %w", path, err)
-	}
-	owner, _, err := sd.Owner()
-	if err != nil {
-		return fmt.Errorf("read the owner of %s: %w", path, err)
+		return err
 	}
 	if user, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && owner.Equals(user.User.Sid) {
 		admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
@@ -221,18 +217,99 @@ func checkOwner(path string) error {
 		}
 		return nil
 	}
-	for _, t := range []windows.WELL_KNOWN_SID_TYPE{windows.WinBuiltinAdministratorsSid, windows.WinLocalSystemSid} {
-		trusted, err := windows.CreateWellKnownSid(t)
-		if err != nil {
-			return err
-		}
-		if owner.Equals(trusted) {
-			return nil
-		}
+	trusted, err := trustedOwner(owner)
+	if err != nil {
+		return err
+	}
+	if trusted {
+		return nil
 	}
 	return fmt.Errorf("%s is owned by %s, not by an administrator or the system, so what it holds cannot be trusted; "+
 		"remove it and run this again", path, owner.String())
 }
+
+func fileOwner(path string) (*windows.SID, error) {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, fmt.Errorf("read the owner of %s: %w", path, err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return nil, fmt.Errorf("read the owner of %s: %w", path, err)
+	}
+	return owner, nil
+}
+
+// trustedOwner reports whether owner is the Administrators group or the
+// system.
+func trustedOwner(owner *windows.SID) (bool, error) {
+	for _, t := range []windows.WELL_KNOWN_SID_TYPE{windows.WinBuiltinAdministratorsSid, windows.WinLocalSystemSid} {
+		trusted, err := windows.CreateWellKnownSid(t)
+		if err != nil {
+			return false, err
+		}
+		if owner.Equals(trusted) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// TrustedBinary refuses a binary that is about to be installed as the one
+// the service runs as the system, unless it is a regular file and not a link,
+// and neither it nor the directory it is in can be changed by anyone but an
+// administrator or the system. It changes nothing.
+func TrustedBinary(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file; a link or a directory cannot be trusted as the binary the service runs", path)
+	}
+	for _, p := range []string{path, filepath.Dir(path)} {
+		if err := closedToOthers(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// closedToOthers refuses a file or directory that someone other than an
+// administrator or the system owns or may change.
+func closedToOthers(path string) error {
+	owner, err := fileOwner(path)
+	if err != nil {
+		return err
+	}
+	trusted, err := trustedOwner(owner)
+	if err != nil {
+		return err
+	}
+	if !trusted {
+		return fmt.Errorf("%s is owned by %s, not by the Administrators group or the system, and its owner can change it; "+
+			"give it to the Administrators group with `icacls \"%s\" /setowner *S-1-5-32-544`, or stage the binary under %s",
+			path, owner.String(), path, version.UpgradeStageDir)
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the access list of %s: %w", path, err)
+	}
+	writers, err := untrustedWriters(sd.String())
+	if err != nil {
+		return fmt.Errorf("%s cannot be trusted: %w", path, err)
+	}
+	if len(writers) > 0 {
+		return fmt.Errorf("%s can be changed by %s, so what it holds when the service runs it cannot be trusted; "+
+			"stage the binary under %s, which only an administrator can write to",
+			path, strings.Join(writers, ", "), version.UpgradeStageDir)
+	}
+	return nil
+}
+
+// Elevated reports whether this process runs with an administrator's full
+// rights.
+func Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
 // Dirs creates a Windows worker's on-disk layout. The directories that hold
 // keys and credentials are closed to everyone but administrators and the
@@ -339,6 +416,13 @@ func InstallUnit(argv []string) error {
 	// The source may be registered already; the service runs without it, and
 	// its events then only lack a formatted description.
 	_ = eventlog.InstallAsEventCreate(ServiceName, eventlog.Error|eventlog.Warning|eventlog.Info)
+	return setServiceRecovery(s)
+}
+
+// setServiceRecovery has the Service Control Manager start the service again
+// whenever it ends without having been asked to stop, a failed start
+// included.
+func setServiceRecovery(s *mgr.Service) error {
 	if err := s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: serviceRestartDelay}}, 24*60*60); err != nil {
 		return fmt.Errorf("set the %s service to restart: %w", ServiceName, err)
 	}
@@ -346,6 +430,152 @@ func InstallUnit(argv []string) error {
 		return fmt.Errorf("set the %s service to restart after a failed start: %w", ServiceName, err)
 	}
 	return nil
+}
+
+// withService runs do on the node's service. installed is false, and do does
+// not run, when the host has no such service.
+func withService(do func(*mgr.Service) error) (installed bool, err error) {
+	m, err := mgr.Connect()
+	if err != nil {
+		return false, fmt.Errorf("connect to the Service Control Manager: %w", err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(ServiceName)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("open the %s service: %w", ServiceName, err)
+	}
+	defer s.Close()
+	return true, do(s)
+}
+
+// QueryService reports the node's service as the Service Control Manager has
+// it.
+func QueryService() (ServiceStatus, error) {
+	var st ServiceStatus
+	installed, err := withService(func(s *mgr.Service) error {
+		status, err := s.Query()
+		if err != nil {
+			return fmt.Errorf("query the %s service: %w", ServiceName, err)
+		}
+		st.Running = status.State != svc.Stopped
+		cfg, err := s.Config()
+		if err != nil {
+			return fmt.Errorf("read the %s service: %w", ServiceName, err)
+		}
+		argv, err := windows.DecomposeCommandLine(cfg.BinaryPathName)
+		if err != nil || len(argv) == 0 {
+			return fmt.Errorf("read the command line %q of the %s service: %v", cfg.BinaryPathName, ServiceName, err)
+		}
+		st.Exe = argv[0]
+		return nil
+	})
+	st.Installed = installed
+	return st, err
+}
+
+// EnsureServiceRestarts sets the service to be started again whenever it
+// ends without having been asked to stop. A restart onto a new binary relies
+// on it, and an administrator may have changed it since the node was started.
+func EnsureServiceRestarts() error {
+	installed, err := withService(setServiceRecovery)
+	if err == nil && !installed {
+		return fmt.Errorf("the %s service is not installed", ServiceName)
+	}
+	return err
+}
+
+// serviceSettle is how long a service is given to reach the state it was
+// asked for, and servicePoll how often it is asked.
+const (
+	serviceSettle = 2 * time.Minute
+	servicePoll   = 500 * time.Millisecond
+)
+
+func waitServiceState(s *mgr.Service, want svc.State) error {
+	deadline := time.Now().Add(serviceSettle)
+	for {
+		status, err := s.Query()
+		if err != nil {
+			return fmt.Errorf("query the %s service: %w", ServiceName, err)
+		}
+		if status.State == want {
+			return nil
+		}
+		if want == svc.Running && status.State == svc.Stopped {
+			return fmt.Errorf("the %s service stopped again as it started; see %s", ServiceName, filepath.Join(version.LogDir, "stratum.log"))
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the %s service did not get there within %v", ServiceName, serviceSettle)
+		}
+		time.Sleep(servicePoll)
+	}
+}
+
+// StartService starts the node's service and waits until it runs. One that
+// already runs is left as it is.
+func StartService() error {
+	installed, err := withService(func(s *mgr.Service) error {
+		if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+			return fmt.Errorf("start the %s service: %w", ServiceName, err)
+		}
+		return waitServiceState(s, svc.Running)
+	})
+	if err == nil && !installed {
+		return fmt.Errorf("the %s service is not installed", ServiceName)
+	}
+	return err
+}
+
+// StopService stops the node's service and waits until it has stopped,
+// which ends containerd, the kubelet and kube-proxy with it. A host without
+// the service, or with it stopped, is left as it is.
+func StopService() error {
+	_, err := withService(func(s *mgr.Service) error {
+		if _, err := s.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) &&
+			!errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL) {
+			return fmt.Errorf("stop the %s service: %w", ServiceName, err)
+		}
+		return waitServiceState(s, svc.Stopped)
+	})
+	return err
+}
+
+// RemoveService deletes the node's service and the event-log source
+// InstallUnit registered for it. Neither being there is not an error. The
+// service must have stopped.
+func RemoveService() error {
+	_, err := withService(func(s *mgr.Service) error {
+		if err := s.Delete(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+			return fmt.Errorf("delete the %s service: %w", ServiceName, err)
+		}
+		return nil
+	})
+	if lerr := eventlog.Remove(ServiceName); lerr != nil && !errors.Is(lerr, windows.ERROR_FILE_NOT_FOUND) {
+		err = errors.Join(err, fmt.Errorf("remove the %s event-log source: %w", ServiceName, lerr))
+	}
+	return err
+}
+
+// RemoveFirewallRules deletes the Windows Firewall rules Prereqs adds, found
+// by their names, and returns the names of those it deleted.
+func RemoveFirewallRules() ([]string, error) {
+	var removed []string
+	var failed error
+	for _, r := range windowsFirewallRules() {
+		if _, err := systemTool("netsh.exe", r.showArgs()...); err != nil {
+			continue
+		}
+		if out, err := systemTool("netsh.exe", r.deleteArgs()...); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("delete the Windows Firewall rule %s: %w: %s; delete it with `netsh %s`",
+				r.Name, err, strings.TrimSpace(out), strings.Join(r.deleteArgs(), " ")))
+			continue
+		}
+		removed = append(removed, r.Name)
+	}
+	return removed, failed
 }
 
 // checkServiceBinary refuses to register a binary outside Program Files as
