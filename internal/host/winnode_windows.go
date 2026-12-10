@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 
 	"github.com/ctrliq/stratum/internal/interrupt"
@@ -125,10 +126,26 @@ func secureDir(path, sddl string) error {
 	}
 	// The directory was open to whoever its old access list let in, and a
 	// file or directory a user made in it stays that user's, who can open it
-	// again. It is checked before the list changes, so a refusal repeats on
-	// the next start, and after, for what arrived in between.
+	// again. It is closed with a list that is not the wanted one before it is
+	// searched, and gets the wanted one only once the search passes, so a
+	// refusal repeats on the next start.
+	if err := setDACL(path, searchDirSDDL); err != nil {
+		return err
+	}
 	if err := checkTree(path); err != nil {
 		return err
+	}
+	return setDACL(path, sddl)
+}
+
+// searchDirSDDL closes a directory to everyone but administrators while
+// checkTree searches it. It matches neither list a directory ends with.
+const searchDirSDDL = "D:P(A;OICI;FA;;;BA)"
+
+func setDACL(path, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return fmt.Errorf("read the access list for %s: %w", path, err)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
@@ -138,7 +155,7 @@ func secureDir(path, sddl string) error {
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
 		return fmt.Errorf("set the access list of %s: %w", path, err)
 	}
-	return checkTree(path)
+	return nil
 }
 
 // checkTree refuses a directory that holds a link or anything an
@@ -157,7 +174,7 @@ func checkTree(root string) error {
 		if err := checkOwner(path); err != nil {
 			return err
 		}
-		if d.IsDir() && path != root && slices.Contains(runtimeOwned, path) {
+		if d.IsDir() && slices.Contains(runtimeOwned, path) {
 			return fs.SkipDir
 		}
 		return nil
@@ -180,8 +197,11 @@ func trustedDir(path string) error {
 	return checkOwner(path)
 }
 
-// checkOwner refuses a directory owned by anyone but the Administrators
-// group, the system, or the administrator running this.
+// checkOwner refuses a file or directory owned by anyone but the
+// Administrators group or the system. One the administrator running this
+// owns was made without elevation; it is handed to the Administrators group,
+// since the same account without elevation could otherwise open it again and
+// the service, which runs as the system, would refuse it.
 func checkOwner(path string) error {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 	if err != nil {
@@ -192,6 +212,13 @@ func checkOwner(path string) error {
 		return fmt.Errorf("read the owner of %s: %w", path, err)
 	}
 	if user, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && owner.Equals(user.User.Sid) {
+		admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+		if err != nil {
+			return err
+		}
+		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, admins, nil, nil, nil); err != nil {
+			return fmt.Errorf("give %s to the Administrators group: %w", path, err)
+		}
 		return nil
 	}
 	for _, t := range []windows.WELL_KNOWN_SID_TYPE{windows.WinBuiltinAdministratorsSid, windows.WinLocalSystemSid} {
@@ -306,6 +333,9 @@ func InstallUnit(argv []string) error {
 			}
 		}
 	}
+	// The source may be registered already; the service runs without it, and
+	// its events then only lack a formatted description.
+	_ = eventlog.InstallAsEventCreate(ServiceName, eventlog.Error|eventlog.Warning|eventlog.Info)
 	if err := s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: serviceRestartDelay}}, 24*60*60); err != nil {
 		return fmt.Errorf("set the %s service to restart: %w", ServiceName, err)
 	}
@@ -328,16 +358,27 @@ func RunUnderServiceManager(run func() error) error {
 		return run()
 	}
 	if err := secureRoots(); err != nil {
-		return err
+		return reportToEventLog(err)
 	}
 	if err := logToFile(filepath.Join(version.LogDir, "stratum.log")); err != nil {
-		return err
+		return reportToEventLog(err)
 	}
 	h := &serviceHandler{run: run}
 	if err := svc.Run(ServiceName, h); err != nil {
 		return fmt.Errorf("run as the %s service: %w", ServiceName, err)
 	}
 	return h.err
+}
+
+// reportToEventLog writes a failure that came before the service had a log
+// file to the Windows event log, the one place a service with no console can
+// still leave it, and returns it.
+func reportToEventLog(err error) error {
+	if l, lerr := eventlog.Open(ServiceName); lerr == nil {
+		_ = l.Error(1, "stratum: "+err.Error())
+		_ = l.Close()
+	}
+	return err
 }
 
 // logToFile points this process's standard output and error at path. The
