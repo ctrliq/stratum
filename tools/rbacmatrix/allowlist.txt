@@ -11,6 +11,7 @@ internal/addons/manifests/dashboard-tokens.yaml 8 e6e4883e2e1f the dashboard tok
 internal/addons/manifests/dashboard.yaml 1 8557f99c7609 the dashboard ServiceAccount, rendered with RenderDashboard
 internal/addons/manifests/local-path.yaml 9 d1a1724ad90d local-path's RBAC, rendered with RenderLocalPath
 internal/addons/manifests/user-roles.yaml 3 3ba73928c593 the user roles stratum:viewer and stratum:operator-l2, and the access proxy's role stratum:access-proxy, rendered with RenderUserRoles
+internal/addons/manifests/windows-nodes.yaml 5 2dbf197d6f66 the node-proxier binding and the node-routes Role and RoleBinding for system:nodes, rendered with RenderWindowsNodes
 internal/certs/kubeletrenew.go 1 3775f13ec789 a kubelet client CSR, system:node:<node> in system:nodes: a hand row
 internal/certs/kubeletserving.go 1 3775f13ec789 a kubelet serving CSR, a server certificate: a hand row
 internal/ha/certs.go 6 fc5bc9cd2587 stratum:certs-reader, its rules and subject, rendered with ha.RBAC

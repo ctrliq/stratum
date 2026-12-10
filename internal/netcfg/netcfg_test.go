@@ -255,3 +255,15 @@ func TestRetainedMemberDataRefusesWhatItCannotDecide(t *testing.T) {
 		t.Error("RetainedMemberData answered a WAL directory it could not inspect; it must refuse")
 	}
 }
+
+func TestIPv4OfLeadsADualStackPair(t *testing.T) {
+	for in, want := range map[string]string{
+		"10.245.0.0/16":               "10.245.0.0/16",
+		"10.245.0.0/16,fd00:245::/56": "10.245.0.0/16",
+		"":                            "",
+	} {
+		if got := IPv4Of(in); got != want {
+			t.Errorf("IPv4Of(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

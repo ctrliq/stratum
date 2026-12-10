@@ -93,6 +93,7 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 	fs.BoolVar(&o.dual, "dual-stack", false, "--worker join: register a v4,v6 node IP pair")
 	fs.StringVar(&o.serviceCIDR, "service-cidr", "", "--worker join: the cluster's service CIDR, when not the default (stratum token create prints it)")
 	fs.StringVar(&o.clusterDomain, "cluster-domain", "", "--worker join: the cluster's DNS domain, when not cluster.local (stratum token create prints it)")
+	fs.StringVar(&o.routingMode, "routing-mode", "", "--worker join: the cluster's Cilium routing mode, when not tunnel (stratum token create prints it); a Windows worker needs native")
 	fs.StringVar(&o.podCIDR, "pod-cidr", "", "--worker join or legacy-worker migration: the cluster's pod CIDR (stratum token create prints a non-default range)")
 	fs.StringArrayVar(&o.nodeLabels, "node-label", nil, "--worker: a label for this node's Node object, key=value (repeatable); on a join it adds to spec.node.labels, on a restart the labels given replace the saved ones")
 	fs.BoolVar(&o.clearNodeLabels, "clear-node-labels", false, "--worker restart: remove every label this worker saved, and take them off its Node")
@@ -118,6 +119,7 @@ type runUpOptions struct {
 	serviceCIDR   string
 	podCIDR       string
 	clusterDomain string
+	routingMode   string
 	dual          bool
 	// nodeLabels, nodeTaints and runtimeHandlers are --node-label,
 	// --node-taint and --runtime-handler, as given.
@@ -232,6 +234,12 @@ func cleanStopOr(err error, ctx context.Context) error {
 func runUp(parent context.Context, o runUpOptions) error {
 	if err := upFlagConflict(o); err != nil {
 		return err
+	}
+	// Before the payload is staged, as for a bad --node-ip below.
+	if o.worker && o.server != "" {
+		if err := cluster.CheckJoinRoutingMode(hostOS, o.routingMode); err != nil {
+			return fmt.Errorf("stratum up: %w. Nothing on this host was changed", err)
+		}
 	}
 	node, err := o.nodeSpec()
 	if err != nil {
@@ -373,7 +381,7 @@ func runUp(parent context.Context, o runUpOptions) error {
 		}
 		st, err := prepareWorkerFn(ctx, cluster.WorkerOptions{
 			Server: o.server, Token: token, CAHash: o.caHash, NodeIP: o.nodeIP, ConfigNodeIP: wcfg.NodeIP,
-			ServiceCIDR: o.serviceCIDR, PodCIDR: o.podCIDR, ClusterDomain: o.clusterDomain,
+			ServiceCIDR: o.serviceCIDR, PodCIDR: o.podCIDR, ClusterDomain: o.clusterDomain, RoutingMode: o.routingMode,
 			Profile: profileName, SELinuxOptOut: selinuxOptOut, DualStack: o.dual,
 			Node: node, ConfigNode: wcfg.Node, DefaultTaints: o.joinDefaultTaints(),
 		})
@@ -986,6 +994,7 @@ func upFlagConflict(o runUpOptions) error {
 			{"--pod-cidr", o.podCIDR, "spec.network.podCIDR"},
 			{"--service-cidr", o.serviceCIDR, "spec.network.serviceCIDR"},
 			{"--cluster-domain", o.clusterDomain, "spec.network.clusterDomain"},
+			{"--routing-mode", o.routingMode, "spec.network.cilium.routingMode"},
 			{"--node-label", strings.Join(o.nodeLabels, ","), "spec.node.labels"},
 			{"--node-taint", strings.Join(o.nodeTaints, ","), "spec.node.taints"},
 			{"--runtime-handler", strings.Join(o.runtimeHandlers, ","), "spec.node.runtimeHandlers"},
@@ -1006,7 +1015,7 @@ func upFlagConflict(o runUpOptions) error {
 			"beside it (spec.network is read at the cluster's first boot only, spec.node at every start), or " +
 			"add --worker and --server to join a workload-only node"
 		if o.join != "" {
-			network := o.podCIDR != "" || o.serviceCIDR != "" || o.clusterDomain != ""
+			network := o.podCIDR != "" || o.serviceCIDR != "" || o.clusterDomain != "" || o.routingMode != ""
 			node := len(o.nodeLabels)+len(o.nodeTaints)+len(o.runtimeHandlers) > 0 || o.clearNodeLabels
 			const takesNetwork = "A control plane joining with --join takes its network from the cluster it joins, so remove "
 			const toSpecNode = "each node flag into the spec.node field named beside it in this node's --config file, " +

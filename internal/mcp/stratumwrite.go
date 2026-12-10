@@ -311,7 +311,7 @@ type TokenCreateOut struct {
 	// JoinFlags are the flags the joining node must carry on its join line to
 	// match this cluster: the pod and service ranges and the DNS domain when
 	// they differ from the defaults, and the CIS profile marker. The network
-	// flags (--pod-cidr, --service-cidr, --cluster-domain) go on a worker join
+	// flags (--pod-cidr, --service-cidr, --cluster-domain, --routing-mode) go on a worker join
 	// line only: a control plane gets its network from the cluster it joins,
 	// and `stratum up` refuses those flags without --worker. The profile
 	// marker goes on every join line. They travel as data derived by

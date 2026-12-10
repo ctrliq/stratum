@@ -5,6 +5,8 @@ package cluster
 import (
 	"context"
 	"os"
+
+	"github.com/ctrliq/stratum/internal/supervisor"
 )
 
 // containerdServing reports whether containerd has created its socket.
@@ -19,9 +21,16 @@ func importNodeImages(ctx context.Context) error { return importPayloadImages(ct
 
 // addWorkerHostTasks starts the tasks that keep a worker's host as its
 // containers need it while the node runs.
-func addWorkerHostTasks(tasks *runGroup) {
+func addWorkerHostTasks(tasks *runGroup, st *NodeState) {
 	tasks.add("AppArmor runc profile", appArmorProfileLoop)
+	tasks.add(nodeRoutesTask, nodeRoutesLoop(st))
 }
+
+// prepareWorkerHost does nothing: a Linux worker's network is Cilium's.
+func prepareWorkerHost(*NodeState) error { return nil }
+
+// workerProcesses adds nothing to a Linux worker's roster.
+func workerProcesses(*NodeState) []supervisor.Process { return nil }
 
 // DefaultConfigPath is the declarative config file `stratum up` reads.
 const DefaultConfigPath = "/etc/stratum/config.yaml"

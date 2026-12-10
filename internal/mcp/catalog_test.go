@@ -282,7 +282,7 @@ func TestCatalogTokenCreateSaysTheNetworkFlagsGoOnAWorkerJoinLineOnly(t *testing
 		t.Fatalf("tools/list has no token_create tool: %+v", res.Tools)
 	}
 
-	for _, want := range []string{"--pod-cidr", "--service-cidr", "--cluster-domain", workerOnly} {
+	for _, want := range []string{"--pod-cidr", "--service-cidr", "--cluster-domain", "--routing-mode", workerOnly} {
 		if !strings.Contains(tool.Description, want) {
 			t.Errorf("served token_create description does not say %q: %q", want, tool.Description)
 		}
@@ -330,6 +330,7 @@ func TestCatalogTokenCreateSaysTheNetworkFlagsGoOnAWorkerJoinLineOnly(t *testing
 		{"podCidr", "--pod-cidr"},
 		{"serviceCidr", "--service-cidr"},
 		{"clusterDomain", "--cluster-domain"},
+		{"routingMode", "--routing-mode"},
 	} {
 		p, ok := joinFlags.Properties[f.prop]
 		if !ok {

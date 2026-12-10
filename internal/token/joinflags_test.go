@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ctrliq/stratum/internal/addons"
 	"github.com/ctrliq/stratum/internal/netcfg/netdefault"
 	"github.com/ctrliq/stratum/internal/nodestate"
 	"github.com/ctrliq/stratum/internal/profile"
@@ -180,5 +181,41 @@ func TestJoinFlags_RefuseAProfileThisBinaryDoesNotRegister(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal is missing %q: %v", want, err)
 		}
+	}
+}
+
+// TestJoinFlags_CarryTheRoutingMode: a worker learns how Cilium routes pod
+// traffic only from its join line, so a cluster that routes natively carries
+// it, a tunnel-mode cluster carries nothing, and a record that cannot be read
+// is an error and not a tunnel-mode cluster.
+func TestJoinFlags_CarryTheRoutingMode(t *testing.T) {
+	redirectJoinFlagState(t)
+	old := version.CiliumSettingsPath
+	version.CiliumSettingsPath = filepath.Join(t.TempDir(), "cilium.json")
+	t.Cleanup(func() { version.CiliumSettingsPath = old })
+
+	if f, err := LoadJoinFlags(); err != nil || f.RoutingMode != "" {
+		t.Errorf("no Cilium settings record: RoutingMode = %q, %v; want none", f.RoutingMode, err)
+	}
+	for _, tc := range []struct {
+		settings addons.CiliumSettings
+		want     string
+	}{
+		{addons.CiliumSettings{MTU: 9000}, ""},
+		{addons.CiliumSettings{NativeRouting: true, IPv4NativeRoutingCIDR: "10.245.0.0/16"}, NativeRouting},
+	} {
+		if err := os.WriteFile(version.CiliumSettingsPath, tc.settings.Encode(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f, err := LoadJoinFlags()
+		if err != nil || f.RoutingMode != tc.want {
+			t.Errorf("settings %s: RoutingMode = %q, %v; want %q", tc.settings.Encode(), f.RoutingMode, err, tc.want)
+		}
+	}
+	if err := os.WriteFile(version.CiliumSettingsPath, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadJoinFlags(); err == nil || !strings.Contains(err.Error(), "--routing-mode") {
+		t.Errorf("an unreadable Cilium settings record gave %v, want an error that names the flag it decides", err)
 	}
 }

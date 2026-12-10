@@ -59,9 +59,10 @@ with `stratum up` for a control plane and `stratum up --worker` for a worker.
 A worker join (`stratum up --worker --server ...`) reads only
 `spec.network.nodeIP`, `spec.selinux` and `spec.node` from the file. If the file sets any
 other field, the join refuses to start and names the field, even when
-`--node-ip` is given. On a worker, the profile and the network ranges come
-from the `--profile`, `--pod-cidr`, `--service-cidr` and `--cluster-domain`
-flags instead. `spec.operator` has no flag and is refused.
+`--node-ip` is given. On a worker, the profile, the network ranges and the
+Cilium routing mode come from the `--profile`, `--pod-cidr`, `--service-cidr`,
+`--cluster-domain` and `--routing-mode` flags instead. `spec.operator` has no
+flag and is refused.
 
 A key that is present counts as set, even when its value is `false`, `0` or
 `""`, so `operator: false` is refused. A key with no value (`operator:`) and an

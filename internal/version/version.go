@@ -421,6 +421,14 @@ func nodeFileOwners() map[string]string {
 		K8sConfDir + "/selinux-confined-since": "internal/runtime",
 		CoreDNSUpstreamDir + "/resolv.conf":    "internal/runtime",
 
+		// A Windows worker's network files: the configuration its kube-proxy
+		// starts from, the CNI configuration whose presence makes the node
+		// Ready, and the record of the host routes Stratum added, which is
+		// what lets it leave every other route alone.
+		K8sConfDir + "/kube-proxy.conf": "internal/runtime",
+		WindowsCNIConfDir():             "internal/winnet",
+		RunDir + "/node-routes.json":    "internal/noderoutes",
+
 		// The PKI material: the roots, the front-proxy CA, the service-account
 		// key, and the trust bundles that carry them to joins and renewals.
 		PKIDir + "/ca.crt":                    "internal/pki",

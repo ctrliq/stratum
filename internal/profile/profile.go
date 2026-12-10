@@ -243,6 +243,7 @@ var engineConfigNames = map[string]bool{
 	"containerd-state":          true,
 	"containerd.toml":           true,
 	"join-intent.json":          true,
+	"kube-proxy.conf":           true,
 	"kubelet.conf":              true,
 	"leaf-subject-migration":    true,
 	"manifests":                 true,

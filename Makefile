@@ -156,6 +156,12 @@ EMBEDDED_BINS ?= all
 # holds the digest side honest.
 SANDBOX_IMAGE := $(shell tools/mirror-images.sh --list | grep '/pause:' | sed 's/@.*//')
 
+# A Windows node's pause image is the upstream one, unmirrored: its base layers
+# are Microsoft's, which Stratum does not redistribute, so the node pulls it
+# (through a registries.yaml mirror, where one is set). The tag is the pinned
+# one, taken from SANDBOX_IMAGE so the image list stays its only source.
+WINDOWS_SANDBOX_IMAGE := registry.k8s.io/pause:$(lastword $(subst :, ,$(SANDBOX_IMAGE)))
+
 # etcd's image tag carries registry.k8s.io's image-build revision suffix
 # (the "-N"), which only build/images.txt knows; derive it from the pin the
 # same way SANDBOX_IMAGE is derived so the two can never disagree.
@@ -208,7 +214,7 @@ CILIUM_VERSION := $(shell tools/mirror-images.sh --list | grep '/cilium:' | sed 
 # the derivations above because the same failure reads identically through
 # them: every image stamp GO_LDFLAGS carries must resolve against
 # build/images.txt, whichever line derives it.
-stamp_vars := SANDBOX_IMAGE ETCD_IMAGE KUBE_APISERVER_IMAGE \
+stamp_vars := SANDBOX_IMAGE WINDOWS_SANDBOX_IMAGE ETCD_IMAGE KUBE_APISERVER_IMAGE \
 	KUBE_CONTROLLER_MANAGER_IMAGE KUBE_SCHEDULER_IMAGE KUBE_VIP_IMAGE NSENTER_IMAGE \
 	COREDNS_VERSION LOCAL_PATH_VERSION KUBE_VIP_VERSION CILIUM_VERSION
 empty_stamps := $(foreach v,$(stamp_vars),$(if $(strip $($(v))),,$(v)))
@@ -246,6 +252,7 @@ ENGINE_LDFLAGS = \
   -X github.com/ctrliq/stratum/internal/addons.ImageRegistry=$(image_registry) \
   -X github.com/ctrliq/stratum/internal/addons.DashImage=$(DASH_IMAGE) \
   -X github.com/ctrliq/stratum/internal/runtime.SandboxImage=$(SANDBOX_IMAGE) \
+  -X github.com/ctrliq/stratum/internal/runtime.WindowsSandboxImage=$(WINDOWS_SANDBOX_IMAGE) \
   -X github.com/ctrliq/stratum/internal/version.ContainerdVersion=$(containerd_version) \
   -X github.com/ctrliq/stratum/internal/version.RuncVersion=$(runc_version) \
   -X github.com/ctrliq/stratum/internal/version.KubeVipVersion=$(KUBE_VIP_VERSION) \
@@ -404,7 +411,8 @@ build: $(NEEDS_DASH)
 build-windows-check: $(NEEDS_DASH)
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build $(GO_TAGS) -o /dev/null ./cmd/stratum
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet $(GO_TAGS) ./internal/flock ./internal/fileowner ./internal/cridial ./internal/rtcheck ./internal/supervisor \
-	  ./internal/atomicfile ./internal/version ./internal/host ./internal/runtime ./internal/cluster
+	  ./internal/atomicfile ./internal/version ./internal/host ./internal/runtime ./internal/cluster \
+	  ./internal/winnet ./internal/noderoutes
 
 # The dashboard server alone, as the single-layer image the dashboard stack runs.
 .PHONY: dash-image

@@ -205,15 +205,18 @@ func RunWorker(ctx context.Context, st *NodeState) error {
 	if err := prepareWorkerKubelet(st); err != nil {
 		return err
 	}
+	if err := prepareWorkerHost(st); err != nil {
+		return err
+	}
 	// A worker never runs the operator, so the switch is off.
-	procs := Processes(st, false)
+	procs := append(Processes(st, false), workerProcesses(st)...)
 	if err := writeComponentArgs(procs); err != nil {
 		return err
 	}
 	gctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	tasks := newRunGroup(gctx)
-	addWorkerHostTasks(tasks)
+	addWorkerHostTasks(tasks, st)
 	addBootstrapStatus(tasks, st.NodeName())
 	err := runSupervisor(ctx, procs, supervisor.Options{
 		LogDir:        version.LogDir,
@@ -266,6 +269,7 @@ func writeBundles(cfg *ClusterConfig, st *NodeState) error {
 		"cilium/cilium.yaml":              addons.RenderCiliumStaged(cfg.Spec.Network.Cilium.Settings()),
 		"coredns/coredns.yaml":            addons.RenderCoreDNS(),
 		addons.UserRolesFile:              addons.RenderUserRoles(),
+		addons.WindowsNodesFile:           addons.RenderWindowsNodes(cfg.WindowsNodeRoutes()),
 		// Always staged, empty when spec.networkPolicy sets nothing: the
 		// operator's network-policy stack holds until it reads this, so its
 		// policies are never pruned for want of it.
@@ -1123,6 +1127,7 @@ func postStart(g *runGroup, cfg *ClusterConfig, st *NodeState) {
 	// its ticks, never the loops beside it.
 	g.add("node registration", func(ctx context.Context) { nodeRegisteredTask(ctx, st, dashboardHint(cfg, st.NodeIP)) })
 	g.add("AppArmor runc profile", appArmorProfileLoop)
+	g.add(nodeRoutesTask, nodeRoutesLoop(st))
 	if cfg.CertRenewEnabled() {
 		g.add("cert renewal", func(ctx context.Context) { certRenewLoop(ctx, st.Hostname) })
 	}

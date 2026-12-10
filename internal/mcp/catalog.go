@@ -420,9 +420,9 @@ func Catalog(version string, conn, nodeConn *kube.Connector, policy WritePolicy)
 				"never logged — treat it as a credential. Set control_plane to mint a control-plane join " +
 				"token instead; it can read the shared certificate material, which this uploads, so it is " +
 				"never for a worker join. The joinFlags it returns become --pod-cidr, --service-cidr and " +
-				"--cluster-domain on a worker join line only: a control plane joining with --join takes the " +
-				"cluster's network, and stratum up refuses those flags without --worker. --profile goes on " +
-				"every join line.",
+				"--cluster-domain on a worker join line only, as does --routing-mode: a control plane joining " +
+				"with --join takes the cluster's network, and stratum up refuses those flags without --worker. " +
+				"--profile goes on every join line.",
 			Tier:       TierWrite,
 			Credential: CredentialNodeConnector,
 			Add: func(srv *sdk.Server, t *sdk.Tool) {

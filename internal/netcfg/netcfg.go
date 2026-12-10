@@ -85,6 +85,13 @@ func Parse(podCIDR, serviceCIDR string) (Config, error) {
 	return c, nil
 }
 
+// IPv4Of is the IPv4 range of a pod or service CIDR string, which leads a
+// dual-stack pair.
+func IPv4Of(cidrs string) string {
+	v4, _, _ := strings.Cut(cidrs, ",")
+	return v4
+}
+
 // ValidateDomain rejects a cluster domain that is not a DNS subdomain. It
 // lands in kubelet.conf, apiserver flags and the Corefile, so a value with a
 // newline or a space must stop here.
