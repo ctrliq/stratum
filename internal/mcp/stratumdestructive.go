@@ -244,6 +244,18 @@ type UpgradeApplyIn struct {
 	SoakSeconds           int      `json:"soak_seconds,omitempty" jsonschema:"seconds to hold each node healthy before moving on; defaults to 15, and 0 means the default rather than no soak"`
 	SkipSnapshot          bool     `json:"skip_snapshot,omitempty" jsonschema:"skip the pre-upgrade etcd snapshot; strongly discouraged"`
 	NodeChecks            []string `json:"node_checks,omitempty" jsonschema:"for scope=cluster only, the post-upgrade checks kube-system/stratum-upgrade-node-checks declares that this run may execute, by name. Each runs a command as root on the nodes it selects, so the run refuses any declared check not named here, and any name the ConfigMap does not declare"`
+	WindowsSHA256         string   `json:"windows_sha256,omitempty" jsonschema:"for scope=cluster only, and required when the cluster has a Windows node: the sha256 of the Windows upgrade binary an operator staged on every Windows node at C:\\ProgramData\\stratum\\data\\upgrade\\stratum.exe. A Windows node refuses a staged binary with another sha256"`
+}
+
+// windowsUpgradeHint adds, to a cluster upgrade refused for its Windows
+// options, how this tool names them: the refusal itself names the CLI's flags,
+// and the path is not this tool's to choose.
+func windowsUpgradeHint(err error) error {
+	if !errors.Is(err, upgrade.ErrWindowsOptions) {
+		return err
+	}
+	return fmt.Errorf("%w. Through this tool, --windows-sha256 is the windows_sha256 input, and the Windows upgrade binary is always read from %s; "+
+		"run `stratum upgrade --cluster` from a shell to use another path", err, version.WindowsUpgradeStagePath)
 }
 
 // UpgradeApplyHandler performs a real upgrade. A cluster rollout runs on the
@@ -288,14 +300,15 @@ func UpgradeApplyHandler(conn *kube.Connector) sdk.ToolHandlerFor[UpgradeApplyIn
 				target = version.K8sVersion
 			}
 			out, err := run("upgrade cluster", func(w io.Writer) ([]string, error) {
-				return nil, destructiveOps.upgradeCluster(w, upgrade.ClusterOptions{
+				return nil, windowsUpgradeHint(destructiveOps.upgradeCluster(w, upgrade.ClusterOptions{
 					Target: target, From: from,
 					WorkersMaxUnavailable: in.WorkersMaxUnavailable,
 					SoakSec:               in.SoakSeconds, SkipSnapshot: in.SkipSnapshot,
 					VerifyStagedOnNode: true,
 					Client:             cs,
 					NodeChecks:         in.NodeChecks,
-				})
+					WindowsSHA256:      in.WindowsSHA256,
+				}))
 			})
 			return nil, out, err
 

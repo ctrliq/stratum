@@ -92,6 +92,13 @@ type ClusterOptions struct {
 	WorkersMaxUnavailable int
 	DrainGraceSec         int
 
+	// WindowsFrom is the Windows upgrade binary's path on every Windows node,
+	// version.WindowsUpgradeStagePath when empty, and WindowsSHA256 the sha256
+	// it must have there. A cluster with a Windows node needs WindowsSHA256:
+	// this orchestrator runs on Linux and cannot read that binary itself.
+	WindowsFrom   string
+	WindowsSHA256 string
+
 	// lease is checked before every destructive step (lease.go). Unset in
 	// dry-run and in tests, where Err is nil.
 	lease *leaseGuard
@@ -125,8 +132,10 @@ type ClusterOptions struct {
 
 	// expectBuild and expectSHA256 pin every node's Job to the --from binary
 	// on the node running this orchestrator, read once. Each node
-	// runs its own copy at that path and refuses if it is another build; nodes
-	// of this orchestrator's architecture must also match its exact bytes.
+	// runs its own copy at that path and refuses if it is another build; Linux
+	// nodes of this orchestrator's architecture must also match its exact
+	// bytes. A Windows node's bytes are pinned by WindowsSHA256 instead
+	// (stagedSHA256).
 	expectBuild, expectSHA256, arch string
 	// stratumVersion is the staged binary's release, stamped on every node:
 	// this orchestrator may be an older build than the one it installs.
@@ -264,8 +273,13 @@ func UpgradeCluster(w io.Writer, o ClusterOptions) error {
 		}
 	}
 	fmt.Fprintln(w, "  first, import the upgrade binary's images on every Ready node: the add-ons roll out to every node as soon as the first control plane is upgraded")
+	windowsErr := checkWindowsOptions(&o, plan.Nodes)
+	printWindowsPlan(w, o, ordered)
 	printPostChecks(w, o.postChecks)
 	nodeChecksErr := acceptedPostChecks(o.postChecks, o.NodeChecks)
+	if o.DryRun && windowsErr != nil {
+		fmt.Fprintf(w, "  this run would refuse: %v\n", windowsErr)
+	}
 	if o.DryRun && nodeChecksErr != nil {
 		fmt.Fprintf(w, "  this run would refuse: %v\n", nodeChecksErr)
 	}
@@ -273,6 +287,9 @@ func UpgradeCluster(w io.Writer, o ClusterOptions) error {
 	if o.DryRun {
 		fmt.Fprintln(w, "\n(dry-run; no changes) — ensure the upgrade binary is staged at", o.From, "on every node.")
 		return nil
+	}
+	if windowsErr != nil {
+		return fmt.Errorf("%w (no node was cordoned or upgraded)", windowsErr)
 	}
 	if nodeChecksErr != nil {
 		return fmt.Errorf("%w (no node was cordoned or upgraded)", nodeChecksErr)
@@ -354,6 +371,7 @@ func UpgradeCluster(w io.Writer, o ClusterOptions) error {
 	var (
 		mu                sync.Mutex
 		upgraded, current int
+		upgradedLinux     int
 		unchecked         []string
 	)
 	tally := func(n Node, out nodeOutcome) {
@@ -362,6 +380,9 @@ func UpgradeCluster(w io.Writer, o ClusterOptions) error {
 		switch out {
 		case nodeUpgraded:
 			upgraded++
+			if !n.Windows() {
+				upgradedLinux++
+			}
 		case nodeCurrent:
 			current++
 		case nodeUnchecked:
@@ -369,12 +390,12 @@ func UpgradeCluster(w io.Writer, o ClusterOptions) error {
 		}
 	}
 
-	// The confinement steps follow any run that upgraded a node, including one
-	// that then halts: a re-run finds those nodes on this build and upgrades
+	// The confinement steps follow any run that upgraded a Linux node, including
+	// one that then halts: a re-run finds those nodes on this build and upgrades
 	// none, so it would never print them. runBounded has returned, with every
 	// worker done, before any return that reaches this.
 	defer func() {
-		if upgraded > 0 {
+		if upgradedLinux > 0 {
 			fmt.Fprint(w, confinementRestartSteps(stratumInstallPath))
 		}
 	}()
@@ -556,6 +577,10 @@ func importImagesOnEveryNode(ctx context.Context, w io.Writer, cs kubernetes.Int
 	}
 	ww := newLockedWriter(w)
 	return runBounded(nodes, imageImportConcurrency, func(n Node) error {
+		if n.Windows() {
+			skipOnWindows(ww, n, "no images are imported, as the Windows upgrade binary carries none and the add-ons this step is for run on Linux nodes")
+			return nil
+		}
 		if !n.Ready {
 			fmt.Fprintf(ww, "  WARN: %s is NotReady, so its images cannot be imported now; the new add-on pods may not start there, and if it is Ready again by its turn its drain can stall. Re-run the cluster upgrade once it is Ready\n", n.Name)
 			return nil
@@ -570,6 +595,7 @@ func importImagesOnEveryNode(ctx context.Context, w io.Writer, cs kubernetes.Int
 			Namespace:      cuNamespace,
 			Name:           jobName(n.Name),
 			Node:           n.Name,
+			OS:             n.OS,
 			LabelKey:       upgradeJobLabel,
 			Container:      "upgrade",
 			Argv:           nodeImportImagesArgv(o, n),
@@ -831,6 +857,7 @@ func upgradeOneNode(w io.Writer, ctx context.Context, cs kubernetes.Interface, n
 		Namespace:      cuNamespace,
 		Name:           jn,
 		Node:           n.Name,
+		OS:             n.OS,
 		LabelKey:       upgradeJobLabel,
 		Container:      "upgrade",
 		Argv:           nodeUpgradeArgv(o, n),
@@ -842,7 +869,12 @@ func upgradeOneNode(w io.Writer, ctx context.Context, cs kubernetes.Interface, n
 		// The pre-drain check is not critical; evicted, it fails closed.
 		Critical: true,
 	})
-	if err == nil {
+	switch {
+	case err != nil:
+	case n.Windows():
+		fmt.Fprintf(w, "  %s's upgrade Job succeeded; waiting for its stratum service to restart and the node to report Ready at %s\n", n.Name, o.Target)
+		err = confirmWindowsNode(ctx, cs, n.Name, o.Target, windowsSoak(o))
+	default:
 		err = nodejob.WaitReady(ctx, cs, n.Name, 60)
 	}
 	if err == nil && n.IsCP {
@@ -904,10 +936,10 @@ func recoverySteps(n Node, job string, o ClusterOptions) string {
 			"       post-upgrade checks before it uncordons it)",
 			rerunCommand(o))
 	}
-	return steps + fmt.Sprintf("    2. %s upgrade --cluster --target %s --from %s --yes    (finishes the node)\n"+
+	return steps + fmt.Sprintf("    2. %s upgrade --cluster --target %s --from %s%s --yes    (finishes the node)\n"+
 		"       or, if the node is at the target and healthy, and this run cordoned it (you did not cordon it yourself\n"+
 		"       before the upgrade): %s kubectl uncordon %s",
-		from, o.Target, from, from, n.Name)
+		from, o.Target, from, windowsFlags(o), from, n.Name)
 }
 
 // shellQuote is s as one shell word: unchanged when it is made only of
@@ -998,7 +1030,15 @@ func clearStaleUpgradeJobs(w io.Writer, ctx context.Context, cs kubernetes.Inter
 // installed one: UpgradeCluster requires --from precisely because that staged
 // path is the one location guaranteed to hold the new binary (and, via its
 // payload, everything else) on every node, worker included.
+//
+// A Windows node gets that exec and nothing more. It is a worker, so the
+// control-plane flags do not apply, and the soak is the orchestrator's to hold
+// (confirmWindowsNode): the node's own upgrade ends before its service
+// restarts into the new binary.
 func nodeUpgradeArgv(o ClusterOptions, n Node) []string {
+	if n.Windows() {
+		return stagedUpgradeArgv(o, n)
+	}
 	argv := append(stagedUpgradeArgv(o, n), "--soak", strconv.Itoa(o.SoakSec))
 	if o.SkipSnapshot {
 		argv = append(argv, "--skip-snapshot")
@@ -1011,30 +1051,33 @@ func nodeUpgradeArgv(o ClusterOptions, n Node) []string {
 
 // stagedUpgradeArgv is the exec of the staged upgrade binary that both the
 // upgrade and its --check start from, so the check can never answer for a
-// different binary or target than the upgrade acts on.
+// different binary or target than the upgrade acts on. The binary is the one
+// staged for the node's operating system (stagedPath), run on the host the way
+// a Job on that operating system reaches it (nodejob.HostArgv). The
+// verifyStagedScript step is a host shell script, so it is a Linux node's
+// only: a Windows node always carries its sha256 pin, which its own binary
+// checks.
 func stagedUpgradeArgv(o ClusterOptions, n Node) []string {
-	argv := []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--"}
-	if o.VerifyStagedOnNode {
-		sum := ""
-		if n.Arch == o.arch {
-			sum = o.expectSHA256
-		}
-		argv = append(argv, "/bin/sh", "-c", verifyStagedScript, "stratum-verify-staged", o.From, "0", sum)
+	staged := o.stagedPath(n)
+	// Exact bytes only where they can match: a node of another operating
+	// system or architecture runs another binary of the same build.
+	sum := o.stagedSHA256(n)
+	var command []string
+	if o.VerifyStagedOnNode && !n.Windows() {
+		command = append(command, "/bin/sh", "-c", verifyStagedScript, "stratum-verify-staged", staged, "0", sum)
 	}
-	argv = append(argv,
-		o.From, "upgrade",
-		"--from", o.From,
+	command = append(command,
+		staged, "upgrade",
+		"--from", staged,
 		"--target", o.Target,
 	)
 	if o.expectBuild != "" {
-		argv = append(argv, "--expect-build", o.expectBuild)
+		command = append(command, "--expect-build", o.expectBuild)
 	}
-	// Exact bytes only where they can match: a node of another architecture
-	// runs another binary of the same build.
-	if o.expectSHA256 != "" && n.Arch == o.arch {
-		argv = append(argv, "--expect-sha256", o.expectSHA256)
+	if sum != "" {
+		command = append(command, "--expect-sha256", sum)
 	}
-	return argv
+	return nodejob.HostArgv(n.OS, command...)
 }
 
 // verifyStagedScript checks the staged binary on the node that is about to
@@ -1088,6 +1131,10 @@ func preflightNodePrereqs(ctx context.Context, w io.Writer, cs kubernetes.Interf
 		if err := o.leaseErr(); err != nil {
 			return err
 		}
+		if n.Windows() {
+			skipOnWindows(w, n, "the SELinux and AppArmor prerequisite checks do not apply and are not run; its staged binary is checked against --windows-sha256 before its drain")
+			continue
+		}
 		if !n.Ready {
 			from := shellQuote(o.From)
 			fmt.Fprintf(w, "  WARN: %s is NotReady, so the SELinux and AppArmor prerequisite checks cannot run on it; check it with sudo %s upgrade --from %s --check\n", n.Name, from, from)
@@ -1098,6 +1145,7 @@ func preflightNodePrereqs(ctx context.Context, w io.Writer, cs kubernetes.Interf
 			Namespace:      cuNamespace,
 			Name:           jobName(n.Name),
 			Node:           n.Name,
+			OS:             n.OS,
 			LabelKey:       upgradeJobLabel,
 			Container:      "upgrade",
 			Argv:           nodeCheckArgv(o, n),
@@ -1150,6 +1198,7 @@ func nodeRunsThisBuild(ctx context.Context, w io.Writer, cs kubernetes.Interface
 		Namespace:      cuNamespace,
 		Name:           jobName(n.Name),
 		Node:           n.Name,
+		OS:             n.OS,
 		LabelKey:       upgradeJobLabel,
 		Container:      "upgrade",
 		Argv:           nodeCheckArgv(o, n),
