@@ -38,7 +38,7 @@ func Processes(st *NodeState, operator bool) []supervisor.Process {
 		},
 			// The runc shim resolves "runc" from PATH; the payload's runc
 			// lives in BinDir, not on the host PATH.
-			Env:       []string{"PATH=" + version.BinDir + ":" + os.Getenv("PATH")},
+			Env:       []string{"PATH=" + version.BinDir + string(os.PathListSeparator) + os.Getenv("PATH")},
 			Socket:    version.ContainerdAddress,
 			ExecLabel: selinux.SystemExecLabel()},
 		kubeletProcess(st, pki, kc),
@@ -116,7 +116,7 @@ var kubeletRuntimeReady = func(ctx context.Context) error {
 	if err := waitContainerd(ctx, 2*time.Minute); err != nil {
 		return err
 	}
-	return importPayloadImages(ctx)
+	return importNodeImages(ctx)
 }
 
 // healKubeletServing moves aside a bootstrap-issued serving cert that no CA in
@@ -167,7 +167,7 @@ func waitContainerd(ctx context.Context, timeout time.Duration) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if _, err := os.Stat(sock); err == nil {
+		if containerdServing(sock) {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)

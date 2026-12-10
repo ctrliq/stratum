@@ -42,7 +42,7 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 		Short:       "Run this node (control plane + workloads, or --worker for workload-only)",
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{ownsNodeStateAnnotation: "1"},
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: underServiceManager(func(cmd *cobra.Command, args []string) error {
 			if err := requireWorkerOnWindows(o.worker); err != nil {
 				return err
 			}
@@ -73,7 +73,7 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 			}
 			cluster.ImporterStacks = importerStacks(cfg.stacks, cfg.clusterStacks...)
 			return runUp(cmd.Context(), o)
-		},
+		}),
 	}
 	fs := cmd.Flags()
 	fs.StringVar(&o.configPath, "config", cluster.DefaultConfigPath, "cluster config file (only the default path may be missing, meaning defaults)")
@@ -248,6 +248,9 @@ func runUp(parent context.Context, o runUpOptions) error {
 	}
 	if err := preflightNodeName(o); err != nil {
 		return err
+	}
+	if err := hostPreflight(); err != nil {
+		return fmt.Errorf("stratum up: %w", err)
 	}
 	// The run owns its signals from here, before the first preflight call:
 	// one interrupt context — SIGINT, SIGTERM and SIGHUP, where the first
@@ -681,6 +684,12 @@ var (
 	upNodeName = host.NodeName
 	// warnClosedNodePorts reads the host's firewalld, so wiring tests stub it.
 	warnClosedNodePorts = host.WarnClosedNodePorts
+	// hostPreflight is the host's own refusal of a start it cannot run, made
+	// before the start lock and the payload stage. A Linux host has none here.
+	hostPreflight = host.Preflight
+	// runUnderServiceManager runs the node as the host's service manager
+	// expects of a process it started; only Windows expects anything.
+	runUnderServiceManager = host.RunUnderServiceManager
 	// upSavedNodeName is the name a node already set up here registered
 	// under, "" with none saved: the pre-stage check names it on a control
 	// plane's restart, where a new hostname would register a new Node.
@@ -692,6 +701,14 @@ var (
 		return st.NodeName()
 	}
 )
+
+// underServiceManager wraps a command's run so the host's service manager can
+// start and stop it.
+func underServiceManager(run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		return runUnderServiceManager(func() error { return run(cmd, args) })
+	}
+}
 
 // preflightNodeName refuses, before the start lock, the SELinux relabel or the
 // payload stage touch the host, a start whose hostname cannot name its Node.

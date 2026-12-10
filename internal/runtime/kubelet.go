@@ -94,7 +94,7 @@ func WriteNodeConfigsWithWriter(w io.Writer, st *nodestate.NodeState) (bool, err
 // token-joined worker), bootstraps it through a CSR, and any other pins the
 // static kubelet pair; the lines are internal/enginesettings' serving lines,
 // which carry each branch's reason.
-func writeKubeletConfig(st *nodestate.NodeState) error {
+func writeLinuxKubeletConfig(st *nodestate.NodeState) error {
 	pkiDir := version.PKIDir
 	prof, err := profile.ForNode(st.ProfileName())
 	if err != nil {

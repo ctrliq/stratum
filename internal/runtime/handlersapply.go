@@ -21,6 +21,7 @@ import (
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/comps"
+	"github.com/ctrliq/stratum/internal/cridial"
 	"github.com/ctrliq/stratum/internal/staticpod"
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -92,7 +93,8 @@ var criEndpoint = version.ContainerdSock
 var criRuntimeHandlers = func(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, criTimeout)
 	defer cancel()
-	conn, err := grpc.NewClient(criEndpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	target, opts := cridial.Target(criEndpoint)
+	conn, err := grpc.NewClient(target, append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))...)
 	if err != nil {
 		return nil, err
 	}

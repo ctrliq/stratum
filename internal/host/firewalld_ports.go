@@ -133,9 +133,9 @@ func reachable(a netip.Addr) bool {
 	return a.IsGlobalUnicast() || (a.Is4() && a.IsLinkLocalUnicast())
 }
 
-// WarnClosedNodePorts prints a WARN line when firewalld may block the ports between nodes, and on
+// warnClosedFirewalldPorts prints a WARN line when firewalld may block the ports between nodes, and on
 // a control plane another when it admits the API server port on an interface without the node IP.
-func WarnClosedNodePorts(nodeIP, podCIDR string, role NodePortRole) {
+func warnClosedFirewalldPorts(nodeIP, podCIDR string, role NodePortRole) {
 	run, where, ifaces := runFirewall, nodeIPInterface, localInterfaces
 	done := make(chan []string, 1)
 	go func() { done <- nodePortLines(run, where, ifaces, nodeIP, podCIDR, role) }()

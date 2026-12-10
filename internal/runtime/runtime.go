@@ -260,7 +260,7 @@ func enableSELinuxAssign(on bool) string {
 // was rewritten, beside any error that happens after the write.
 func ensureConfig() (bool, error) { return ensureConfigWithWriter(os.Stdout) }
 
-func ensureConfigWithWriter(w io.Writer) (bool, error) {
+func ensureLinuxConfig(w io.Writer) (bool, error) {
 	cfg := version.ContainerdConfig
 	want := "SystemdCgroup = false"
 	if CgroupDriver() == "systemd" {

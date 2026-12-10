@@ -323,6 +323,7 @@ func SetRoots(dataDir, confDir, runDir string) {
 
 	// The owning-package record is keyed by the derived paths, so it is
 	// rebuilt with them; every key derives from the roots and follows them.
+	setPlatformRoots()
 	NodeFileOwners = nodeFileOwners()
 }
 
@@ -470,6 +471,10 @@ func Exe(name string) string { return name + ExeSuffix }
 
 // BinPath returns the path of the staged binary name under BinDir.
 func BinPath(name string) string { return filepath.Join(BinDir, Exe(name)) }
+
+// WindowsCNIConfDir is where a Windows node's containerd reads its CNI
+// network configuration. A Linux node's is host.CNIDir.
+func WindowsCNIConfDir() string { return filepath.Join(DataDir, "cni", "net.d") }
 
 // GeneratedMarker opens every file stratum writes into a directory it shares
 // with the host (containerd's conf.d and certs.d), so prune removes only

@@ -292,10 +292,10 @@ func privateDirs() []string {
 	return []string{version.EtcdDataDir, version.PKIDir, version.KubeconfigDir, version.AuditLogDir}
 }
 
-// Dirs creates the on-disk layout used by the control plane. Note MkdirAll
+// linuxDirs creates the on-disk layout used by the control plane. Note MkdirAll
 // does not tighten a dir that already exists, so private modes are enforced
 // with an explicit Chmod.
-func Dirs() error {
+func linuxDirs() error {
 	for _, d := range publicDirs() {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
@@ -606,14 +606,14 @@ func selinuxOptions(o PrereqOptions) selinux.Options {
 	return selinux.Options{RequiresSELinux: o.Profile.RequiresSELinux, Profile: o.Profile.Name, OptOut: o.SELinuxOptOut, Existing: o.Existing}
 }
 
-// Prereqs registers Stratum's SELinux file contexts and relabels its files,
+// linuxPrereqs registers Stratum's SELinux file contexts and relabels its files,
 // loads kernel modules, applies sysctls, gives Stratum's runc the host's
 // AppArmor runc profile, and disables swap. It refuses a new node whose kernel
 // lacks a module Cilium's iptables rules need. It also writes the node profile's
 // sysctl set; a profile that declares one depends on it (the cis profile's
 // kubelet protectKernelDefaults is a hard boot gate), so a sysctl-apply
 // failure is then FATAL rather than an opaque kubelet crash-loop later.
-func Prereqs(o PrereqOptions) error {
+func linuxPrereqs(o PrereqOptions) error {
 	if err := CheckFloor(); err != nil {
 		return err
 	}

@@ -108,7 +108,7 @@ func TestPrereqsChecksTheNetfilterModulesBeforeTheSELinuxRelabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := string(src)[strings.Index(string(src), "func Prereqs("):]
+	body := string(src)[strings.Index(string(src), "func linuxPrereqs("):]
 	body = body[:strings.Index(body, "\n}\n")]
 	refusal := "if err := checkNetfilterModules(o.Existing); err != nil {\n\t\treturn err\n"
 	check, relabel := strings.Index(body, refusal), strings.Index(body, "selinux.Ensure(")

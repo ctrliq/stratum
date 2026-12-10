@@ -26,11 +26,11 @@ var fallbackNameservers = []string{"8.8.8.8", "1.1.1.1"}
 // which is the node's.
 func CoreDNSUpstream() string { return filepath.Join(version.CoreDNSUpstreamDir, "resolv.conf") }
 
-// WriteCoreDNSUpstream chooses where this node's CoreDNS pods forward names
+// writeLinuxCoreDNSUpstream chooses where this node's CoreDNS pods forward names
 // outside the cluster, writes or removes CoreDNSUpstream to match,
 // and reports the choice unless it is the node's own resolv.conf. Only CoreDNS
 // reads it: the kubelet and every other pod keep the node's resolvers.
-func WriteCoreDNSUpstream(st *nodestate.NodeState) error {
+func writeLinuxCoreDNSUpstream(st *nodestate.NodeState) error {
 	// Written by an earlier release's kubelet resolvConf override, which nothing reads now.
 	if err := os.Remove(filepath.Join(version.K8sConfDir, "resolv.conf")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

@@ -95,6 +95,18 @@ func Context() (context.Context, context.CancelFunc) {
 	return signalContextFrom(context.Background())
 }
 
+// requested is closed by RequestStop.
+var (
+	requested   = make(chan struct{})
+	requestOnce sync.Once
+)
+
+// RequestStop stops every context this package has returned, and every one it
+// returns afterwards, as the first signal would: with the cause CleanStop
+// recognizes. It is for a host that asks a process to stop without a signal,
+// as the Windows Service Control Manager does. It cannot be taken back.
+func RequestStop() { requestOnce.Do(func() { close(requested) }) }
+
 func signalContextFrom(parent context.Context) (context.Context, context.CancelFunc) {
 	inner, cancel := context.WithCancelCause(parent)
 	// Stop restores the inherited disposition, which may be SIG_IGN under
@@ -123,6 +135,7 @@ func signalContextFrom(parent context.Context) (context.Context, context.CancelF
 		select {
 		case <-sigs:
 		case <-ignored:
+		case <-requested:
 		case <-inner.Done():
 			signal.Stop(sigs)
 			return

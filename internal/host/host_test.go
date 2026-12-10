@@ -142,7 +142,7 @@ func TestPrereqsWritesTheBootCriticalFilesThroughTheAtomicWriter(t *testing.T) {
 			t.Errorf("host.go spells a sysctl or modules-load path (%s...) itself; the one home of the three paths is beside version.SystemdUnitPath, and host reads them through the version variables", spelling)
 		}
 	}
-	i := strings.Index(string(src), "func Prereqs(")
+	i := strings.Index(string(src), "func linuxPrereqs(")
 	if i < 0 {
 		t.Fatal("host.go has no Prereqs: the boot-critical writes live there")
 	}
@@ -166,7 +166,7 @@ func TestPrereqsLoadsTheAppArmorProfileAfterTheSysctls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := string(src)[strings.Index(string(src), "func Prereqs("):]
+	body := string(src)[strings.Index(string(src), "func linuxPrereqs("):]
 	body = body[:strings.Index(body, "\n}\n")]
 	sysctls, apparmor := strings.Index(body, "applySysctls("), strings.Index(body, "apparmor.Ensure(")
 	if sysctls < 0 || apparmor < 0 || apparmor < sysctls {

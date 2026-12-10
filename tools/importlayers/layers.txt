@@ -20,6 +20,7 @@
 # reaches higher.
 layer1 github.com/ctrliq/stratum/internal/bootstrap/clusterinfo
 layer1 github.com/ctrliq/stratum/internal/boundedfile
+layer1 github.com/ctrliq/stratum/internal/cridial
 layer1 github.com/ctrliq/stratum/internal/enginesettings
 layer1 github.com/ctrliq/stratum/internal/fileowner
 layer1 github.com/ctrliq/stratum/internal/flock
