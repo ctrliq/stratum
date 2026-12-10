@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math/rand/v2"
 	"net/netip"
 	"slices"
@@ -122,7 +121,7 @@ func Routes(nodes []Node, to map[string]bool, c Cluster) ([]Route, []Dropped) {
 		self := nodes[i]
 		nodes = slices.Insert(slices.Delete(nodes, i, i+1), 0, self)
 	}
-	taken := map[netip.Prefix]string{}
+	taken := newRanges()
 	var out []Route
 	var dropped []Dropped
 	for _, n := range nodes {
@@ -139,7 +138,7 @@ func Routes(nodes []Node, to map[string]bool, c Cluster) ([]Route, []Dropped) {
 			}
 			continue
 		}
-		taken[dst] = n.Name
+		taken.take(dst, n.Name)
 		via, ok := nextHop(n)
 		switch {
 		case !wanted || !ok:
@@ -157,7 +156,7 @@ func Routes(nodes []Node, to map[string]bool, c Cluster) ([]Route, []Dropped) {
 // it, or nothing when it is. taken are the ranges of the nodes before it,
 // each with whose it is. This node's own range is not held against its own
 // address.
-func (c Cluster) refuse(dst netip.Prefix, self bool, addrs []netip.Addr, taken map[netip.Prefix]string) string {
+func (c Cluster) refuse(dst netip.Prefix, self bool, addrs []netip.Addr, taken *ranges) string {
 	if !c.holds(dst) {
 		return fmt.Sprintf("its pod range %s is not a part of the cluster's pod range %s", dst, c.PodCIDR)
 	}
@@ -166,17 +165,53 @@ func (c Cluster) refuse(dst netip.Prefix, self bool, addrs []netip.Addr, taken m
 			return fmt.Sprintf("its address %s is inside the cluster's pod range %s, where no node is", ip, c.PodCIDR)
 		}
 	}
-	for _, other := range slices.SortedFunc(maps.Keys(taken), func(a, b netip.Prefix) int {
-		return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
-	}) {
-		if other.Overlaps(dst) {
-			return fmt.Sprintf("its pod range %s overlaps %s, the pod range of node %s", dst, other, taken[other])
-		}
+	if other, ok := taken.overlapping(dst); ok {
+		return fmt.Sprintf("its pod range %s overlaps %s, the pod range of node %s", dst, other, taken.owner[other])
 	}
 	if !self && c.SelfIP.IsValid() && dst.Contains(c.SelfIP.Unmap()) {
 		return fmt.Sprintf("its pod range %s holds %s, this node's address", dst, c.SelfIP.Unmap())
 	}
 	return ""
+}
+
+// ranges are the pod ranges taken so far, each with whose it is. Two prefixes
+// overlap only when one holds the other, so a range is looked up by the
+// prefixes that hold it and by the first range taken inside it, and the cost
+// of a pass does not grow with the square of the nodes.
+type ranges struct {
+	owner  map[netip.Prefix]string
+	inside map[netip.Prefix]netip.Prefix
+}
+
+func newRanges() *ranges {
+	return &ranges{owner: map[netip.Prefix]string{}, inside: map[netip.Prefix]netip.Prefix{}}
+}
+
+// take records p as the range of the node named.
+func (r *ranges) take(p netip.Prefix, name string) {
+	p = p.Masked()
+	r.owner[p] = name
+	for bits := p.Bits() - 1; bits >= 0; bits-- {
+		up := netip.PrefixFrom(p.Addr(), bits).Masked()
+		if _, ok := r.inside[up]; ok {
+			break
+		}
+		r.inside[up] = p
+	}
+}
+
+// overlapping is a range taken before that overlaps p: the widest one that
+// holds p, or else the first taken inside it.
+func (r *ranges) overlapping(p netip.Prefix) (netip.Prefix, bool) {
+	p = p.Masked()
+	for bits := 0; bits <= p.Bits(); bits++ {
+		up := netip.PrefixFrom(p.Addr(), bits).Masked()
+		if _, ok := r.owner[up]; ok {
+			return up, true
+		}
+	}
+	in, ok := r.inside[p]
+	return in, ok
 }
 
 // holds reports whether p is a part of the cluster's pod range, and not all
