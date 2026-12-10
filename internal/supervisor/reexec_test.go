@@ -154,7 +154,7 @@ func TestReExecAcceptsBeforeStopping(t *testing.T) {
 			}
 		},
 	}
-	if err := s.requestReExec(func() { accepted = true }); err != nil {
+	if err := s.requestReExec(func() { accepted = true }, 0); err != nil {
 		t.Fatal(err)
 	}
 	if !s.reexecRequested.Load() || !accepted {

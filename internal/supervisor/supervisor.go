@@ -127,6 +127,7 @@ type Supervisor struct {
 	reexecArgv      []string
 	stopAll         context.CancelFunc
 	reexecRequested atomic.Bool
+	reexecPending   atomic.Bool
 }
 
 // requestReExec checks that the re-exec target can be run, calls accepted,
@@ -134,7 +135,9 @@ type Supervisor struct {
 // first, because a node whose components were stopped for a re-exec that then
 // cannot happen is left down. accepted runs before anything stops, so the
 // caller hears the request was taken before the exec can close its connection.
-func (s *Supervisor) requestReExec(accepted func()) error {
+// With a delay the stop waits that long after accepted, and a second request
+// in that time is refused.
+func (s *Supervisor) requestReExec(accepted func(), delay time.Duration) error {
 	if len(s.reexecArgv) == 0 {
 		return errors.New("re-exec is not configured for this supervisor")
 	}
@@ -142,14 +145,25 @@ func (s *Supervisor) requestReExec(accepted func()) error {
 	if err != nil {
 		return fmt.Errorf("re-exec target: %w", err)
 	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
+	if !fi.Mode().IsRegular() || !canExecute(fi) {
 		return fmt.Errorf("re-exec target %s is not an executable file", s.reexecArgv[0])
 	}
+	if !s.reexecPending.CompareAndSwap(false, true) {
+		return errors.New("a re-exec is already on its way")
+	}
 	accepted()
-	fmt.Fprintf(os.Stderr, "supervisor: re-exec requested; stopping every component, then running %s\n",
-		strings.Join(s.reexecArgv, " "))
-	s.reexecRequested.Store(true)
-	s.stopAll()
+	stop := func() {
+		fmt.Fprintf(os.Stderr, "supervisor: re-exec requested; stopping every component, then running %s\n",
+			strings.Join(s.reexecArgv, " "))
+		s.reexecRequested.Store(true)
+		s.stopAll()
+	}
+	if delay <= 0 {
+		stop()
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "supervisor: re-exec requested; stopping every component in %v\n", delay)
+	time.AfterFunc(delay, stop)
 	return nil
 }
 

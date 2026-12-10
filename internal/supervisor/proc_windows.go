@@ -5,6 +5,7 @@ package supervisor
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -13,9 +14,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var execProcess = func(string, []string, []string) error {
-	return errors.New("replacing the running process is not supported on Windows")
-}
+// ErrExitToRestart is what a re-exec ends the supervisor with on Windows,
+// where a process cannot be replaced in place: the node exits with it, and
+// the Service Control Manager, which restarts a service that failed, starts
+// the installed binary.
+var ErrExitToRestart = errors.New("a Windows process cannot be replaced in place; this one ends so that the Service Control Manager starts the installed binary")
+
+var execProcess = func(string, []string, []string) error { return ErrExitToRestart }
+
+// canExecute reports whether the regular file fi may be executed: any may,
+// as Windows keeps no execute permission in a file's mode.
+func canExecute(os.FileInfo) bool { return true }
 
 // group is a running component's Job Object and a handle to its first
 // process. The process handle keeps the pid from being reused while the

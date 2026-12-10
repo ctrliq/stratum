@@ -3,6 +3,7 @@
 package supervisor
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -10,6 +11,9 @@ import (
 // execProcess is syscall.Exec, indirected so a test can see the re-exec
 // without replacing the test binary.
 var execProcess = syscall.Exec
+
+// canExecute reports whether the regular file fi may be executed.
+func canExecute(fi os.FileInfo) bool { return fi.Mode().Perm()&0o111 != 0 }
 
 // setGroup gives cmd its own process group, so a stop signals the
 // component's children too.
