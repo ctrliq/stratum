@@ -263,3 +263,57 @@ func TestYAMLStringQuotesAWindowsPath(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsKubeProxyConfigReadsAsKubeProxyReadsIt(t *testing.T) {
+	out := RenderWindowsKubeProxy(WindowsKubeProxy{
+		Kubeconfig:  `C:\ProgramData\stratum\data\kubeconfig\kubelet.kubeconfig`,
+		NodeName:    "win1",
+		ClusterCIDR: "10.245.0.0/16",
+		NetworkName: "stratum",
+	})
+	var cfg map[string]any
+	if err := yaml.UnmarshalStrict([]byte(out), &cfg); err != nil {
+		t.Fatalf("the rendered kube-proxy.conf does not parse: %v\n%s", err, out)
+	}
+	for key, want := range map[string]any{
+		"apiVersion":       "kubeproxy.config.k8s.io/v1alpha1",
+		"kind":             "KubeProxyConfiguration",
+		"mode":             "kernelspace",
+		"hostnameOverride": "win1",
+		"clusterCIDR":      "10.245.0.0/16",
+	} {
+		if got, ok := cfg[key]; !ok || got != want {
+			t.Errorf("%s = %#v (set: %t), want %#v", key, got, ok, want)
+		}
+	}
+	if got := cfg["clientConnection"].(map[string]any)["kubeconfig"]; got != `C:\ProgramData\stratum\data\kubeconfig\kubelet.kubeconfig` {
+		t.Errorf("clientConnection.kubeconfig = %q, want the path with its backslashes kept", got)
+	}
+	if got := cfg["winkernel"].(map[string]any)["networkName"]; got != "stratum" {
+		t.Errorf("winkernel.networkName = %q, want the pod network's name", got)
+	}
+	for _, linuxOnly := range []string{"iptables", "ipvs", "nftables", "conntrack"} {
+		if _, ok := cfg[linuxOnly]; ok {
+			t.Errorf("the Windows kube-proxy.conf sets %s, which the kernelspace proxier does not read", linuxOnly)
+		}
+	}
+}
+
+// TestWindowsSandboxImageIsUpstreamAndNotThePayloads: a Windows node's pause
+// image is pulled from its upstream registry, never the payload's mirror,
+// whose image has no Windows variant, and by digest: the node pulls it over
+// the network, where a tag alone names whatever the registry says it does.
+func TestWindowsSandboxImageIsUpstreamAndNotThePayloads(t *testing.T) {
+	if got := windowsContainerd().SandboxImage; got != WindowsSandboxImage {
+		t.Errorf("a Windows node's sandbox image is %q, want WindowsSandboxImage %q", got, WindowsSandboxImage)
+	}
+	if !strings.HasPrefix(WindowsSandboxImage, "registry.k8s.io/pause:") {
+		t.Errorf("WindowsSandboxImage = %q, want the upstream pause image", WindowsSandboxImage)
+	}
+	if tag, digest, ok := strings.Cut(strings.TrimPrefix(WindowsSandboxImage, "registry.k8s.io/pause:"), "@sha256:"); !ok || tag == "" || digest == "" {
+		t.Errorf("WindowsSandboxImage = %q, want the pinned tag and its digest, as <tag>@sha256:<digest>", WindowsSandboxImage)
+	}
+	if WindowsSandboxImage == SandboxImage {
+		t.Error("a Windows node would start its sandboxes from the Linux payload's pause image")
+	}
+}

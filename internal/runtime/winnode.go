@@ -21,6 +21,14 @@ const (
 	windowsRuntimeType = "io.containerd.runhcs.v1"
 )
 
+// WindowsSandboxImage is the pause image a Windows node's pod sandboxes start
+// from: the upstream image, at the version and digest build/images.txt pins,
+// whose index carries a Windows variant. A Windows node pulls it when its
+// first pod starts, through any mirror registries.yaml names for its
+// registry: the payload carries no Windows image, since its base layers are
+// Microsoft's and not Stratum's to redistribute. Stamped by the Makefile.
+var WindowsSandboxImage = "registry.k8s.io/pause:unknown@sha256:unknown"
+
 // WindowsContainerd is what a Windows node's containerd config is rendered
 // from. Every field is a path or a name on the node.
 type WindowsContainerd struct {
@@ -80,7 +88,7 @@ func windowsContainerd() WindowsContainerd {
 		State:              version.ContainerdStateDir,
 		Address:            version.ContainerdAddress,
 		OptDir:             filepath.Join(version.DataDir, "containerd-opt"),
-		SandboxImage:       SandboxImage,
+		SandboxImage:       WindowsSandboxImage,
 		RegistryConfigPath: version.CertsDir,
 		CNIBinDir:          version.BinDir,
 		CNIConfDir:         version.WindowsCNIConfDir(),
@@ -180,4 +188,56 @@ func writeWindowsKubeletConfig(st *nodestate.NodeState) error {
 		return fmt.Errorf("render kubelet.conf: %w; repair nodeTaints in %s", err, nodestate.StatePath())
 	}
 	return atomicfile.WriteFile(KubeletConfigPath(), []byte(conf), 0o600)
+}
+
+// WindowsKubeProxy is what a Windows node's kube-proxy.conf is rendered from.
+type WindowsKubeProxy struct {
+	// Kubeconfig is the credential kube-proxy reads the cluster with.
+	Kubeconfig string
+	// NodeName is the name the node registered under.
+	NodeName string
+	// ClusterCIDR is the cluster's IPv4 pod range.
+	ClusterCIDR string
+	// NetworkName is the HNS network the node's pods attach to.
+	NetworkName string
+}
+
+// RenderWindowsKubeProxy renders a Windows node's kube-proxy.conf: the
+// kernelspace proxier, which programs Services into the Host Networking
+// Service's load balancer on the pod network.
+func RenderWindowsKubeProxy(p WindowsKubeProxy) string {
+	return fmt.Sprintf(`apiVersion: kubeproxy.config.k8s.io/v1alpha1
+kind: KubeProxyConfiguration
+clientConnection:
+  kubeconfig: %s
+mode: kernelspace
+hostnameOverride: %s
+clusterCIDR: %s
+winkernel:
+  networkName: %s
+`, yamlString(p.Kubeconfig), yamlString(p.NodeName), yamlString(p.ClusterCIDR), yamlString(p.NetworkName))
+}
+
+// KubeProxyConfigPath is the kube-proxy.conf WriteWindowsKubeProxyConfig
+// writes.
+func KubeProxyConfigPath() string { return filepath.Join(version.K8sConfDir, "kube-proxy.conf") }
+
+// WriteWindowsKubeProxyConfig renders kube-proxy.conf on a Windows node.
+// kube-proxy runs with the kubelet's credential: a Windows node holds no
+// other, and the cluster grants every node the proxier's role.
+func WriteWindowsKubeProxyConfig(st *nodestate.NodeState, networkName string) error {
+	netc, err := IPv4Network(st)
+	if err != nil {
+		return err
+	}
+	conf := RenderWindowsKubeProxy(WindowsKubeProxy{
+		Kubeconfig:  filepath.Join(version.KubeconfigDir, "kubelet.kubeconfig"),
+		NodeName:    st.NodeName(),
+		ClusterCIDR: netc.PodCIDR,
+		NetworkName: networkName,
+	})
+	if prev, err := os.ReadFile(KubeProxyConfigPath()); err == nil && string(prev) == conf {
+		return nil
+	}
+	return atomicfile.WriteFile(KubeProxyConfigPath(), []byte(conf), 0o600)
 }

@@ -128,6 +128,20 @@ type Network struct {
 	ClusterDomain string  `json:"clusterDomain,omitempty"`
 	NodeIP        string  `json:"nodeIP,omitempty"` // override autodetection
 	Cilium        *Cilium `json:"cilium,omitempty"`
+	// WindowsNodeRoutes keeps host routes between the nodes for Windows
+	// workers' pod ranges (default on). It is cluster-wide, read by control
+	// planes only and published to every node.
+	WindowsNodeRoutes *bool `json:"windowsNodeRoutes,omitempty"`
+}
+
+// validate refuses a setting the cluster could not follow. The nodes read
+// windowsNodeRoutes from the cluster, where only the operator puts it.
+func (n Network) validate(operator bool) error {
+	if n.WindowsNodeRoutes != nil && !operator {
+		return errors.New("windowsNodeRoutes needs the operator, which publishes it to the nodes; spec.operator is false: " +
+			"set spec.operator: true, or remove windowsNodeRoutes")
+	}
+	return nil
 }
 
 // Cilium is spec.network.cilium: the cluster's Cilium options. Every field is
@@ -489,6 +503,9 @@ func parseConfigWithRead(path string, read func(string) ([]byte, error)) (*Clust
 	if err := c.Spec.Network.Cilium.validate(); err != nil {
 		return nil, nil, fmt.Errorf("%s: spec.network.cilium.%w", path, err)
 	}
+	if err := c.Spec.Network.validate(c.OperatorEnabled()); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.network.%w", path, err)
+	}
 	if err := c.Spec.Dashboard.validate(c.OperatorEnabled()); err != nil {
 		return nil, nil, fmt.Errorf("%s: spec.dashboard.%w", path, err)
 	}
@@ -593,6 +610,15 @@ func (c *ClusterConfig) resolveProfile() error {
 // "unset" from "explicitly false".
 func (c *ClusterConfig) OperatorEnabled() bool  { return c.Spec.Operator == nil || *c.Spec.Operator }
 func (c *ClusterConfig) CertRenewEnabled() bool { return c.Spec.CertRenew == nil || *c.Spec.CertRenew }
+
+// WindowsNodeRoutes reports spec.network.windowsNodeRoutes, on unless it is
+// false: whether nodes keep a host route to each Windows worker's pod range,
+// and a Windows worker one to every other node's. Off is for a fabric that
+// already routes pod ranges.
+func (c *ClusterConfig) WindowsNodeRoutes() bool {
+	r := c.Spec.Network.WindowsNodeRoutes
+	return r == nil || *r
+}
 
 // DashboardEnabled reports whether the cluster runs its dashboard: on unless
 // spec.dashboard.enabled is false or the operator is off.

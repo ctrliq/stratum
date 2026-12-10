@@ -607,6 +607,59 @@ across the operator's periodic re-apply, `stratum up` restarts and upgrades.
     until every agent has restarted. Choose the routing mode before the first
     controller starts.
 
+### Routes for Windows workers
+
+Cilium does not run on Windows. A Windows worker bridges its pods onto the
+node network and runs kube-proxy for Services, and the nodes reach each
+other's pods through host routes:
+
+- every Linux node keeps a route to each Windows worker's pod range through
+  that worker's address;
+- a Windows worker keeps a route to every other node's pod range through that
+  node's address.
+
+Each node adds and removes its own routes as nodes join and leave, and leaves
+every route it did not add alone. On a Linux node, the routes it added carry
+protocol number 173: `ip route show proto 173` lists them. A node with no
+other node to route to looks for one every two minutes, so the first Windows
+worker's pods can wait that long for the other nodes' routes.
+
+A node adds a route only to a range that is a part of the cluster's pod range
+and overlaps no range of a node created earlier, and only to a node whose own
+address is outside the pod range. It adds none to a range that a route it did
+not add already leads to, at any metric. A node that gets no route is named in
+a `WARN: node routes` line in the log of each node that refused it.
+
+A worker checks ranges against the pod range its join line gave it, which is
+the default range without `--pod-cidr`. A worker that holds the wrong range
+adds and removes no route until it is restarted, and says so in one
+`WARN: node routes` line: restart it with
+`stratum up --worker --pod-cidr <the cluster's pod range>`.
+
+Pod traffic to and from a Windows worker is not encapsulated, so a Windows
+worker joins only a cluster with `routingMode: native` in
+[Cilium settings](#cilium-settings), whose `ipv4NativeRoutingCIDR` contains the
+pod range. `stratum token create` then prints `--routing-mode native` on the
+worker join line, and a Windows worker refuses a join line without it.
+
+Windows workers need the operator. It applies the grants a Windows worker's
+kube-proxy and every node's routes read the cluster with, so a cluster with
+`spec.operator: false` runs no Windows worker, and refuses a config file that
+sets `windowsNodeRoutes`.
+
+The host routes need the nodes on one L2 segment. Where the network routes pod
+ranges itself, such as a cloud route table or BGP, turn them off:
+
+```yaml
+spec:
+  network:
+    windowsNodeRoutes: false
+```
+
+The setting is cluster-wide and read on control planes; every node follows it
+within a minute, and removes the routes it added. Like the Cilium settings,
+every control plane's file must carry the same value.
+
 ### Pin the devices on nodes with storage and InfiniBand networks
 
 GPU and storage nodes often have more interfaces than the one that carries

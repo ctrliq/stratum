@@ -246,7 +246,8 @@ type tokenCmd struct {
 	out          io.Writer
 	// workerExtra is appended to the worker join line after the CA pin: the
 	// flags a worker needs to match this cluster's network: --pod-cidr and
-	// --service-cidr, each only on a non-default range.
+	// --service-cidr, each only on a non-default range, and --routing-mode on
+	// a cluster that routes natively.
 	// Empty on a default cluster, so the printed line is unchanged there.
 	workerExtra string
 	// joinExtra is appended to both join lines: the flags every joining node
@@ -283,6 +284,9 @@ func workerJoinExtra() (string, error) {
 	}
 	if flags.ClusterDomain != "" {
 		extra += " --cluster-domain " + shellQuote(flags.ClusterDomain)
+	}
+	if flags.RoutingMode != "" {
+		extra += " --routing-mode " + shellQuote(flags.RoutingMode)
 	}
 	return extra, nil
 }

@@ -55,6 +55,11 @@ var configKeys = []ConfigKey{
 		Since:   nil,
 		Without: "nothing is denied between the namespaces it listed",
 	},
+	{
+		Key:     "spec.network.windowsNodeRoutes",
+		Since:   nil,
+		Without: "every node keeps host routes for Windows workers' pod ranges, the default",
+	},
 }
 
 // ConfigKeys returns the table.

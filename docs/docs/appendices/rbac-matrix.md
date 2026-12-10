@@ -41,6 +41,9 @@ required for what it does, or upstream's choice for an add-on Stratum installs.
 | `RoleBinding kube-system/stratum:certs-reader` | Grants that Role to the group only a control-plane join token carries. | With the first control-plane join token, and whenever the shared certificates are uploaded again. |
 | `Role kube-system/stratum:kube-vip` | Lets kube-vip create its election lease and update it by name. See [kube-vip's identity](../cluster-admin/hardening.md#kube-vips-identity). | On a cluster with a VIP; every controller checks it every five minutes. |
 | `RoleBinding kube-system/stratum:kube-vip` | Grants that Role to the user `system:kube-vip`. | On a cluster with a VIP. |
+| `ClusterRoleBinding stratum:node-proxier` | Gives every kubelet credential the built-in `system:node-proxier` role, which reads Services, EndpointSlices and Nodes. A Windows worker's kube-proxy runs with its kubelet's credential. See [Routes for Windows workers](../networking-storage/index.md#routes-for-windows-workers). | On every cluster that runs the operator, which puts it back within five minutes if it is edited or deleted. |
+| `Role kube-system/stratum:node-routes` | Lets a node read the `stratum-node-routes` ConfigMap, which carries `spec.network.windowsNodeRoutes`, and no other. | On every cluster that runs the operator, which puts it back within five minutes if it is edited or deleted. |
+| `RoleBinding kube-system/stratum:node-routes` | Grants that Role to the group every kubelet credential carries, `system:nodes`. | On every cluster that runs the operator, which puts it back within five minutes if it is edited or deleted. |
 | `ClusterRole stratum:viewer` | A read-only role for a person: no Secrets, no RBAC objects, no changes. Stratum binds it to nobody. See [User roles](../cluster-admin/hardening.md#user-roles). | On every cluster that runs the operator, which puts it back within five minutes if it is edited or deleted. |
 | `ClusterRole stratum:operator-l2` | `stratum:viewer` plus node maintenance: cordon, taint, drain, hold and release. Stratum binds it to nobody. See [User roles](../cluster-admin/hardening.md#user-roles). | On every cluster that runs the operator, which puts it back within five minutes if it is edited or deleted. |
 | `ClusterRole stratum:access-proxy` | Lets an access proxy's agent act by impersonation for the people you list, in the group `stratum:operators-l2` or `stratum:viewers`, for the requests `stratum:operator-l2` can make, API discovery and self reviews. It grants nothing in the agent's own name. Stratum binds it to nobody. See [Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy). | On every cluster that runs the operator, which puts it back within five minutes if it is edited or deleted. |
@@ -156,6 +159,7 @@ a review.
 | `Role kube-system/cilium-operator-ztunnel` | cilium |  | `apps: daemonsets` create, delete, get, list, watch<br>`core: serviceaccounts` get, list, watch |
 | `Role kube-system/stratum:certs-reader` | Stratum |  | `core: secrets (stratum-certs)` get<br>`coordination.k8s.io: leases (stratum-cluster-maintenance, stratum-cluster-upgrade)` delete, get, update<br>`coordination.k8s.io: leases` create |
 | `Role kube-system/stratum:kube-vip` | Stratum |  | `coordination.k8s.io: leases` create<br>`coordination.k8s.io: leases (plndr-cp-lock)` get, update |
+| `Role kube-system/stratum:node-routes` | Stratum |  | `core: configmaps (stratum-node-routes)` get |
 | `Role local-path-storage/local-path-provisioner-role` | local-path |  | `core: pods` get, list, watch, create, patch, update, delete |
 
 ### Bindings
@@ -172,6 +176,7 @@ a review.
 | `ClusterRoleBinding stratum-node-bootstrapper` | Stratum | ClusterRole `system:node-bootstrapper` | Group `system:bootstrappers:stratum:nodes` |
 | `ClusterRoleBinding stratum:cluster-admins` | Stratum | ClusterRole `cluster-admin` | Group `stratum:cluster-admins` |
 | `ClusterRoleBinding stratum:kube-apiserver-kubelet-admin` | Stratum | ClusterRole `system:kubelet-api-admin` | User `kube-apiserver-kubelet-client` |
+| `ClusterRoleBinding stratum:node-proxier` | Stratum | ClusterRole `system:node-proxier` | Group `system:nodes` |
 | `ClusterRoleBinding system:coredns` | coredns | ClusterRole `system:coredns` | ServiceAccount `kube-system/coredns` |
 | `RoleBinding cilium-secrets/cilium-operator-tlsinterception-secrets` | cilium | Role `cilium-operator-tlsinterception-secrets` | ServiceAccount `kube-system/cilium-operator` |
 | `RoleBinding cilium-secrets/cilium-tlsinterception-secrets` | cilium | Role `cilium-tlsinterception-secrets` | ServiceAccount `kube-system/cilium` |
@@ -181,6 +186,7 @@ a review.
 | `RoleBinding kube-system/cilium-operator-ztunnel` | cilium | Role `cilium-operator-ztunnel` | ServiceAccount `kube-system/cilium-operator` |
 | `RoleBinding kube-system/stratum:certs-reader` | Stratum | Role `stratum:certs-reader` | Group `system:bootstrappers:stratum:control-planes` |
 | `RoleBinding kube-system/stratum:kube-vip` | Stratum | Role `stratum:kube-vip` | User `system:kube-vip` |
+| `RoleBinding kube-system/stratum:node-routes` | Stratum | Role `stratum:node-routes` | Group `system:nodes` |
 | `RoleBinding local-path-storage/local-path-provisioner-bind` | local-path | Role `local-path-provisioner-role` | ServiceAccount `local-path-storage/local-path-provisioner-service-account` |
 
 <!-- End of generated section -->

@@ -849,7 +849,9 @@ URL you give with `--server` as it is, without checking it.
 
 On a cluster with a non-default pod CIDR, service CIDR or cluster domain,
 `stratum token create` adds `--pod-cidr`, `--service-cidr` or
-`--cluster-domain` to the command. Run the command it prints as it is.
+`--cluster-domain` to the command. On a cluster whose Cilium routes pod
+traffic natively, it adds `--routing-mode native`. Run the command it prints
+as it is.
 
 `stratum token create` and `stratum token list` act as the person who runs
 them. They take the kubeconfig from `--kubeconfig`, else `KUBECONFIG`, else

@@ -59,7 +59,8 @@ layer2 github.com/ctrliq/stratum/internal/assets
 # load, cert issuance and CA rotation, persisted node state, kubeconfig
 # read/write, profile file materialization, network config, cert SAN
 # assembly, typed client-go helpers, the bootstrap-token kubeconfig, addon
-# manifest handling, the sealed bundle of a node's PKI and state. Cert
+# manifest handling, the sealed bundle of a node's PKI and state, a Windows
+# node's pod network, the host routes between nodes. Cert
 # issuance sits beside pki because it is PKI work:
 # its four upward imports into the orchestration layer are reviewed
 # exceptions in exceptions.txt, not free same-layer reach.
@@ -77,6 +78,8 @@ layer3 github.com/ctrliq/stratum/internal/maintlease
 layer3 github.com/ctrliq/stratum/internal/bootstrap
 layer3 github.com/ctrliq/stratum/internal/addons
 layer3 github.com/ctrliq/stratum/internal/stackpath
+layer3 github.com/ctrliq/stratum/internal/winnet
+layer3 github.com/ctrliq/stratum/internal/noderoutes
 
 # Layer 4 — orchestration and domain services: multi-step node or cluster
 # operations (static-pod manifests, payload component config, control-plane

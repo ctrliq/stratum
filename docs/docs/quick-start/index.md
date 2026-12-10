@@ -124,7 +124,8 @@ for that, the firewall port, and the other ways to connect.
 
     On a cluster with a non-default pod CIDR, service CIDR or cluster domain,
     the printed command also carries `--pod-cidr`, `--service-cidr` or
-    `--cluster-domain`. Keep them.
+    `--cluster-domain`, and on a cluster whose Cilium routes pod traffic
+    natively, `--routing-mode native`. Keep them.
 
 3. On the controller, check that the worker reaches `Ready`:
 

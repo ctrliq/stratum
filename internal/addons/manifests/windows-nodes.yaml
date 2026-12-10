@@ -1,0 +1,61 @@
+# What a Windows worker needs from the cluster. Linux nodes run Cilium with
+# kube-proxy replacement; Cilium has no Windows dataplane, so a Windows worker
+# runs kube-proxy as a host process, with the kubelet's credential.
+#
+# system:node-proxier is the built-in role kube-proxy runs under: it reads
+# Services, EndpointSlices and Nodes, and writes Events. Bound to the group
+# every kubelet credential carries, since a node credential names no operating
+# system.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: stratum:node-proxier
+  labels:
+    app.kubernetes.io/part-of: stratum
+    app.kubernetes.io/component: windows-nodes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:node-proxier
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: system:nodes
+---
+# The Node authorizer lets a node read only the ConfigMaps its pods mount, so
+# the node-routes setting, which every node's route reconciler reads, is
+# granted by name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stratum:node-routes
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: stratum
+    app.kubernetes.io/component: windows-nodes
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  resourceNames:
+  - stratum-node-routes
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stratum:node-routes
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: stratum
+    app.kubernetes.io/component: windows-nodes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stratum:node-routes
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: system:nodes

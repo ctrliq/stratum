@@ -69,6 +69,9 @@ type WorkerOptions struct {
 	ServiceCIDR   string
 	PodCIDR       string
 	ClusterDomain string
+	// RoutingMode is --routing-mode, the cluster's Cilium routing mode, empty
+	// for tunnel. Only a join reads it, and only a Windows worker acts on it.
+	RoutingMode string
 	// Profile selects the named node profile on a join. On a restart, a
 	// profile other than the saved one is refused.
 	Profile string
@@ -318,6 +321,9 @@ func PrepareWorker(ctx context.Context, o WorkerOptions) (*NodeState, error) {
 	}
 	if p.RequiresSELinux && o.SELinuxOptOut != nil && *o.SELinuxOptOut {
 		return nil, fmt.Errorf("the %s profile cannot be combined with spec.selinux: false; remove it from this worker's config file", p.Name)
+	}
+	if err := CheckJoinRoutingMode(joinOS, o.RoutingMode); err != nil {
+		return nil, fmt.Errorf("worker join: %w", err)
 	}
 	if o.PodCIDR != "" {
 		if err := netcfg.ValidatePodCIDR(o.PodCIDR); err != nil {

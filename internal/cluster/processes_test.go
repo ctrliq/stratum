@@ -464,6 +464,7 @@ func TestWriteBundlesStagesEveryStackTheConfigAsksFor(t *testing.T) {
 		"local-path/local-path.yaml",
 		"node-mark/node-mark-policy.yaml",
 		"node-mark/user-roles.yaml",
+		"node-mark/windows-nodes.yaml",
 	}
 
 	version.ManifestsDir = t.TempDir()
@@ -577,6 +578,7 @@ func TestWriteBundlesStagesTheSameStacksOnEveryControlPlane(t *testing.T) {
 		"local-path/local-path.yaml",
 		"node-mark/node-mark-policy.yaml",
 		"node-mark/user-roles.yaml",
+		"node-mark/windows-nodes.yaml",
 	}
 	for name, files := range map[string]map[string][]byte{"cp1": first, "cp2": second} {
 		if got := sortedStacks(files); !slices.Equal(got, want) {
