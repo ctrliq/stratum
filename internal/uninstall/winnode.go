@@ -214,8 +214,8 @@ func runWindowsUninstall(w io.Writer, force bool, fx *winEffects) error {
 		fmt.Fprintf(w, "  removed the Windows Firewall rules %s\n", strings.Join(rules, ", "))
 	}
 	keep(err)
-	// Before the pod network goes: Windows moves the routes to the adapter
-	// the network was built on, where the record no longer names them. And
+	// Before the pod network goes: Windows drops the routes on its adapter
+	// with it, and a route is removed while it is there to be reported. And
 	// before the delete loop: the record is under the run root.
 	routesErr := fx.removeNodeRoutes()
 	if routesErr != nil {
