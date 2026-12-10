@@ -11,11 +11,6 @@ import (
 	"github.com/ctrliq/stratum/internal/version"
 )
 
-// upgradeNode is upgrade.UpgradeNode behind a seam: the node upgrade needs a
-// real node, so a test can pin `upgrade --check`'s sentinel (*ErrExitCode)
-// only by supplying the outcome itself.
-var upgradeNode = upgrade.UpgradeNode
-
 // upgradeCluster is upgrade.UpgradeCluster; a var so a test can read the
 // options the command builds without rolling a cluster.
 var upgradeCluster = upgrade.UpgradeCluster
@@ -52,6 +47,9 @@ func newUpgradeCommand() *cobra.Command {
 			if len(nodeChecks) > 0 && !clusterWide {
 				return fmt.Errorf("--node-checks names the post-upgrade checks a cluster upgrade runs; it needs --cluster")
 			}
+			if clusterWide && hostOS == "windows" {
+				return fmt.Errorf("stratum upgrade --cluster: %w; run it on a control plane, which upgrades this node with the others", errLinuxOnly)
+			}
 			if clusterWide {
 				// Before the confirmation gate and the orchestrator: a cluster
 				// rolled from an unstamped binary renders unpullable :unknown
@@ -74,7 +72,7 @@ func newUpgradeCommand() *cobra.Command {
 			}
 			// The node upgrade runs as the version it installs, so an installed
 			// binary given a different --from becomes that binary.
-			if err := upgrade.HandOff(os.Stdout, from, os.Args[1:], dry || check); err != nil {
+			if err := handOff(os.Stdout, from, os.Args[1:], dry || check); err != nil {
 				return err
 			}
 			err := upgradeNode(os.Stdout, upgrade.NodeOptions{
@@ -140,7 +138,7 @@ func newRollbackCommand() *cobra.Command {
 			if snap != "" && !yes && !dry {
 				return fmt.Errorf("--etcd-snapshot is disruptive (stops apiserver+etcd, restores data); re-run with --yes")
 			}
-			return upgrade.RollbackNode(os.Stdout, upgrade.RollbackOptions{
+			return rollbackNode(os.Stdout, upgrade.RollbackOptions{
 				SoakSec: soak, EtcdSnapshot: snap, DryRun: dry,
 			})
 		},

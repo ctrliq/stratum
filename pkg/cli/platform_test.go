@@ -3,9 +3,12 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
 	"slices"
-	"strings"
 	"testing"
+
+	"github.com/ctrliq/stratum/internal/uninstall"
+	"github.com/ctrliq/stratum/internal/upgrade"
 )
 
 func onWindows(t *testing.T) {
@@ -29,7 +32,7 @@ func visibleCommands(t *testing.T) []string {
 
 func TestWindowsOffersOnlyTheWorkerCommands(t *testing.T) {
 	onWindows(t)
-	want := []string{"kubectl", "registry", "rollback", "stage", "up", "upgrade", "version", "which"}
+	want := []string{"kubectl", "registry", "rollback", "stage", "uninstall", "up", "upgrade", "version", "which"}
 	if got := visibleCommands(t); !slices.Equal(got, want) {
 		t.Fatalf("commands on Windows = %v, want %v", got, want)
 	}
@@ -86,16 +89,42 @@ func TestUpNeedsWorkerOnWindows(t *testing.T) {
 	}
 }
 
-func TestUninstallRefusesOnWindowsAndSaysHowToRemoveTheNode(t *testing.T) {
+func TestUninstallRunsOnWindows(t *testing.T) {
 	onWindows(t)
+	old := runUninstall
+	t.Cleanup(func() { runUninstall = old })
+	var got *uninstall.Options
+	runUninstall = func(_ io.Writer, o uninstall.Options) error {
+		got = &o
+		return nil
+	}
 	root := NewRootCommand()
 	root.SetArgs([]string{"uninstall", "--yes"})
 	root.SilenceErrors, root.SilenceUsage = true, true
-	err := root.Execute()
-	if !errors.Is(err, errNoWindowsUninstall) {
-		t.Fatalf("uninstall on Windows = %v; want errNoWindowsUninstall", err)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("uninstall on Windows = %v", err)
 	}
-	if !strings.Contains(err.Error(), "sc.exe delete stratum") {
-		t.Errorf("the refusal does not say how to remove the service: %v", err)
+	if got == nil || !got.Force {
+		t.Fatalf("uninstall --yes reached the node's uninstall with %+v; want it run with Force", got)
+	}
+}
+
+func TestClusterUpgradeRefusesOnWindows(t *testing.T) {
+	onWindows(t)
+	oldNode, oldCluster := upgradeNode, upgradeCluster
+	t.Cleanup(func() { upgradeNode, upgradeCluster = oldNode, oldCluster })
+	upgradeNode = func(io.Writer, upgrade.NodeOptions) error {
+		t.Error("the node upgrade ran")
+		return nil
+	}
+	upgradeCluster = func(io.Writer, upgrade.ClusterOptions) error {
+		t.Error("the cluster upgrade ran")
+		return nil
+	}
+	root := NewRootCommand()
+	root.SetArgs([]string{"upgrade", "--cluster", "--yes"})
+	root.SilenceErrors, root.SilenceUsage = true, true
+	if err := root.Execute(); !errors.Is(err, errLinuxOnly) {
+		t.Fatalf("upgrade --cluster on Windows = %v, want errLinuxOnly", err)
 	}
 }
