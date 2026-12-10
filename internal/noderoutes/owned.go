@@ -101,6 +101,11 @@ func (t recordedTable) load() ([]hostRoute, error) {
 // Owned lists the recorded routes the table still holds, and forgets the
 // rest: a route that went without this package removing it is no longer this
 // package's, and one like it that appears later is someone else's.
+//
+// A recorded route that left its interface and is on the one that now
+// carries the node IP is still this package's: Windows takes a host's routes
+// along when the node IP moves to the adapter of a virtual switch, as it does
+// when the pod network is created or removed. The record follows it there.
 func (t recordedTable) Owned() ([]Route, error) {
 	recorded, err := t.load()
 	if err != nil || len(recorded) == 0 {
@@ -110,8 +115,26 @@ func (t recordedTable) Owned() ([]Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	present := slices.DeleteFunc(slices.Clone(recorded), func(r hostRoute) bool { return !slices.Contains(table, r) })
-	if len(present) != len(recorded) {
+	var nodeIf uint64
+	present := make([]hostRoute, 0, len(recorded))
+	changed := false
+	for _, r := range recorded {
+		if slices.Contains(table, r) {
+			present = append(present, r)
+			continue
+		}
+		changed = true
+		if nodeIf == 0 {
+			if nodeIf, err = t.host.nodeInterface(); err != nil {
+				return nil, err
+			}
+		}
+		moved := hostRoute{Route: r.Route, Interface: nodeIf}
+		if slices.Contains(table, moved) && !slices.Contains(recorded, moved) && !slices.Contains(present, moved) {
+			present = append(present, moved)
+		}
+	}
+	if changed {
 		if err := t.owned.save(present); err != nil {
 			return nil, err
 		}
@@ -171,6 +194,41 @@ func (t recordedTable) Add(r Route) error {
 		return inTheWay(want)
 	}
 	return err
+}
+
+// Keep moves a route this package added to the interface that carries the
+// node IP, when the address has left the one the route was created on: the
+// route still leads to the right node, and no longer by a way that reaches
+// it. The new route is there before the old one goes.
+func (t recordedTable) Keep(r Route) (bool, error) {
+	nodeIf, err := t.host.nodeInterface()
+	if err != nil {
+		return false, err
+	}
+	recorded, err := t.load()
+	if err != nil {
+		return false, err
+	}
+	stale := slices.DeleteFunc(slices.Clone(recorded), func(o hostRoute) bool { return o.Route != r || o.Interface == nodeIf })
+	if len(stale) == 0 {
+		return false, nil
+	}
+	if err := t.Add(r); err != nil {
+		return false, err
+	}
+	if recorded, err = t.load(); err != nil {
+		return true, err
+	}
+	for _, old := range stale {
+		if err := t.host.remove(old); err != nil {
+			return true, err
+		}
+		if err := t.forget(recorded, old); err != nil {
+			return true, err
+		}
+		recorded = slices.DeleteFunc(recorded, func(o hostRoute) bool { return o == old })
+	}
+	return true, nil
 }
 
 // Delete removes the route from the interface it was recorded on, and no

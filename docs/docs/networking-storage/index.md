@@ -624,10 +624,17 @@ protocol number 173: `ip route show proto 173` lists them. A node with no
 other node to route to looks for one every two minutes, so the first Windows
 worker's pods can wait that long for the other nodes' routes.
 
-A node adds a route only to a range that is a part of the cluster's pod range,
-that overlaps no range of a node created earlier, and that holds no node's
-address. A node that gets no route is named in a `WARN: node routes` line in
-the log of each node that refused it.
+A node adds a route only to a range that is a part of the cluster's pod range
+and overlaps no range of a node created earlier, and only to a node whose own
+address is outside the pod range. It adds none to a range that a route it did
+not add already leads to, at any metric. A node that gets no route is named in
+a `WARN: node routes` line in the log of each node that refused it.
+
+A worker checks ranges against the pod range its join line gave it, which is
+the default range without `--pod-cidr`. A worker that holds the wrong range
+adds and removes no route until it is restarted, and says so in one
+`WARN: node routes` line: restart it with
+`stratum up --worker --pod-cidr <the cluster's pod range>`.
 
 Pod traffic to and from a Windows worker is not encapsulated, so a Windows
 worker joins only a cluster with `routingMode: native` in

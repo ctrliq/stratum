@@ -705,6 +705,11 @@ func TestPrePushRunsTheLintTarget(t *testing.T) {
 // it cannot disagree with the payload the airgap bundle carries.
 const imageListCommand = "tools/mirror-images.sh --list"
 
+// imagePairsCommand is the same list with the upstream ref beside each
+// mirrored one: the derivation of a tag for an image a node pulls from
+// upstream because the payload does not carry it.
+const imagePairsCommand = "tools/mirror-images.sh --pairs"
+
 // ldflagStamp is one -X flag of GO_LDFLAGS: the symbol it stamps and the
 // value it stamps into that symbol.
 type ldflagStamp struct {
@@ -770,7 +775,7 @@ func builtFromTheImageList(value string, vars map[string]string) bool {
 		if !ok {
 			return false // defined in build/versions.mk, or not a variable
 		}
-		if strings.Contains(definition, imageListCommand) {
+		if strings.Contains(definition, imageListCommand) || strings.Contains(definition, imagePairsCommand) {
 			return true
 		}
 		for _, ref := range variableRefs(definition) {

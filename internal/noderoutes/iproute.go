@@ -22,6 +22,12 @@ func ipRouteListArgs() []string {
 	return []string{"-4", "route", "show", "proto", protocolArg()}
 }
 
+// ipRouteToArgs lists every route to exactly dst, whoever added it and at
+// whatever metric.
+func ipRouteToArgs(dst netip.Prefix) []string {
+	return []string{"-4", "route", "show", "exact", dst.String()}
+}
+
 func ipRouteAddArgs(r Route) []string {
 	return []string{"-4", "route", "add", r.Dst.String(), "via", r.Via.String(), "proto", protocolArg()}
 }
@@ -76,13 +82,39 @@ func (t ipTable) Owned() ([]Route, error) {
 	return parseIPRoutes(out), nil
 }
 
+// Add looks for a route to the range before it adds one. The kernel keeps
+// routes to one range at different metrics side by side, so the add alone
+// would not fail beside someone else's route at another metric: it would add
+// stratum's at the lowest, which takes the traffic from theirs.
 func (t ipTable) Add(r Route) error {
-	_, err := t.run(ipRouteAddArgs(r)...)
+	out, err := t.run(ipRouteToArgs(r.Dst)...)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.Join(strings.Fields(line), " "); line != "" && !ownIPRoute(line) {
+			return fmt.Errorf("a route to %s that stratum did not add is in the way (%s); remove it, or set "+
+				"spec.network.windowsNodeRoutes: false if the network routes pod ranges itself", r.Dst, line)
+		}
+	}
+	_, err = t.run(ipRouteAddArgs(r)...)
 	if err != nil && strings.Contains(err.Error(), "File exists") {
 		return fmt.Errorf("%w: a route to %s that stratum did not add is in the way; remove it, or set "+
 			"spec.network.windowsNodeRoutes: false if the network routes pod ranges itself", err, r.Dst)
 	}
 	return err
+}
+
+// ownIPRoute reports whether a line of `ip route show` is a route of this
+// package's protocol.
+func ownIPRoute(line string) bool {
+	f := strings.Fields(line)
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "proto" && f[i+1] == protocolArg() {
+			return true
+		}
+	}
+	return false
 }
 
 func (t ipTable) Delete(r Route) error {
