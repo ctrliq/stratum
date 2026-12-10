@@ -762,6 +762,50 @@ func TestRecordedTableMovesARouteWithTheNodeIP(t *testing.T) {
 	}
 }
 
+// TestRecordedTableFollowsARouteWindowsMoved: creating or removing the pod
+// network moves the node IP to another adapter, and Windows moves the host's
+// routes with it. The route is still the one stratum added, so it is not
+// taken for someone else's, and it is removed when it is no longer wanted.
+func TestRecordedTableFollowsARouteWindowsMoved(t *testing.T) {
+	r, other := rt("10.245.3.0/24", "192.168.1.31"), rt("10.245.4.0/24", "192.168.1.42")
+	host := &fakeHost{nodeIf: 7}
+	table, record := recorded(t, host)
+	if _, _, err := Sync(table, []Route{r, other}); err != nil {
+		t.Fatal(err)
+	}
+	host.nodeIf, host.routes, host.ops = 11, []hostRoute{on(r, 11), on(other, 11)}, nil
+	if got, err := table.Owned(); err != nil || !slices.Equal(got, []Route{r, other}) {
+		t.Fatalf("Owned = %v, %v; want both routes, on the interface they were moved to", got, err)
+	}
+	if want := []hostRoute{on(r, 11), on(other, 11)}; !slices.Equal(record(), want) {
+		t.Errorf("the record holds %v, want %v", record(), want)
+	}
+	if removed, added, err := Sync(table, []Route{r, other}); err != nil || len(removed)+len(added)+len(host.ops) != 0 {
+		t.Errorf("Sync did %q (err %v), want nothing: the routes are where they belong", host.ops, err)
+	}
+	if removed, _, err := Sync(table, nil); err != nil || !slices.Equal(removed, []Route{r, other}) || len(host.routes) != 0 {
+		t.Errorf("Sync removed %v (err %v) and left %v, want both routes gone", removed, err, host.routes)
+	}
+}
+
+// TestRecordedTableDoesNotFollowARouteToAnotherAdapter: the same route on an
+// adapter that does not carry the node IP is not the one stratum added.
+func TestRecordedTableDoesNotFollowARouteToAnotherAdapter(t *testing.T) {
+	r := rt("10.245.3.0/24", "192.168.1.31")
+	host := &fakeHost{nodeIf: 7}
+	table, record := recorded(t, host)
+	if _, _, err := Sync(table, []Route{r}); err != nil {
+		t.Fatal(err)
+	}
+	host.routes = []hostRoute{on(r, 9)}
+	if got, err := table.Owned(); err != nil || len(got) != 0 {
+		t.Fatalf("Owned = %v, %v; want none", got, err)
+	}
+	if len(record()) != 0 {
+		t.Errorf("the record holds %v, want it empty", record())
+	}
+}
+
 // TestRecordedTableReadsARecordWithoutInterfaces: a record written before
 // the interface was kept names routes on the interface that carries the node
 // IP.

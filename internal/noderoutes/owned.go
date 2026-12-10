@@ -101,6 +101,11 @@ func (t recordedTable) load() ([]hostRoute, error) {
 // Owned lists the recorded routes the table still holds, and forgets the
 // rest: a route that went without this package removing it is no longer this
 // package's, and one like it that appears later is someone else's.
+//
+// A recorded route that left its interface and is on the one that now
+// carries the node IP is still this package's: Windows takes a host's routes
+// along when the node IP moves to the adapter of a virtual switch, as it does
+// when the pod network is created or removed. The record follows it there.
 func (t recordedTable) Owned() ([]Route, error) {
 	recorded, err := t.load()
 	if err != nil || len(recorded) == 0 {
@@ -110,8 +115,26 @@ func (t recordedTable) Owned() ([]Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	present := slices.DeleteFunc(slices.Clone(recorded), func(r hostRoute) bool { return !slices.Contains(table, r) })
-	if len(present) != len(recorded) {
+	var nodeIf uint64
+	present := make([]hostRoute, 0, len(recorded))
+	changed := false
+	for _, r := range recorded {
+		if slices.Contains(table, r) {
+			present = append(present, r)
+			continue
+		}
+		changed = true
+		if nodeIf == 0 {
+			if nodeIf, err = t.host.nodeInterface(); err != nil {
+				return nil, err
+			}
+		}
+		moved := hostRoute{Route: r.Route, Interface: nodeIf}
+		if slices.Contains(table, moved) && !slices.Contains(recorded, moved) && !slices.Contains(present, moved) {
+			present = append(present, moved)
+		}
+	}
+	if changed {
 		if err := t.owned.save(present); err != nil {
 			return nil, err
 		}
