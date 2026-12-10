@@ -199,10 +199,11 @@ func TestWindowsNodeArgv(t *testing.T) {
 
 // TestCheckWindowsOptions: a cluster with no Windows node needs no Windows
 // option; one with any refuses a missing or malformed pin, a path that is not
-// a Windows one, and a Windows node labeled a control plane, naming the flags.
+// a Windows one, a Windows node labeled a control plane, and a Windows node
+// that is not amd64 whatever the pin, naming the flags or the nodes.
 func TestCheckWindowsOptions(t *testing.T) {
 	linux := []Node{{Name: "cp1", IsCP: true}, {Name: "w1", OS: "linux"}}
-	mixed := append(slices.Clone(linux), Node{Name: "win2", OS: "windows"}, Node{Name: "win1", OS: "windows"})
+	mixed := append(slices.Clone(linux), Node{Name: "win2", OS: "windows", Arch: "amd64"}, Node{Name: "win1", OS: "windows", Arch: "amd64"})
 
 	o := ClusterOptions{}
 	if err := checkWindowsOptions(&o, linux); err != nil {
@@ -242,9 +243,18 @@ func TestCheckWindowsOptions(t *testing.T) {
 	}
 
 	cp := ClusterOptions{WindowsSHA256: testWindowsSHA}
-	err := checkWindowsOptions(&cp, []Node{{Name: "win1", OS: "windows", IsCP: true}})
+	err := checkWindowsOptions(&cp, []Node{{Name: "win1", OS: "windows", Arch: "amd64", IsCP: true}})
 	if !errors.Is(err, ErrWindowsOptions) || !strings.Contains(err.Error(), k8sutil.ControlPlaneLabel) {
 		t.Errorf("a Windows node labeled a control plane: %v, want a refusal naming the label", err)
+	}
+
+	arm := ClusterOptions{WindowsSHA256: testWindowsSHA}
+	err = checkWindowsOptions(&arm, append(slices.Clone(mixed), Node{Name: "win3", OS: "windows", Arch: "arm64"}, Node{Name: "w2", OS: "linux", Arch: "arm64"}))
+	if !errors.Is(err, ErrWindowsOptions) || !strings.Contains(err.Error(), "win3 (arm64) are not amd64") {
+		t.Errorf("a Windows arm64 node with a valid pin: %v, want a refusal naming the node and its architecture", err)
+	}
+	if err != nil && (strings.Contains(err.Error(), "win1") || strings.Contains(err.Error(), "w2")) {
+		t.Errorf("the refusal names a node that is not a Windows node of another architecture: %v", err)
 	}
 }
 
@@ -298,13 +308,17 @@ func TestUpgradeClusterRollsAWindowsWorker(t *testing.T) {
 			return 0, errors.New("the check's pod did not start")
 		case 1:
 			return ExitUpgradeNeeded, nil
+		case 2:
+			return 255, nil
+		case 3:
+			return 1, nil
 		}
 		return 0, nil
 	}
 	var soaked []time.Duration
 	swap(t, &holdSoak, func(_ context.Context, d time.Duration) error {
-		if n := ran.checks(); n != 3 {
-			t.Errorf("the soak began after %d check(s) of win1's running build, want after the third answered 0", n)
+		if n := ran.checks(); n != 5 {
+			t.Errorf("the soak began after %d check(s) of win1's running build, want after the fifth answered 0", n)
 		}
 		soaked = append(soaked, d)
 		return nil
@@ -332,7 +346,7 @@ func TestUpgradeClusterRollsAWindowsWorker(t *testing.T) {
 	}
 
 	kinds, specs := ran.on("win1")
-	if want := []string{"build check", "per-node upgrade", "running build check", "running build check", "running build check"}; !slices.Equal(kinds, want) {
+	if want := []string{"build check", "per-node upgrade", "running build check", "running build check", "running build check", "running build check", "running build check"}; !slices.Equal(kinds, want) {
 		t.Fatalf("win1 ran %q, want only %q", kinds, want)
 	}
 	for _, s := range specs {
@@ -447,21 +461,49 @@ func TestUpgradeClusterHoldsAWindowsNodeWhoseServiceDidNotRestart(t *testing.T) 
 	}
 }
 
-// TestUpgradeClusterHoldsAWindowsNodeThatRefusesTheRunningCheck: an exit code
-// that is neither "current" nor "needs the upgrade" is the node's refusal,
-// which waiting cannot change, so the first one fails the node.
+// TestUpgradeClusterHoldsAWindowsNodeThatRefusesTheRunningCheck: exit 1 is
+// the node's refusal, which waiting cannot change, so the second in a row
+// fails the node. One that follows another answer starts the count again.
 func TestUpgradeClusterHoldsAWindowsNodeThatRefusesTheRunningCheck(t *testing.T) {
 	cs := fake.NewSimpleClientset(mixedNodesFixture()...)
 	ran := recordEveryJob(t, cs, "v1.37.1")
-	ran.running = func(int) (int, error) { return 1, nil }
+	ran.running = func(i int) (int, error) {
+		if i == 1 {
+			return 255, nil
+		}
+		return 1, nil
+	}
 	swap(t, &windowsConfirmAttempts, 5000)
 
 	err := UpgradeCluster(io.Discard, ClusterOptions{Target: "v1.37.1", From: stagedBinary(t), Client: cs, WindowsSHA256: testWindowsSHA})
 	if err == nil || !strings.Contains(err.Error(), "refused the check of its running build") || !strings.Contains(err.Error(), "exit 1") {
 		t.Fatalf("UpgradeCluster = %v, want the node's refusal", err)
 	}
-	if n := ran.checks(); n != 1 {
-		t.Errorf("the node was asked %d time(s) after it refused, want once", n)
+	if n := ran.checks(); n != 4 {
+		t.Errorf("the node was asked %d time(s), want 4: a refusal, a killed check, and two refusals in a row", n)
+	}
+}
+
+// TestUpgradeClusterHoldsAWindowsNodeWhoseChecksKeepDying: a check that never
+// answers, exiting with a code that is no answer of the node's, is asked
+// again to the end of the window and then reported with that code.
+func TestUpgradeClusterHoldsAWindowsNodeWhoseChecksKeepDying(t *testing.T) {
+	cs := fake.NewSimpleClientset(mixedNodesFixture()...)
+	ran := recordEveryJob(t, cs, "v1.37.1")
+	ran.running = func(int) (int, error) { return 255, nil }
+	swap(t, &windowsConfirmAttempts, 200)
+
+	err := UpgradeCluster(io.Discard, ClusterOptions{Target: "v1.37.1", From: stagedBinary(t), Client: cs, WindowsSHA256: testWindowsSHA})
+	if err == nil {
+		t.Fatal("the run finished a Windows node that never answered the check of its running build")
+	}
+	for _, want := range []string{"did not restart its service onto the new build", "the last check of it exited 255", "stratum.exe rollback"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error is missing %q: %v", want, err)
+		}
+	}
+	if n := ran.checks(); n < 2 {
+		t.Errorf("the node was asked %d time(s); a killed check must be asked again", n)
 	}
 }
 

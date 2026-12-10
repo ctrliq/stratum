@@ -55,7 +55,7 @@ every node converges on the target. The downgrade check compares it with the
 | `control-plane not quorum-healthy: <ready>/<total> CP nodes Ready` | half or fewer of the control planes are Ready |
 | `control-plane has no margin: …` | a control plane is NotReady, and draining another would leave etcd without quorum. Three control planes with one NotReady are refused. Bring the NotReady one back, or upgrade it on its own with `stratum upgrade --from`, then retry |
 | `node <node> has an unfinished upgrade to <v> …` | a node's interrupted upgrade went to a different version. Finish it with that `--target`, or run `stratum rollback` on that node |
-| `the cluster has Windows nodes this run cannot upgrade: …` | the cluster has a Windows node and `--windows-sha256` is missing or is not a sha256, `--windows-from` is not an absolute Windows path, or a Windows node carries the control-plane label. See [Windows workers](#windows-workers) |
+| `the cluster has Windows nodes this run cannot upgrade: …` | the cluster has a Windows node and `--windows-sha256` is missing or is not a sha256, `--windows-from` is not an absolute Windows path, a Windows node carries the control-plane label, or a Windows node is not `amd64`. See [Windows workers](#windows-workers) |
 
 A single node also refuses a `--target` its binary does not install:
 `--target <t> does not match the upgrade binary <path>, which installs Kubernetes <v> — wrong artifact staged?`.
@@ -129,6 +129,9 @@ touches any node, when:
 - `--windows-from` is not an absolute Windows path
 - a Windows node carries `stratum.ciq.com/control-plane=true`: a Windows node
   is always a worker
+- a Windows node is not `amd64`: the Windows binary is built for `amd64` only,
+  and `--windows-sha256` pins that one file. The refusal names each such node
+  and its architecture
 
 `upgrade --cluster --dry-run` prints the same refusal as
 `this run would refuse: …`, and one line that names the Windows nodes and the
@@ -146,7 +149,7 @@ These parts differ:
 | Image import | not run: the Windows binary carries no images, and the add-ons the import is for run on Linux nodes. The run prints `<node> is a Windows node: no images are imported, …` |
 | Build check before the drain | run, with `--check`, as on a Linux node: a node that already runs this build is not drained, and a node with another binary staged refuses before it is cordoned |
 | The staged binary check that MCP adds | not run: it is a host shell script. The sha256 pin covers the file's bytes |
-| After the Job | the Job replaces the binary and exits, and the node's `stratum` service then restarts into the new one. The run waits up to 5 minutes for the Node to be Ready with its kubelet at `--target`, and then, within the same 5 minutes, for the node's running `stratum` service to report the staged build: it runs the build check again until that answers that the node is current. An answer that the node still needs the upgrade is expected for the first seconds, while the old service is still running. The run then holds `--soak` seconds and checks the Node again |
+| After the Job | the Job replaces the binary and exits, and the node's `stratum` service then restarts into the new one. The run waits up to 5 minutes for the Node to be Ready with its kubelet at `--target`, and then, within the same 5 minutes, for the node's running `stratum` service to report the staged build: it runs the build check again until that answers that the node is current. An answer that the node still needs the upgrade is expected for the first seconds, while the old service is still running, and a check that is running when the service restarts is killed and fails; the run asks again after either. Only a check that exits 1 twice in a row, the node refusing the staged binary, ends the wait early. The run then holds `--soak` seconds and checks the Node again |
 | [Post-upgrade node checks](#post-upgrade-node-checks) | not run: a check's command is a path on a Linux host. For each check whose selector matches the node, the run prints `<node> is a Windows node: post-upgrade check <name> selects it and is not run, …` |
 
 A Windows node whose Job fails, which does not come back Ready at `--target`
@@ -158,7 +161,7 @@ command that finishes it, which carries `--windows-sha256`.
 |---|---|
 | `Windows node <node> did not come back Ready at <version> in time after its upgrade Job (…)` | names what the Node last reported |
 | `Windows node <node> did not restart its service onto the new build in time after its upgrade Job, although the node is Ready at <version> (…)` | the binary was replaced and the service is still the old build, or is not running |
-| `Windows node <node> refused the check of its running build after its upgrade Job (exit <code>; …)` | the node refused the staged binary after the upgrade, for the reason in the Job's log |
+| `Windows node <node> refused the check of its running build twice after its upgrade Job (exit 1; …)` | the node refused the staged binary after the upgrade, in two checks in a row, for the reason in the Job's log |
 
 Check the `stratum` service and its log on that node, then re-run.
 `stratum.exe rollback` on the node puts back the binary the upgrade replaced.

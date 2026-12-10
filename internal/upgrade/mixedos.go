@@ -66,13 +66,15 @@ var (
 // cluster's nodes. A cluster with no Windows node needs none. One with any
 // needs the sha256 of the Windows upgrade binary: the orchestrator is a Linux
 // binary and cannot hash or run the Windows one, so nothing else says what a
-// Windows node must find staged. The error wraps ErrWindowsOptions.
+// Windows node must find staged. That sha256 names one binary, built for
+// windowsArch, so a Windows node of another architecture is refused: nothing
+// would pin what it ran. The error wraps ErrWindowsOptions.
 func checkWindowsOptions(o *ClusterOptions, nodes []Node) error {
 	if o.WindowsFrom == "" {
 		o.WindowsFrom = version.WindowsUpgradeStagePath
 	}
 	o.WindowsSHA256 = strings.ToLower(strings.TrimSpace(o.WindowsSHA256))
-	var windows, cps []string
+	var windows, cps, foreign []string
 	for _, n := range nodes {
 		if !n.Windows() {
 			continue
@@ -80,6 +82,9 @@ func checkWindowsOptions(o *ClusterOptions, nodes []Node) error {
 		windows = append(windows, n.Name)
 		if n.IsCP {
 			cps = append(cps, n.Name)
+		}
+		if n.Arch != windowsArch {
+			foreign = append(foreign, fmt.Sprintf("%s (%s)", n.Name, n.Arch))
 		}
 	}
 	if len(windows) == 0 {
@@ -92,6 +97,11 @@ func checkWindowsOptions(o *ClusterOptions, nodes []Node) error {
 		sort.Strings(cps)
 		return fmt.Errorf("%w: Windows node(s) %s carry the control-plane label %s=true, and a Windows node is always a worker; remove the label and retry",
 			ErrWindowsOptions, strings.Join(cps, ", "), k8sutil.ControlPlaneLabel)
+	case len(foreign) > 0:
+		sort.Strings(foreign)
+		return fmt.Errorf("%w: Windows node(s) %s are not %s, the one architecture the Windows upgrade binary is built for and --windows-sha256 pins; "+
+			"drain and delete them from the cluster and retry",
+			ErrWindowsOptions, strings.Join(foreign, ", "), windowsArch)
 	case o.WindowsSHA256 == "":
 		return fmt.Errorf("%w: Windows node(s) %s upgrade from the Windows upgrade binary, staged on each of them at --windows-from (%s), "+
 			"and --windows-sha256 is not set. This node cannot read that binary, so the sha256 is what holds every Windows node to the same one: "+
@@ -121,6 +131,10 @@ func windowsFlags(o ClusterOptions) string {
 	return flags
 }
 
+// windowsCheckRefused is the exit code of a Windows node's --check that
+// refuses the staged binary.
+const windowsCheckRefused = 1
+
 // The window a Windows node has after its upgrade Job to come back and to
 // run the new build: as long as the Ready wait a Linux node gets, polled at
 // the same interval. Vars so tests can shorten them.
@@ -141,10 +155,12 @@ var (
 // reports the version the old one did, so running asks the node: it runs the
 // staged binary's --check and returns its exit code, which is 0 only once the
 // running service is that build. The old service runs on for a while after
-// the Job exits and the check's pod cannot start while the kubelet is down, so
-// ExitUpgradeNeeded and an error are both asked again until the window that
-// began with the Ready wait ends; any other exit code is the node's refusal
-// and ends the wait at once.
+// the Job exits, the check's pod cannot start while the kubelet is down, and
+// a check that is running when the service restarts is killed with whatever
+// exit code that leaves it. So every answer but 0 is asked again until the
+// window that began with the Ready wait ends, with one exception: exit 1 is
+// the node's refusal, which waiting cannot change, and two in a row end the
+// wait. One alone may be a casualty of the restart too.
 func confirmWindowsNode(ctx context.Context, cs kubernetes.Interface, name, target string, soak time.Duration, running func(context.Context) (int, error)) error {
 	at := func(ctx context.Context) (bool, string) {
 		gctx, cancel := context.WithTimeout(ctx, apiCallTimeout)
@@ -182,22 +198,31 @@ func confirmWindowsNode(ctx context.Context, cs kubernetes.Interface, name, targ
 	if err := wait(ctx); err != nil {
 		return err
 	}
+	refusals := 0
 	for {
 		code, err := running(ctx)
 		if err == nil && code == 0 {
 			break
 		}
-		if err == nil && code != ExitUpgradeNeeded {
-			return fmt.Errorf("Windows node %s refused the check of its running build after its upgrade Job (exit %d; logs: kubectl -n %s logs job/%s)",
+		if err == nil && code == windowsCheckRefused {
+			refusals++
+		} else {
+			refusals = 0
+		}
+		if refusals == 2 {
+			return fmt.Errorf("Windows node %s refused the check of its running build twice after its upgrade Job (exit %d; logs: kubectl -n %s logs job/%s)",
 				name, code, cuNamespace, jobName(name))
 		}
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
 		if !time.Now().Before(deadline) {
-			last := "the node's last answer was that it still needs the upgrade"
-			if err != nil {
+			last := fmt.Sprintf("the last check of it exited %d", code)
+			switch {
+			case err != nil:
 				last = "the last check of it failed: " + err.Error()
+			case code == ExitUpgradeNeeded:
+				last = "the node's last answer was that it still needs the upgrade"
 			}
 			return fmt.Errorf("Windows node %s did not restart its service onto the new build in time after its upgrade Job, although the node is Ready at %s (%s). "+
 				"Check the service and its log on the node; `stratum.exe rollback` on the node puts back the binary the upgrade replaced", name, target, last)
