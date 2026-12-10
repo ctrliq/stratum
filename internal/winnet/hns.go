@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"strings"
 )
 
 // hns is the Host Networking Service's request interface: a method, a path
@@ -143,7 +144,9 @@ func ensureHostEndpoint(h hns, want hnsEndpoint) (hnsEndpoint, error) {
 		if e.Name != want.Name {
 			continue
 		}
-		if e.VirtualNetwork == want.VirtualNetwork && e.IPAddress == want.IPAddress {
+		// HNS names a network's ID in upper case on the network and in
+		// lower case on its endpoints.
+		if strings.EqualFold(e.VirtualNetwork, want.VirtualNetwork) && e.IPAddress == want.IPAddress {
 			return e, nil
 		}
 		if err := request(h, "DELETE", "/endpoints/"+e.ID, nil, nil); err != nil {

@@ -468,3 +468,14 @@ func TestAdapterWith(t *testing.T) {
 		t.Error("an address no adapter carries was found")
 	}
 }
+
+func TestEnsureHostEndpointKeepsOneHNSNamesInAnotherCase(t *testing.T) {
+	f := &fakeHNS{endpoints: []hnsEndpoint{{ID: "ep", Name: "cbr0", VirtualNetwork: "0c433c4f-d893", IPAddress: "10.245.2.2"}}}
+	got, err := ensureHostEndpoint(f, hnsEndpoint{Name: "cbr0", VirtualNetwork: "0C433C4F-D893", IPAddress: "10.245.2.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != "ep" || len(f.mutating()) != 0 {
+		t.Errorf("endpoint = %q after %v; want the existing one kept and no change made", got.ID, f.mutating())
+	}
+}
