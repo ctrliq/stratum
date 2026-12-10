@@ -2,11 +2,15 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	kjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
@@ -131,6 +135,115 @@ func (p *proxy) checkNodeShell(w http.ResponseWriter, r *http.Request, path stri
 	return false
 }
 
+// windowsOS is status.nodeInfo.operatingSystem on a Windows node.
+const windowsOS = "windows"
+
+// nodeOSTimeout bounds the read of a Node that checkWindowsNodeShell makes
+// before it forwards a host shell.
+const nodeOSTimeout = 10 * time.Second
+
+// checkWindowsNodeShell refuses a host shell aimed at a Windows node, while
+// the node shell is on, and reports whether it did. The shell is a hostPID,
+// privileged Linux pod pinned to its node with nodeName, which a Windows node
+// cannot run: forwarded, the Job would be created and its pod would never
+// start, and the user would be left with a terminal that never opens. So a
+// pod or Job create whose pod sets hostPID and names a node is held until
+// that node's operating system is read, as the caller, and refused when it is
+// Windows.
+//
+// This is a courtesy, not a gate: nothing is granted by getting past it, so
+// a body it cannot read, a pod that names no node and a Node the caller may
+// not read are all forwarded for the apiserver and the kubelet to judge.
+func (p *proxy) checkWindowsNodeShell(w http.ResponseWriter, r *http.Request, path string) bool {
+	if !p.nodeShell || p.nodeOS == nil {
+		return false
+	}
+	req, ok := parseK8sPath(path)
+	if !ok || req.Subresource != "" {
+		return false
+	}
+	isJob := req.Group == "batch" && req.Resource == "jobs"
+	if !isJob && (req.Group != "" || req.Resource != "pods") {
+		return false
+	}
+	if !(r.Method == http.MethodPost && req.Name == "") && !(r.Method == http.MethodPatch && req.Name != "") {
+		return false
+	}
+	body, ok := drainBody(w, r)
+	if !ok {
+		return true
+	}
+	hostPID, node := false, ""
+	if isJob {
+		job, err := gatedJobFrom(r, body)
+		if err != nil {
+			return false
+		}
+		hostPID, node = job.Spec.Template.Spec.HostPID, job.Spec.Template.Spec.NodeName
+	} else {
+		pod, err := gatedPodFrom(r, body)
+		if err != nil {
+			return false
+		}
+		hostPID, node = pod.Spec.HostPID, pod.Spec.NodeName
+	}
+	if !hostPID || node == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), nodeOSTimeout)
+	defer cancel()
+	if os, err := p.nodeOS(ctx, node); err != nil || os != windowsOS {
+		return false
+	}
+	p.log.Warn("node shell refused", "id", requestID(r.Context()), "actor", actorFrom(r.Context()),
+		"method", r.Method, "path", r.URL.Path, "remote", remoteIP(r), "node", node, "os", windowsOS)
+	writeStatus(w, http.StatusForbidden, "Forbidden",
+		"the node shell is not available on Windows nodes: "+node+" runs Windows, and the shell is a Linux host shell", "node-shell-windows")
+	return true
+}
+
+// nodeOSFrom returns the read of a Node's operating system that
+// checkWindowsNodeShell makes: a GET of the Node on t, carrying the session's
+// own token, so it answers only what the caller could read anyway.
+func nodeOSFrom(t *target) func(context.Context, string) (string, error) {
+	client := &http.Client{Transport: t.Transport}
+	return func(ctx context.Context, node string) (string, error) {
+		token, ok := tokenFrom(ctx)
+		if !ok {
+			return "", errors.New("the request carries no session token")
+		}
+		if strings.ContainsAny(node, "/?#%") {
+			return "", errors.New("not a node name")
+		}
+		u := url.URL{Scheme: t.Scheme, Host: t.Host, Path: "/api/v1/nodes/" + node}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return "", errors.New("reading node " + node + ": " + resp.Status)
+		}
+		var n struct {
+			Status struct {
+				NodeInfo struct {
+					OperatingSystem string `json:"operatingSystem"`
+				} `json:"nodeInfo"`
+			} `json:"status"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(&n); err != nil {
+			return "", err
+		}
+		return n.Status.NodeInfo.OperatingSystem, nil
+	}
+}
+
 // decodeGatedBody decodes a body the gate judges with the same decoder the
 // apiserver's JSON serializer uses: keys match case-sensitively, and a key that
 // differs only in case is an unknown field and is dropped. encoding/json folds
@@ -147,7 +260,8 @@ type gatedPod struct {
 		Name         string `json:"name"`
 	} `json:"metadata"`
 	Spec struct {
-		HostPID bool `json:"hostPID"`
+		HostPID  bool   `json:"hostPID"`
+		NodeName string `json:"nodeName"`
 	} `json:"spec"`
 }
 
@@ -214,7 +328,8 @@ type gatedJob struct {
 				Name         string `json:"name"`
 			} `json:"metadata"`
 			Spec struct {
-				HostPID bool `json:"hostPID"`
+				HostPID  bool   `json:"hostPID"`
+				NodeName string `json:"nodeName"`
 			} `json:"spec"`
 		} `json:"template"`
 	} `json:"spec"`

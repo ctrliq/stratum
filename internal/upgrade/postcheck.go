@@ -174,7 +174,7 @@ func rerunCommand(o ClusterOptions) string {
 	if o.self != "" {
 		self = shellQuote(o.self)
 	}
-	cmd := fmt.Sprintf("%s upgrade --cluster --target %s --from %s", self, o.Target, from)
+	cmd := fmt.Sprintf("%s upgrade --cluster --target %s --from %s%s", self, o.Target, from, windowsFlags(o))
 	if len(o.NodeChecks) > 0 {
 		cmd += " --node-checks " + shellQuote(strings.Join(o.NodeChecks, ","))
 	}
@@ -206,7 +206,7 @@ func keepsCPCordon(checks []postCheck, nodes []Node) bool {
 // postCheckArgv runs c's command on the host, as the upgrade Job runs the
 // staged binary.
 func postCheckArgv(c postCheck) []string {
-	return append([]string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--"}, c.Command...)
+	return nodejob.HostArgv(nodejob.Linux, c.Command...)
 }
 
 // runPostChecks runs, one at a time, every check whose selector matches the
@@ -228,6 +228,10 @@ func runPostChecks(ctx context.Context, w io.Writer, cs kubernetes.Interface, n 
 		if !c.selector.Matches(set) {
 			continue
 		}
+		if n.Windows() {
+			skipOnWindows(w, n, fmt.Sprintf("post-upgrade check %s selects it and is not run, as a check's command is a path on a Linux host", c.Name))
+			continue
+		}
 		// Confirm, not Err alone: a check runs a command as root on the host,
 		// and a successor may hold a lease before the renewal loops see it.
 		if err := retryAPI(ctx, o.leaseConfirm); err != nil {
@@ -240,6 +244,7 @@ func runPostChecks(ctx context.Context, w io.Writer, cs kubernetes.Interface, n 
 			Namespace:      cuNamespace,
 			Name:           job,
 			Node:           n.Name,
+			OS:             n.OS,
 			LabelKey:       upgradeJobLabel,
 			Container:      "check",
 			Argv:           postCheckArgv(c),

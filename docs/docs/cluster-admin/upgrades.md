@@ -53,6 +53,23 @@ copy must be the same build. A node with a different build staged refuses, and
 the rollout stops without draining it. See
 [The staged binary check](../appendices/upgrade-reference.md#the-staged-binary-check).
 
+A Windows worker upgrades from the Windows binary of the same release. Stage
+it on every Windows node at `C:\ProgramData\stratum\data\upgrade\stratum.exe`,
+from an elevated session, and take its sha256 before you copy it, for example
+with `sha256sum stratum.exe`. That sha256 is what pins the Windows binary: a
+cluster upgrade needs it as `--windows-sha256`, and refuses to start on a
+cluster with a Windows node without it:
+
+```console
+# /var/lib/stratum/upgrade/stratum-v1.36.4 upgrade --cluster --target v1.36.4 \
+  --from /var/lib/stratum/upgrade/stratum-v1.36.4 \
+  --windows-sha256 <sha256 of stratum.exe> --yes
+```
+
+Pass `--windows-from <path>` as well if the Windows binary is staged somewhere
+else. [Windows workers](../appendices/upgrade-reference.md#windows-workers)
+lists what a cluster upgrade does differently on a Windows node.
+
 ## Upgrade one node
 
 1. Preview the upgrade. It prints the plan and changes nothing:
@@ -122,6 +139,64 @@ for a `stratum*` file directly in `/var/lib/stratum/upgrade`, because the node
 registers that label for those files. Copying a file in does not label it, so
 run it after every copy:
 `sudo restorecon /var/lib/stratum/upgrade/stratum-v1.36.4`.
+
+## Upgrade a Windows worker
+
+A Windows worker upgrades with the same command. It replaces `stratum.exe` and
+restarts the `stratum` service on it, and the new binary unpacks its own
+kubelet, containerd, kube-proxy and CNI plugins when the service starts.
+
+Stage the Windows build in a directory that only administrators and the system
+can write, such as a directory under `C:\Program Files\stratum`. The upgrade
+refuses a staged file that is a link, that an administrator or the system does
+not own, or that another account can write or replace.
+
+1. From an elevated PowerShell, preview the upgrade. It prints the plan and
+   changes nothing:
+
+    ```console
+    PS> & "C:\Program Files\stratum\stratum.exe" upgrade --target v1.36.4 --from "C:\Program Files\stratum\upgrade\stratum-v1.36.4.exe" --dry-run
+    ```
+
+2. Run the upgrade:
+
+    ```console
+    PS> & "C:\Program Files\stratum\stratum.exe" upgrade --target v1.36.4 --from "C:\Program Files\stratum\upgrade\stratum-v1.36.4.exe"
+    ```
+
+3. Check the installed versions once the service is back:
+
+    ```console
+    PS> & "C:\Program Files\stratum\stratum.exe" version --components
+    ```
+
+Before it changes anything, the upgrade checks the staged binary: its version
+against `--target`, its build against `--expect-build` and its checksum against
+`--expect-sha256` when you pass them, and that it carries a payload. It then
+moves the installed binary aside to
+`C:\Program Files\stratum\stratum.exe.bak-<date>-<time>` and puts the new one
+in its place. If the new binary cannot be put in place, the upgrade moves the
+old one back and fails. The node keeps the two newest backups.
+
+Both pins are optional. `--expect-sha256` names the exact Windows binary.
+`--expect-build` names a build, and a Windows binary carries the same build ID
+as a Linux one only when both were built from the same source with the same
+build options.
+
+The upgrade then asks the running service to restart and exits. About 10
+seconds later the service stops containerd, the kubelet and kube-proxy and
+ends, and Windows starts it again on the new binary about 5 seconds after
+that. Pods on the node restart. The upgrade does not wait for the service to
+come back, so that a run from inside a container on the node can finish before
+the restart ends it. Watch the Node become `Ready` on the new version from a
+control plane.
+
+If the service is installed but stopped, the upgrade starts it. The upgrade
+refuses, and changes nothing, on a node that was started by hand instead of by
+the service, and on a node whose service is running but does not answer.
+
+A Windows worker upgrades one node at a time. `--cluster` runs on a Linux
+control plane.
 
 ## Upgrade a whole cluster
 
@@ -487,6 +562,30 @@ one-member cluster, so rollback refuses when etcd has more than one member, or
 when it cannot confirm the member count. For an HA cluster, use
 [`snapshot restore` and `rejoin`](snapshot-restore.md#restoring) instead.
 
+### Roll back a Windows worker
+
+On a Windows worker, `stratum rollback` copies the newest
+`stratum.exe.bak-<date>-<time>` back to
+`C:\Program Files\stratum\stratum.exe` and restarts the `stratum` service the
+way an upgrade does. The backup stays, so running the rollback again restores
+the same binary. From an elevated PowerShell:
+
+```console
+PS> & "C:\Program Files\stratum\stratum.exe" rollback --dry-run
+PS> & "C:\Program Files\stratum\stratum.exe" rollback
+```
+
+If the `stratum` service does not start after an upgrade, the rollback restores
+the binary and starts the service. If `stratum.exe` itself does not run, put
+the backup back by hand and start the service:
+
+```console
+PS> Stop-Service stratum
+PS> Move-Item "C:\Program Files\stratum\stratum.exe" "C:\Program Files\stratum\stratum.exe.failed"
+PS> Copy-Item "C:\Program Files\stratum\stratum.exe.bak-<date>-<time>" "C:\Program Files\stratum\stratum.exe"
+PS> Start-Service stratum
+```
+
 ## When an upgrade fails
 
 | Message | What to do |
@@ -495,6 +594,9 @@ when it cannot confirm the member count. For an HA cluster, use
 | `--target takes the bare Kubernetes version: use --target <version>, not "<target>" …` | Pass the version the message names. |
 | `--target <t> does not match the upgrade binary <path>, which installs Kubernetes <v> — wrong artifact staged?` | Stage the binary for `<t>`, or pass `--target <v>`. |
 | `the upgrade binary at <path> on this node is not the one the cluster upgrade is rolling out …` | Stage the same build at that path on every node, then re-run. |
+| `the cluster has Windows nodes this run cannot upgrade: …` | Stage the Windows binary on every Windows node and pass its sha256 as `--windows-sha256`. See [Windows workers](../appendices/upgrade-reference.md#windows-workers). |
+| `Windows node <node> did not come back Ready at <version> in time after its upgrade Job (…)` | The node's kubelet did not come back at the new version. Check the `stratum` service and its log on that node, then re-run the cluster upgrade, which finishes the node. |
+| `Windows node <node> did not restart its service onto the new build in time after its upgrade Job, …` | The binary was replaced, and the running service is still the old build or is down. Check the service and its log on that node, then re-run the cluster upgrade. `stratum.exe rollback` on the node puts back the binary the upgrade replaced. |
 | `containerd <installed version> is installed but the runtime serving /run/stratum/containerd/containerd.sock reports <running version> — …` | A containerd the supervisor did not start holds the socket. Remove it as described in [A containerd Stratum did not start](../runtime/index.md#a-containerd-stratum-did-not-start), then run the upgrade again. |
 | `kubelet <installed> is installed but node <name> reports kubelet <running>` | The kubelet did not come back on the new version. Check its log, `/var/lib/stratum/log/kubelet.log`. |
 | `the supervisor did not come back on <installed binary> with every component running within 3m0s (…)` | The upgrade keeps the new build and does not roll back. See [The supervisor restart](../appendices/upgrade-reference.md#the-supervisor-restart). |

@@ -42,3 +42,31 @@ func TestTrustedDirRefusesAFile(t *testing.T) {
 		t.Error("trustedDir on a file = nil; want an error")
 	}
 }
+
+func TestTrustedBinaryRefusesALinkAndADirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := TrustedBinary(dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("TrustedBinary on a directory = %v; want a refusal", err)
+	}
+	target := filepath.Join(dir, "stratum.exe")
+	if err := os.WriteFile(target, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.exe")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+	if err := TrustedBinary(link); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("TrustedBinary on a link = %v; want a refusal", err)
+	}
+}
+
+func TestQueryServiceAnswersForAHostWithoutTheService(t *testing.T) {
+	st, err := QueryService()
+	if err != nil {
+		t.Skipf("the Service Control Manager cannot be asked here: %v", err)
+	}
+	if !st.Installed && (st.Running || st.Exe != "") {
+		t.Errorf("a service that is not installed is reported as %+v", st)
+	}
+}

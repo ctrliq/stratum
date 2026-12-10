@@ -520,3 +520,44 @@ func TestEnsureHostEndpointKeepsOneHNSNamesInAnotherCase(t *testing.T) {
 		t.Errorf("endpoint = %q after %v; want the existing one kept and no change made", got.ID, f.mutating())
 	}
 }
+
+func TestRemoveDeletesOnlyTheNetworkAndEndpointStratumMade(t *testing.T) {
+	f := &fakeHNS{
+		networks: []hnsNetwork{
+			{ID: "net-nat", Name: "nat", Type: "NAT"},
+			{ID: "net-stratum", Name: NetworkName, Type: l2Bridge},
+		},
+		endpoints: []hnsEndpoint{
+			{ID: "ep-host", Name: hostEndpointName, VirtualNetwork: "net-stratum", IPAddress: "10.245.2.2"},
+			{ID: "ep-pod", Name: "pod-a_stratum", VirtualNetwork: "net-stratum", IPAddress: "10.245.2.9"},
+			{ID: "ep-other", Name: "elsewhere", VirtualNetwork: "net-nat", IPAddress: "172.20.0.5"},
+		},
+	}
+	removed, err := remove(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"the host endpoint cbr0", "the pod network stratum"}; !slices.Equal(removed, want) {
+		t.Errorf("removed = %q, want %q", removed, want)
+	}
+	deletes := slices.DeleteFunc(slices.Clone(f.requests), func(r string) bool { return !strings.HasPrefix(r, "DELETE") })
+	if want := []string{"DELETE /endpoints/ep-host", "DELETE /networks/net-stratum"}; !slices.Equal(deletes, want) {
+		t.Errorf("deleted %q, want %q: the endpoint first, then the network, and nothing of another's", deletes, want)
+	}
+	if len(f.networks) != 1 || f.networks[0].Name != "nat" || len(f.endpoints) != 1 || f.endpoints[0].Name != "elsewhere" {
+		t.Errorf("left networks=%v endpoints=%v; want only what stratum did not make", f.networks, f.endpoints)
+	}
+	if again, err := remove(f); err != nil || len(again) != 0 {
+		t.Errorf("a second removal = %q, %v; want nothing left to do", again, err)
+	}
+}
+
+func TestRemoveReportsWhatItCouldNotDelete(t *testing.T) {
+	f := &fakeHNS{
+		networks: []hnsNetwork{{ID: "net-stratum", Name: NetworkName, Type: l2Bridge}},
+		fail:     map[string]error{"DELETE /networks/net-stratum": errors.New("the network is in use")},
+	}
+	if _, err := remove(f); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("remove = %v; want the service's refusal", err)
+	}
+}

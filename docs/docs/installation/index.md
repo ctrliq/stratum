@@ -1105,3 +1105,38 @@ If `stratum uninstall --yes` still cannot finish, clean up by hand:
 
     # systemctl daemon-reload
     ```
+
+### Uninstall a Windows worker
+
+On a Windows worker, run uninstall from an elevated PowerShell. Without `--yes`
+it lists what it would stop and delete, and changes nothing:
+
+```console
+PS> & "C:\Program Files\stratum\stratum.exe" uninstall
+PS> & "C:\Program Files\stratum\stratum.exe" uninstall --yes
+```
+
+Drain the node first, as for any worker. With `--yes`, uninstall:
+
+1. stops the kubelet, stops every container on the node, and has containerd
+   delete the containers and their images;
+2. stops and deletes the `stratum` service and its event-log source;
+3. deletes the Windows Firewall rules Stratum added;
+4. deletes the host routes to other nodes' pods that Stratum added, and leaves
+   every other route alone;
+5. deletes the pod network `stratum` and the host's endpoint on it from the
+   Host Networking Service;
+6. deletes `C:\ProgramData\stratum`, which holds the node's data,
+   configuration and runtime state, and the backups upgrades left beside
+   `stratum.exe`.
+
+Removing the pod network puts the node's address back on the network adapter,
+so a remote session to the host can drop for a moment.
+
+Uninstall does not delete `C:\Program Files\stratum\stratum.exe`, because a
+running program cannot delete itself, and says so when it ends. Delete
+`C:\Program Files\stratum` when you no longer need it.
+
+Uninstall refuses while another maintenance operation runs, and on a node that
+was started by hand and is still running. If a step fails, it carries on, names
+the failure and exits nonzero; run it again to finish.

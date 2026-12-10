@@ -25,6 +25,7 @@ import (
 	"github.com/ctrliq/stratum/internal/etcddata"
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/nodelock"
+	"github.com/ctrliq/stratum/internal/noderoutes"
 	"github.com/ctrliq/stratum/internal/nodestate"
 	"github.com/ctrliq/stratum/internal/runtime"
 	"github.com/ctrliq/stratum/internal/selinux"
@@ -87,6 +88,11 @@ type hostEffects struct {
 	// delete loop removes the record it reads. Run wires host.UntrustPodCIDRs
 	// as its default; tests stub the field on their effects value.
 	untrustPodCIDRs func() error
+	// removeNodeRoutes deletes the host routes to Windows nodes' pods that
+	// this node's route reconciler added, once the node has stopped and
+	// nothing adds them again. Run wires noderoutes.RemoveOwned over the
+	// host's table as its default.
+	removeNodeRoutes func() error
 	// restoreAppArmor puts the kernel's runc AppArmor profile back as the host
 	// has it, once every container is stopped. Run wires
 	// apparmor.RestoreWithWriter as its default.
@@ -583,6 +589,7 @@ func RunWithOptions(w io.Writer, o Options) error {
 		suppressRestartFn:      host.SuppressRestart,
 		allowRestartFn:         host.AllowRestart,
 		untrustPodCIDRs:        func() error { return host.UntrustPodCIDRsWithWriter(w) },
+		removeNodeRoutes:       func() error { return removeNodeRoutes(w, noderoutes.HostTable("")) },
 		removeSELinuxContexts:  func() error { return selinux.RemoveContextsWithWriter(w) },
 		restoreAppArmor:        func() error { return apparmor.RestoreWithWriter(w) },
 		unmountFn:              umountMount,
@@ -1073,6 +1080,9 @@ func removeState(w io.Writer, fx *hostEffects) error {
 	if fx.untrustPodCIDRs == nil {
 		return unsetEffect("untrustPodCIDRs")
 	}
+	if fx.removeNodeRoutes == nil {
+		return unsetEffect("removeNodeRoutes")
+	}
 	if fx.removeSELinuxContexts == nil {
 		return unsetEffect("removeSELinuxContexts")
 	}
@@ -1127,6 +1137,12 @@ func removeState(w io.Writer, fx *hostEffects) error {
 	var datapathErr error
 	if err := fx.teardownDatapathFn(); err != nil {
 		datapathErr = fmt.Errorf("the node's network datapath and cgroups were not fully removed: %w", err)
+	}
+	// The supervisor is gone, and its route reconciler with it, so the routes
+	// it added to Windows nodes' pods stay removed.
+	var routesErr error
+	if err := fx.removeNodeRoutes(); err != nil {
+		routesErr = fmt.Errorf("the host routes to other nodes' pods were not all removed: %w", err)
 	}
 	var firstErr error
 	// Before the delete loop: the record of what stratum added lives under
@@ -1212,7 +1228,7 @@ func removeState(w io.Writer, fx *hostEffects) error {
 			notice = markedNotice
 		}
 	}
-	if err := errors.Join(firstErr, datapathErr, selinuxErr, apparmorErr); err != nil {
+	if err := errors.Join(firstErr, datapathErr, routesErr, selinuxErr, apparmorErr); err != nil {
 		if !stateRemoved {
 			return fmt.Errorf("uninstall: %w", err)
 		}
@@ -1227,6 +1243,15 @@ func removeState(w io.Writer, fx *hostEffects) error {
 		fmt.Fprintln(w, notice)
 	}
 	return nil
+}
+
+// removeNodeRoutes deletes the routes stratum added to table and says which.
+func removeNodeRoutes(w io.Writer, table noderoutes.Table) error {
+	removed, err := noderoutes.RemoveOwned(table)
+	for _, r := range removed {
+		fmt.Fprintf(w, "  removed the host route %s\n", r)
+	}
+	return err
 }
 
 // isCNIDir is whether t is the CNI config directory, which another runtime on

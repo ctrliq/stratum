@@ -121,3 +121,14 @@ func WaitReady(ctx context.Context) error {
 		return errors.Join(errors.New("the pod network is not built yet"), ctx.Err())
 	}
 }
+
+// Remove deletes the node's pod network and the host's endpoint on it from
+// the Host Networking Service, for a node that is being uninstalled, and
+// returns what it deleted. Every container on the network must have been
+// stopped. A host without the service has neither.
+func Remove() ([]string, error) {
+	if err := procHNSCall.Find(); err != nil {
+		return nil, nil
+	}
+	return remove(service{})
+}

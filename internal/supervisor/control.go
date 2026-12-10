@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ctrliq/stratum/internal/flock"
+	"github.com/ctrliq/stratum/internal/version"
 )
 
 // The control protocol: one JSON request per connection, one JSON reply.
@@ -29,10 +30,16 @@ import (
 //	{"op":"reload","name":"containerd","process":{path,args,env}} -> update argv + restart
 //	{"op":"reexec"}                      -> {"ok":true}, then every component stops
 //	                                        and the supervisor execs Options.ReExec
+//	{"op":"reexec","delay_ms":10000}     -> {"ok":true} at once; the stop and the
+//	                                        exec follow after the delay
+//	{"op":"build"}                       -> {"ok":true,"build":"<build ID>"}
 type request struct {
 	Op      string    `json:"op"`
 	Name    string    `json:"name,omitempty"`
 	Process *ProcSpec `json:"process,omitempty"`
+	// DelayMS holds a "reexec" back for that long after it is accepted, so a
+	// caller the supervisor's own stop would end can finish first.
+	DelayMS int64 `json:"delay_ms,omitempty"`
 }
 
 // ProcSpec is the wire form of a component's exec definition, sent with a
@@ -64,6 +71,8 @@ type reply struct {
 	OK    bool         `json:"ok"`
 	Error string       `json:"error,omitempty"`
 	Procs []ProcStatus `json:"procs,omitempty"`
+	// Build is the build ID of the supervisor that answered a "build" request.
+	Build string `json:"build,omitempty"`
 }
 
 func (s *Supervisor) serveControl(ctx context.Context, path string) (func(), error) {
@@ -166,6 +175,8 @@ func (s *Supervisor) handle(conn net.Conn) {
 	switch req.Op {
 	case "status":
 		writeReply(conn, reply{OK: true, Procs: s.statuses()})
+	case "build":
+		writeReply(conn, reply{OK: true, Build: version.BuildID})
 	case "restart", "stop", "start":
 		if err := s.apply(req.Op, req.Name); err != nil {
 			writeReply(conn, reply{Error: err.Error()})
@@ -183,7 +194,8 @@ func (s *Supervisor) handle(conn net.Conn) {
 		}
 		writeReply(conn, reply{OK: true})
 	case "reexec":
-		if err := s.requestReExec(func() { writeReply(conn, reply{OK: true}) }); err != nil {
+		delay := time.Duration(max(req.DelayMS, 0)) * time.Millisecond
+		if err := s.requestReExec(func() { writeReply(conn, reply{OK: true}) }, delay); err != nil {
 			writeReply(conn, reply{Error: err.Error()})
 		}
 	default:
@@ -329,9 +341,16 @@ func Dial(socket, op, name string) ([]ProcStatus, error) {
 // sooner), so a caller on a deadline is not held for the 30s a hung supervisor
 // would otherwise take.
 func DialContext(ctx context.Context, socket, op, name string) ([]ProcStatus, error) {
+	r, err := roundTrip(ctx, socket, request{Op: op, Name: name})
+	return r.Procs, err
+}
+
+// roundTrip sends one request and returns the supervisor's reply, with a
+// refusal as an error.
+func roundTrip(ctx context.Context, socket string, req request) (reply, error) {
 	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", socket)
 	if err != nil {
-		return nil, err
+		return reply{}, err
 	}
 	defer conn.Close()
 	deadline := time.Now().Add(30 * time.Second)
@@ -341,22 +360,29 @@ func DialContext(ctx context.Context, socket, op, name string) ([]ProcStatus, er
 	_ = conn.SetDeadline(deadline)
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 
-	b, _ := json.Marshal(request{Op: op, Name: name})
+	b, _ := json.Marshal(req)
 	if _, err := conn.Write(append(b, '\n')); err != nil {
-		return nil, err
+		return reply{}, err
 	}
 	line, err := bufio.NewReader(conn).ReadBytes('\n')
 	if err != nil {
-		return nil, err
+		return reply{}, err
 	}
 	var r reply
 	if err := json.Unmarshal(line, &r); err != nil {
-		return nil, err
+		return reply{}, err
 	}
 	if !r.OK {
-		return nil, fmt.Errorf("supervisor: %s", r.Error)
+		return reply{}, fmt.Errorf("supervisor: %s", r.Error)
 	}
-	return r.Procs, nil
+	return r, nil
+}
+
+// Build asks the supervisor serving socket which build it runs. One that
+// predates the request refuses it as an unknown op.
+func Build(ctx context.Context, socket string) (string, error) {
+	r, err := roundTrip(ctx, socket, request{Op: "build"})
+	return r.Build, err
 }
 
 // DialReload sends a "reload" op: it updates the named component's exec
@@ -394,8 +420,14 @@ func DialReload(socket, name string, spec ProcSpec) error {
 // DialReExec asks the supervisor to stop every component and replace itself
 // with its configured re-exec command. A supervisor that predates the request
 // answers with ErrReExecUnsupported, and nothing changes.
-func DialReExec(socket string) error {
-	_, err := Dial(socket, "reexec", "")
+func DialReExec(socket string) error { return DialReExecAfter(socket, 0) }
+
+// DialReExecAfter is DialReExec for a caller the supervisor's stop would end,
+// as one running in a container on the node is: the supervisor accepts at
+// once and stops its components only after delay, so the caller can exit
+// first.
+func DialReExecAfter(socket string, delay time.Duration) error {
+	_, err := roundTrip(context.Background(), socket, request{Op: "reexec", DelayMS: delay.Milliseconds()})
 	if err != nil && err.Error() == `supervisor: unknown op "reexec"` {
 		return fmt.Errorf("%w: %v", ErrReExecUnsupported, err)
 	}

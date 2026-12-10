@@ -24,6 +24,10 @@ type Node struct {
 	// Arch is status.nodeInfo.architecture ("amd64", "arm64"): the nodes that
 	// share the orchestrator's can be pinned to its --from's exact bytes.
 	Arch string
+	// OS is status.nodeInfo.operatingSystem ("linux", "windows"). A Windows
+	// node is a worker that upgrades from its own staged binary, through its
+	// own kind of Job (Windows).
+	OS string
 }
 
 // Interrupted returns the version an interrupted cluster upgrade left this

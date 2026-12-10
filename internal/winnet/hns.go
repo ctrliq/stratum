@@ -173,3 +173,39 @@ func ensureHostEndpoint(h hns, want hnsEndpoint) (hnsEndpoint, error) {
 func attachToHost(h hns, e hnsEndpoint) error {
 	return request(h, "POST", "/endpoints/"+e.ID+"/attach", hnsHostAttach{SystemType: "Host", CompartmentID: hostCompartment}, nil)
 }
+
+// remove deletes what setup created on the host: the host's endpoint and the
+// pod network, each found by the name this package gives it, and nothing
+// else. The network takes the endpoints still on it along, and its virtual
+// switch, so the node IP goes back to the adapter the network was built on.
+// It returns what it deleted.
+func remove(h hns) ([]string, error) {
+	var removed []string
+	var endpoints []hnsEndpoint
+	if err := request(h, "GET", "/endpoints", nil, &endpoints); err != nil {
+		return nil, err
+	}
+	for _, e := range endpoints {
+		if e.Name != hostEndpointName {
+			continue
+		}
+		if err := request(h, "DELETE", "/endpoints/"+e.ID, nil, nil); err != nil {
+			return removed, fmt.Errorf("remove the host's endpoint %s: %w", e.Name, err)
+		}
+		removed = append(removed, "the host endpoint "+e.Name)
+	}
+	var networks []hnsNetwork
+	if err := request(h, "GET", "/networks", nil, &networks); err != nil {
+		return removed, err
+	}
+	for _, n := range networks {
+		if n.Name != NetworkName {
+			continue
+		}
+		if err := request(h, "DELETE", "/networks/"+n.ID, nil, nil); err != nil {
+			return removed, fmt.Errorf("remove the %s pod network: %w", n.Name, err)
+		}
+		removed = append(removed, "the pod network "+n.Name)
+	}
+	return removed, nil
+}

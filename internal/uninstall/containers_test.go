@@ -128,6 +128,7 @@ func stubTeardown(t *testing.T, fx *hostEffects, events *[]string) {
 	// a real firewalld on whatever host runs it.
 	fx.untrustPodCIDRs = func() error { record("untrust pod cidrs"); return nil }
 	fx.removeSELinuxContexts = func() error { return nil }
+	fx.removeNodeRoutes = func() error { return nil }
 	fx.restoreAppArmor = func() error { return nil }
 	fx.pidNamespaceFn = func() (string, error) { return initPIDNamespace, nil }
 	fx.foreignRuntimesFn = func() ([]string, []string, error) { return nil, nil, nil }

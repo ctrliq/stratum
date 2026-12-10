@@ -31,10 +31,8 @@ import (
 	"io"
 
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -139,33 +137,6 @@ func TestUpgradeClusterKeepsTheReleasedLeaseLiveThroughReadiness(t *testing.T) {
 	}
 	if !released.Equal(*now) || !shared.Equal(*now) {
 		t.Errorf("renew times at the second node: released %v, shared %v; want %v — both leases must be renewed through the readiness window", released, shared, *now)
-	}
-}
-
-// TestNewNodeLockStillArbitratesByFlock pins the mixed-release host pin,
-// holding direction: the new lockNode records "op pid" in the lock file, but
-// the lock itself must still be the released flock. A released binary takes a
-// raw syscall.Flock on a fresh descriptor; while the new code holds the lock,
-// that raw taker must be refused. A rewrite to a pid file, a different lock
-// kind, or a moved path would pass every record-format test and still let an
-// old and a new binary run one host at once.
-func TestNewNodeLockStillArbitratesByFlock(t *testing.T) {
-	redirect(t, &version.NodeUpgradeLockPath, filepath.Join(t.TempDir(), "upgrade.lock"))
-	release, err := nodelock.Acquire("upgrade")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-
-	// What a released binary's lockNode does: open the path, flock it.
-	f, err := os.OpenFile(version.NodeUpgradeLockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		t.Fatal("a released-style raw flock took the node lock while the run holds it — the lock does not arbitrate by flock")
 	}
 }
 

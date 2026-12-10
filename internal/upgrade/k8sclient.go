@@ -92,6 +92,7 @@ func NodeFromAPI(n *corev1.Node) Node {
 		IsCP:       n.Labels[k8sutil.ControlPlaneLabel] == "true",
 		InProgress: n.Annotations[k8sutil.UpgradeInProgressAnnotation],
 		Arch:       n.Status.NodeInfo.Architecture,
+		OS:         n.Status.NodeInfo.OperatingSystem,
 	}
 }
 

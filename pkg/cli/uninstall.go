@@ -17,7 +17,7 @@ func newUninstallCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The CLI prints to the process's stdout, the writer
 			// RunWithOptions takes: same bytes, same stream.
-			return uninstall.RunWithOptions(os.Stdout, uninstall.Options{Force: yes, AssumeNoForeignRuntimes: assumeNoForeign})
+			return runUninstall(os.Stdout, uninstall.Options{Force: yes, AssumeNoForeignRuntimes: assumeNoForeign})
 		},
 	}
 	fs := cmd.Flags()

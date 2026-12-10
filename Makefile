@@ -258,7 +258,7 @@ ENGINE_LDFLAGS = \
   -X github.com/ctrliq/stratum/internal/addons.ImageRegistry=$(image_registry) \
   -X github.com/ctrliq/stratum/internal/addons.DashImage=$(DASH_IMAGE) \
   -X github.com/ctrliq/stratum/internal/runtime.SandboxImage=$(SANDBOX_IMAGE) \
-  -X github.com/ctrliq/stratum/internal/runtime.WindowsSandboxImage=$(WINDOWS_SANDBOX_IMAGE) \
+  -X github.com/ctrliq/stratum/internal/version.WindowsSandboxImage=$(WINDOWS_SANDBOX_IMAGE) \
   -X github.com/ctrliq/stratum/internal/version.ContainerdVersion=$(containerd_version) \
   -X github.com/ctrliq/stratum/internal/version.RuncVersion=$(runc_version) \
   -X github.com/ctrliq/stratum/internal/version.KubeVipVersion=$(KUBE_VIP_VERSION) \
@@ -418,7 +418,7 @@ build-windows-check: $(NEEDS_DASH)
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build $(GO_TAGS) -o /dev/null ./cmd/stratum
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet $(GO_TAGS) ./internal/flock ./internal/fileowner ./internal/cridial ./internal/rtcheck ./internal/interrupt ./internal/registry ./internal/supervisor \
 	  ./internal/atomicfile ./internal/version ./internal/host ./internal/runtime ./internal/cluster \
-	  ./internal/winnet ./internal/noderoutes
+	  ./internal/winnet ./internal/noderoutes ./internal/upgrade ./internal/uninstall
 
 # The dashboard server alone, as the single-layer image the dashboard stack runs.
 .PHONY: dash-image

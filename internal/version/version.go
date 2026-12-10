@@ -52,6 +52,18 @@ var (
 	// an unresolvable tag on purpose, matching addons.CorednsVersion.
 	NsenterImage = "ghcr.io/ctrliq/stratum/busybox:unknown"
 
+	// WindowsSandboxImage is the pause image a Windows node's pod sandboxes
+	// start from: the upstream image, at the version and digest
+	// build/images.txt pins, whose index carries a Windows variant. A Windows
+	// node pulls it when its first pod starts, through any mirror
+	// registries.yaml names for its registry: the payload carries no Windows
+	// image, since its base layers are Microsoft's and not Stratum's to
+	// redistribute. It is also the image of a node Job on a Windows node,
+	// which runs a binary on the host and needs nothing from its image, so the
+	// Job asks a node for no image it does not already hold. Stamped by the
+	// Makefile.
+	WindowsSandboxImage = "registry.k8s.io/pause:unknown@sha256:unknown"
+
 	// Control-plane static pod images. Same stamping contract as
 	// NsenterImage: mirrored names from the payload, tags derived from the pin
 	// manifest at link time, unresolvable on purpose in unstamped builds.
