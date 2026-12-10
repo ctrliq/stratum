@@ -156,6 +156,16 @@ func TestConfigReadsWindowsNodeRoutes(t *testing.T) {
 	if _, err := LoadConfig(writeConfigFile(t, "spec:\n  network:\n    windowsNodeRoutes: sometimes\n")); err == nil {
 		t.Error("a windowsNodeRoutes that is not a bool was accepted")
 	}
+	for _, v := range []string{"true", "false"} {
+		_, err := LoadConfig(writeConfigFile(t, "spec:\n  operator: false\n  network:\n    windowsNodeRoutes: "+v+"\n"))
+		if want := "spec.network.windowsNodeRoutes needs the operator, which publishes it to the nodes; spec.operator is false: " +
+			"set spec.operator: true, or remove windowsNodeRoutes"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("windowsNodeRoutes: %s without the operator: %v, want a refusal that says %q", v, err, want)
+		}
+	}
+	if _, err := LoadConfig(writeConfigFile(t, "spec:\n  operator: false\n")); err != nil {
+		t.Errorf("a file without the operator that leaves windowsNodeRoutes out: %v", err)
+	}
 	if _, err := LoadWorkerConfig(writeConfigFile(t, "spec:\n  network:\n    windowsNodeRoutes: false\n")); err == nil ||
 		!strings.Contains(err.Error(), "spec.network.windowsNodeRoutes") {
 		t.Errorf("a worker's file that sets the cluster-wide key was not refused by name: %v", err)

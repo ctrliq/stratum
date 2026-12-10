@@ -100,7 +100,7 @@ func (s *kubeconfigSource) Enabled(ctx context.Context) (bool, error) {
 
 // FromNode is the part of n a route is derived from.
 func FromNode(n *corev1.Node) Node {
-	out := Node{Name: n.Name, PodCIDRs: n.Spec.PodCIDRs}
+	out := Node{Name: n.Name, Created: n.CreationTimestamp.Time, PodCIDRs: n.Spec.PodCIDRs}
 	if len(out.PodCIDRs) == 0 && n.Spec.PodCIDR != "" {
 		out.PodCIDRs = []string{n.Spec.PodCIDR}
 	}

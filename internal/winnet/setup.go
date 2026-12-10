@@ -119,25 +119,34 @@ func (n node) setup(ctx context.Context, s Settings, podCIDR netip.Prefix) error
 	want := hnsNetwork{Name: NetworkName, Type: l2Bridge, Subnets: []hnsSubnet{{
 		AddressPrefix: podCIDR.Masked().String(), GatewayAddress: network.Gateway().String(),
 	}}}
-	// The bridge is built on the adapter that carries the node IP, named so
-	// that a host with several does not get it on another. Once a virtual
-	// switch holds that adapter the address is on the switch's own, which is
-	// not one to build on.
-	if !strings.HasPrefix(uplink.Name, virtualAdapterPrefix) {
-		want.NetworkAdapterName = uplink.Name
-	}
-	hnsNet, created, err := ensureNetwork(n.hns, want)
+	hnsNet, found, removed, err := findNetwork(n.hns, want)
 	if err != nil {
 		return fmt.Errorf("create the %s pod network for %s: %w", NetworkName, podCIDR, err)
 	}
-	if created {
-		fmt.Fprintf(n.out, "stratum: created the %s pod network for %s\n", NetworkName, podCIDR)
+	// Removing the network of another pod range takes its virtual switch
+	// with it, and the node IP goes back to the adapter the switch was on:
+	// the new network is built on that adapter, once the address is there.
+	if removed {
+		if uplink, err = n.waitUplink(ctx, s.NodeIP); err != nil {
+			return fmt.Errorf("the node IP did not come back after the %s network of another pod range was removed: %w", NetworkName, err)
+		}
 	}
 	// Creating the network moves the node IP from the adapter it was built on
 	// to the virtual switch's, and the host is off the network until it is
 	// there.
 	moved := ""
-	if created {
+	if !found {
+		// The bridge is built on the adapter that carries the node IP, named
+		// so that a host with several does not get it on another. Once a
+		// virtual switch holds that adapter the address is on the switch's
+		// own, which is not one to build on.
+		if !strings.HasPrefix(uplink.Name, virtualAdapterPrefix) {
+			want.NetworkAdapterName = uplink.Name
+		}
+		if hnsNet, err = createNetwork(n.hns, want); err != nil {
+			return fmt.Errorf("create the %s pod network for %s: %w", NetworkName, podCIDR, err)
+		}
+		fmt.Fprintf(n.out, "stratum: created the %s pod network for %s\n", NetworkName, podCIDR)
 		moved = want.NetworkAdapterName
 	}
 	uplink, _, err = n.waitAdapter(ctx, s.NodeIP, moved)
@@ -191,16 +200,33 @@ func (n node) setup(ctx context.Context, s Settings, podCIDR netip.Prefix) error
 // for ip to move off the adapter of that name; if it is still there when the
 // wait ends, that adapter is the answer.
 func (n node) waitAdapter(ctx context.Context, ip netip.Addr, leaving string) (adapter, netip.Prefix, error) {
+	return n.waitFor(ctx, ip, func(a adapter, late bool) bool { return leaving == "" || a.Name != leaving || late })
+}
+
+// waitUplink waits for ip to be on an adapter that is not a virtual switch's:
+// one a network can be built on.
+func (n node) waitUplink(ctx context.Context, ip netip.Addr) (adapter, error) {
+	a, _, err := n.waitFor(ctx, ip, func(a adapter, _ bool) bool { return !strings.HasPrefix(a.Name, virtualAdapterPrefix) })
+	return a, err
+}
+
+// waitFor waits for an adapter that carries ip and that accept takes. late
+// tells accept that the wait has run out.
+func (n node) waitFor(ctx context.Context, ip netip.Addr, accept func(a adapter, late bool) bool) (adapter, netip.Prefix, error) {
 	deadline := time.Now().Add(n.settle)
 	for {
 		adapters, err := n.adapters()
 		late := !time.Now().Before(deadline)
 		if err == nil {
 			a, p, ok := adapterWith(adapters, ip)
-			if ok && (leaving == "" || a.Name != leaving || late) {
+			switch {
+			case ok && accept(a, late):
 				return a, p, nil
+			case ok:
+				err = fmt.Errorf("%s is still on the adapter %q after %v", ip, a.Name, n.settle)
+			default:
+				err = fmt.Errorf("no network adapter carries %s after %v", ip, n.settle)
 			}
-			err = fmt.Errorf("no network adapter carries %s after %v", ip, n.settle)
 		}
 		if late {
 			return adapter{}, netip.Prefix{}, err

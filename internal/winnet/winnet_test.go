@@ -67,6 +67,7 @@ func TestRenderCNIConfigIsWhatWinBridgeReads(t *testing.T) {
 		Capabilities map[string]bool
 		IPAM         struct {
 			Type, Subnet string
+			RangeStart   string `json:"rangeStart"`
 			Routes       []map[string]string
 		}
 		DNS      map[string][]string
@@ -89,6 +90,9 @@ func TestRenderCNIConfigIsWhatWinBridgeReads(t *testing.T) {
 	}
 	if conf.IPAM.Type != "host-local" || conf.IPAM.Subnet != "10.245.7.0/24" {
 		t.Errorf("ipam = %+v, want host-local over the masked pod range", conf.IPAM)
+	}
+	if conf.IPAM.RangeStart != "10.245.7.3" {
+		t.Errorf("ipam rangeStart = %q, want 10.245.7.3: the first pod would otherwise get the host endpoint's 10.245.7.2", conf.IPAM.RangeStart)
 	}
 	if len(conf.IPAM.Routes) != 1 || conf.IPAM.Routes[0]["GW"] != "10.245.7.2" {
 		t.Errorf("ipam routes = %v, want one through the host endpoint 10.245.7.2, under the key GW", conf.IPAM.Routes)
@@ -196,7 +200,14 @@ func (f *fakeHNS) call(method, path, request string) (json.RawMessage, error) {
 		f.endpoints = append(f.endpoints, e)
 		return json.Marshal(e)
 	case method == "DELETE" && parts[0] == "networks":
-		f.networks = slices.DeleteFunc(f.networks, func(n hnsNetwork) bool { return n.ID == parts[1] })
+		uplink := ""
+		f.networks = slices.DeleteFunc(f.networks, func(n hnsNetwork) bool {
+			if n.ID == parts[1] {
+				uplink = n.NetworkAdapterName
+				return true
+			}
+			return false
+		})
 		f.endpoints = slices.DeleteFunc(f.endpoints, func(e hnsEndpoint) bool {
 			if e.VirtualNetwork == parts[1] {
 				f.dropAdapter(e.IPAddress)
@@ -204,6 +215,9 @@ func (f *fakeHNS) call(method, path, request string) (json.RawMessage, error) {
 			}
 			return false
 		})
+		if uplink != "" {
+			f.setAdapters(f.withoutSwitch(uplink))
+		}
 		return nil, nil
 	case method == "DELETE" && parts[0] == "endpoints":
 		f.endpoints = slices.DeleteFunc(f.endpoints, func(e hnsEndpoint) bool {
@@ -233,6 +247,29 @@ func (f *fakeHNS) setAdapters(a []adapter) {
 		return
 	}
 	f.adapters = a
+}
+
+// withoutSwitch is the adapters once the virtual switch on uplink is gone:
+// its virtual adapter's addresses are back on uplink.
+func (f *fakeHNS) withoutSwitch(uplink string) []adapter {
+	virtual := virtualAdapterPrefix + uplink + ")"
+	var back []netip.Prefix
+	for _, a := range f.adapters {
+		if a.Name == virtual {
+			back = a.Prefixes
+		}
+	}
+	var out []adapter
+	for _, a := range f.adapters {
+		switch a.Name {
+		case virtual:
+		case uplink:
+			out = append(out, adapter{Name: uplink, Prefixes: back})
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func (f *fakeHNS) dropAdapter(ip string) {
@@ -338,13 +375,14 @@ func TestSetupReplacesTheNetworkOfAnotherPodRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.networks = append(f.networks, hnsNetwork{ID: "nat", Name: "nat", Type: "NAT"})
-	f.requests = nil
+	f.requests, f.forwarded = nil, nil
+	f.lag = 3
 	if err := n.setup(t.Context(), s, netip.MustParsePrefix("10.245.8.0/24")); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		"DELETE /networks/id-1",
-		`POST /networks {"Name":"stratum","Type":"L2Bridge","Subnets":[{"AddressPrefix":"10.245.8.0/24","GatewayAddress":"10.245.8.1"}]}`,
+		`POST /networks {"Name":"stratum","Type":"L2Bridge","NetworkAdapterName":"Ethernet","Subnets":[{"AddressPrefix":"10.245.8.0/24","GatewayAddress":"10.245.8.1"}]}`,
 		`POST /endpoints {"Name":"cbr0","VirtualNetwork":"id-3","IPAddress":"10.245.8.2","GatewayAddress":"0.0.0.0"}`,
 		`POST /endpoints/id-4/attach {"SystemType":"Host","CompartmentId":1}`,
 	}
@@ -353,6 +391,9 @@ func TestSetupReplacesTheNetworkOfAnotherPodRange(t *testing.T) {
 	}
 	if len(f.networks) != 2 || f.networks[0].Name != "nat" {
 		t.Errorf("a network that is not stratum's was touched: %+v", f.networks)
+	}
+	if want := []string{"vEthernet (Ethernet)", "vEthernet (cbr0)"}; !slices.Equal(f.forwarded, want) {
+		t.Errorf("forwarding was turned on for %q, want %q", f.forwarded, want)
 	}
 	conf, _ := os.ReadFile(s.ConfPath)
 	if !bytes.Contains(conf, []byte(`"subnet": "10.245.8.0/24"`)) {

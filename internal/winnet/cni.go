@@ -85,9 +85,10 @@ type (
 		Policies     []cniPolicy     `json:"policies"`
 	}
 	cniIPAM struct {
-		Type   string     `json:"type"`
-		Subnet string     `json:"subnet"`
-		Routes []cniRoute `json:"routes"`
+		Type       string     `json:"type"`
+		Subnet     string     `json:"subnet"`
+		RangeStart string     `json:"rangeStart"`
+		Routes     []cniRoute `json:"routes"`
 	}
 	cniRoute struct {
 		GW string `json:"GW"`
@@ -111,6 +112,10 @@ type (
 // ranges are excepted from outbound NAT, and anything else leaves as the
 // node. Traffic to a Service and to the node itself is sent through the host,
 // where kube-proxy's load balancer and the host's own stack answer it.
+//
+// Pod addresses start after the host endpoint's: host-local keeps only the
+// gateway back by itself, and would give the host's address to the node's
+// first pod.
 func RenderCNIConfig(n Network) ([]byte, error) {
 	if err := n.check(); err != nil {
 		return nil, err
@@ -125,9 +130,10 @@ func RenderCNIConfig(n Network) ([]byte, error) {
 		APIVersion:   2,
 		Capabilities: map[string]bool{"portMappings": true, "dns": true},
 		IPAM: cniIPAM{
-			Type:   "host-local",
-			Subnet: n.PodCIDR.Masked().String(),
-			Routes: []cniRoute{{GW: n.HostEndpoint().String()}},
+			Type:       "host-local",
+			Subnet:     n.PodCIDR.Masked().String(),
+			RangeStart: n.HostEndpoint().Next().String(),
+			Routes:     []cniRoute{{GW: n.HostEndpoint().String()}},
 		},
 		DNS: cniDNS{Nameservers: []string{n.DNSIP}, Search: []string{"svc." + n.ClusterDomain}},
 		Policies: []cniPolicy{

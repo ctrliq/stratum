@@ -134,6 +134,16 @@ type Network struct {
 	WindowsNodeRoutes *bool `json:"windowsNodeRoutes,omitempty"`
 }
 
+// validate refuses a setting the cluster could not follow. The nodes read
+// windowsNodeRoutes from the cluster, where only the operator puts it.
+func (n Network) validate(operator bool) error {
+	if n.WindowsNodeRoutes != nil && !operator {
+		return errors.New("windowsNodeRoutes needs the operator, which publishes it to the nodes; spec.operator is false: " +
+			"set spec.operator: true, or remove windowsNodeRoutes")
+	}
+	return nil
+}
+
 // Cilium is spec.network.cilium: the cluster's Cilium options. Every field is
 // optional, and an absent block is the shipped configuration. It is
 // cluster-wide, so every control plane's file must carry the same block.
@@ -492,6 +502,9 @@ func parseConfigWithRead(path string, read func(string) ([]byte, error)) (*Clust
 	}
 	if err := c.Spec.Network.Cilium.validate(); err != nil {
 		return nil, nil, fmt.Errorf("%s: spec.network.cilium.%w", path, err)
+	}
+	if err := c.Spec.Network.validate(c.OperatorEnabled()); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.network.%w", path, err)
 	}
 	if err := c.Spec.Dashboard.validate(c.OperatorEnabled()); err != nil {
 		return nil, nil, fmt.Errorf("%s: spec.dashboard.%w", path, err)

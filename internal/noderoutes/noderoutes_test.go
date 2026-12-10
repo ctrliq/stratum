@@ -4,18 +4,35 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
+
+// testCluster is the cluster the tests' nodes are in, seen from the node
+// named self.
+func testCluster(self string) Cluster {
+	return Cluster{PodCIDR: netip.MustParsePrefix("10.245.0.0/16"), Self: self, SelfIP: netip.MustParseAddr("192.168.1.10")}
+}
 
 func rt(dst, via string) Route {
 	return Route{Dst: netip.MustParsePrefix(dst), Via: netip.MustParseAddr(via)}
+}
+
+// born is n as a Node created so many minutes into the cluster's life.
+func born(minutes int, n Node) Node {
+	n.Created = time.Date(2025, 1, 1, 0, minutes, 0, 0, time.UTC)
+	return n
 }
 
 func TestRoutesLeadToEveryOtherNodesIPv4PodRange(t *testing.T) {
@@ -33,8 +50,9 @@ func TestRoutesLeadToEveryOtherNodesIPv4PodRange(t *testing.T) {
 		rt("10.245.3.0/24", "192.168.1.33"),
 		rt("10.245.4.0/24", "192.168.1.42"),
 	}
-	if got := Routes(nodes, "self"); !slices.Equal(got, want) {
-		t.Errorf("Routes = %v, want %v", got, want)
+	got, dropped := Routes(nodes, nil, testCluster("self"))
+	if !slices.Equal(got, want) || len(dropped) != 0 {
+		t.Errorf("Routes = %v with %v dropped, want %v and none", got, dropped, want)
 	}
 }
 
@@ -44,14 +62,86 @@ func TestRoutesGiveASharedRangeToTheFirstNodeByName(t *testing.T) {
 		{Name: "a", PodCIDRs: []string{"10.245.2.0/24"}, InternalIPs: []string{"192.168.1.1"}},
 	}
 	want := []Route{rt("10.245.2.0/24", "192.168.1.1")}
-	if got := Routes(nodes, ""); !slices.Equal(got, want) {
+	got, dropped := Routes(nodes, nil, testCluster(""))
+	if !slices.Equal(got, want) {
 		t.Errorf("Routes = %v, want %v", got, want)
+	}
+	if len(dropped) != 1 || dropped[0].Node != "b" || !strings.Contains(dropped[0].Reason, "node a") {
+		t.Errorf("dropped = %v, want node b named with the node that has its range", dropped)
+	}
+}
+
+// TestRoutesTakeOnlyWhatANodeMayClaim: a Node is written with the node's own
+// credential, so a route is taken only for a part of the cluster's pod range
+// that no node had before, that holds no node, and that does not lead back
+// here. The claimant's name sorts first: the order of names decides nothing
+// between it and a node that was there before it.
+func TestRoutesTakeOnlyWhatANodeMayClaim(t *testing.T) {
+	honest := []Node{
+		born(0, Node{Name: "self", PodCIDRs: []string{"10.245.1.0/24"}, InternalIPs: []string{"192.168.1.10"}}),
+		born(1, Node{Name: "win1", PodCIDRs: []string{"10.245.3.0/24"}, InternalIPs: []string{"192.168.1.31"}}),
+		born(2, Node{Name: "win2", PodCIDRs: []string{"10.245.4.0/24"}, InternalIPs: []string{"192.168.1.42"}}),
+	}
+	valid := []Route{rt("10.245.3.0/24", "192.168.1.31"), rt("10.245.4.0/24", "192.168.1.42")}
+	claim := func(cidr, ip string) Node {
+		return born(9, Node{Name: "a", PodCIDRs: []string{cidr}, InternalIPs: []string{ip}})
+	}
+	for name, tc := range map[string]struct {
+		node Node
+		why  string
+	}{
+		"everything":                  {claim("0.0.0.0/0", "192.168.1.66"), "not a part of the cluster's pod range"},
+		"the service range":           {claim("10.96.0.0/12", "192.168.1.66"), "not a part of the cluster's pod range"},
+		"the whole pod range":         {claim("10.245.0.0/16", "192.168.1.66"), "not a part of the cluster's pod range"},
+		"a range around the pods'":    {claim("10.244.0.0/15", "192.168.1.66"), "not a part of the cluster's pod range"},
+		"a node's address":            {claim("192.168.1.42/32", "192.168.1.66"), "not a part of the cluster's pod range"},
+		"a slice of another's range":  {claim("10.245.3.128/25", "192.168.1.66"), "overlaps 10.245.3.0/24, the pod range of node win1"},
+		"a range around another's":    {claim("10.245.4.0/23", "192.168.1.66"), "overlaps 10.245.4.0/24, the pod range of node win2"},
+		"another's range exactly":     {claim("10.245.3.0/24", "192.168.1.66"), "overlaps 10.245.3.0/24, the pod range of node win1"},
+		"a host route inside another": {claim("10.245.4.9/32", "192.168.1.66"), "overlaps 10.245.4.0/24, the pod range of node win2"},
+		"this node's own range":       {born(-9, Node{Name: "a", PodCIDRs: []string{"10.245.1.0/25"}, InternalIPs: []string{"192.168.1.66"}}), "overlaps 10.245.1.0/24, the pod range of node self"},
+		"a range that holds a node":   {claim("10.245.9.0/24", "10.245.9.7"), "holds 10.245.9.7, the address of node a"},
+		"a route back to this node":   {claim("10.245.9.0/24", "192.168.1.10"), "is this node's own"},
+	} {
+		got, dropped := Routes(append(slices.Clone(honest), tc.node), nil, testCluster("self"))
+		if !slices.Equal(got, valid) {
+			t.Errorf("%s: Routes = %v, want only the valid routes %v", name, got, valid)
+		}
+		if len(dropped) != 1 || dropped[0].Node != "a" || !strings.Contains(dropped[0].Reason, tc.why) {
+			t.Errorf("%s: dropped = %v, want node a with a reason that says %q", name, dropped, tc.why)
+		}
+	}
+	fine := claim("10.245.9.0/24", "192.168.1.66")
+	if got, dropped := Routes(append(slices.Clone(honest), fine), nil, testCluster("self")); len(got) != 3 || len(dropped) != 0 {
+		t.Errorf("a range no node has: Routes = %v with %v dropped, want it routed to", got, dropped)
+	}
+	if got, dropped := Routes(honest, nil, Cluster{Self: "self"}); len(got) != 0 || len(dropped) != 2 {
+		t.Errorf("without the cluster's pod range Routes = %v with %v dropped, want no route", got, dropped)
+	}
+}
+
+// TestRoutesCheckTheNodesRoutedToAgainstEveryNode: a Linux node routes to
+// Windows workers only, and a Node that says it is one must not take a part
+// of a Linux node's range with it.
+func TestRoutesCheckTheNodesRoutedToAgainstEveryNode(t *testing.T) {
+	nodes := []Node{
+		born(0, Node{Name: "linux1", PodCIDRs: []string{"10.245.0.0/24"}, InternalIPs: []string{"192.168.1.10"}}),
+		born(1, Node{Name: "linux2", PodCIDRs: []string{"10.245.1.0/24"}, InternalIPs: []string{"192.168.1.11"}}),
+		born(2, Node{Name: "win1", PodCIDRs: []string{"10.245.3.0/24"}, InternalIPs: []string{"192.168.1.31"}}),
+		born(9, Node{Name: "a", PodCIDRs: []string{"10.245.1.128/25"}, InternalIPs: []string{"192.168.1.66"}}),
+	}
+	got, dropped := Routes(nodes, map[string]bool{"win1": true, "a": true}, testCluster("linux1"))
+	if want := []Route{rt("10.245.3.0/24", "192.168.1.31")}; !slices.Equal(got, want) {
+		t.Errorf("Routes = %v, want %v: a route to the Windows worker and to no Linux node", got, want)
+	}
+	if len(dropped) != 1 || dropped[0].Node != "a" || !strings.Contains(dropped[0].Reason, "the pod range of node linux2") {
+		t.Errorf("dropped = %v, want node a for a range inside linux2's", dropped)
 	}
 }
 
 func TestFromNodeReadsTheRangesAndInternalAddresses(t *testing.T) {
 	n := &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{Name: "win1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "win1", CreationTimestamp: metav1.Date(2025, 1, 1, 0, 3, 0, 0, time.UTC)},
 		Spec:       corev1.NodeSpec{PodCIDR: "10.245.3.0/24"},
 		Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{
 			{Type: corev1.NodeHostName, Address: "win1"},
@@ -60,7 +150,7 @@ func TestFromNodeReadsTheRangesAndInternalAddresses(t *testing.T) {
 		}},
 	}
 	got := FromNode(n)
-	if got.Name != "win1" || !slices.Equal(got.PodCIDRs, []string{"10.245.3.0/24"}) || !slices.Equal(got.InternalIPs, []string{"192.168.1.31"}) {
+	if got.Name != "win1" || !got.Created.Equal(born(3, Node{}).Created) || !slices.Equal(got.PodCIDRs, []string{"10.245.3.0/24"}) || !slices.Equal(got.InternalIPs, []string{"192.168.1.31"}) {
 		t.Errorf("FromNode = %+v", got)
 	}
 	n.Spec.PodCIDRs = []string{"10.245.3.0/24", "fd00:245:3::/64"}
@@ -155,7 +245,9 @@ func TestSyncLeavesAForeignRouteInTheWayAndAddsTheRest(t *testing.T) {
 }
 
 type fakeSource struct {
-	nodes      []Node
+	// nodes are the nodes that match the reconciler's selector, and all the
+	// cluster's, when it has others.
+	nodes, all []Node
 	nodesErr   error
 	enabled    bool
 	enabledErr error
@@ -165,6 +257,9 @@ type fakeSource struct {
 
 func (f *fakeSource) Nodes(_ context.Context, selector string) ([]Node, error) {
 	f.selectors = append(f.selectors, selector)
+	if selector == "" && f.all != nil {
+		return f.all, f.nodesErr
+	}
 	return f.nodes, f.nodesErr
 }
 
@@ -174,13 +269,13 @@ func (f *fakeSource) Enabled(context.Context) (bool, error) {
 }
 
 func windowsNode(name, cidr, ip string) Node {
-	return Node{Name: name, PodCIDRs: []string{cidr}, InternalIPs: []string{ip}}
+	return born(5, Node{Name: name, PodCIDRs: []string{cidr}, InternalIPs: []string{ip}})
 }
 
 func TestReconcilerDoesNothingOnAClusterWithNoNodeToRouteTo(t *testing.T) {
 	src, table := &fakeSource{enabled: true}, &fakeTable{}
 	var out bytes.Buffer
-	r := &Reconciler{Self: "linux1", Selector: "kubernetes.io/os=windows", Source: src, Table: table, Out: &out}
+	r := &Reconciler{Cluster: testCluster("linux1"), Selector: "kubernetes.io/os=windows", Source: src, Table: table, Out: &out}
 	for range 5 {
 		r.report(r.pass(t.Context()))
 	}
@@ -201,7 +296,7 @@ func TestReconcilerDoesNothingOnAClusterWithNoNodeToRouteTo(t *testing.T) {
 func TestReconcilerFollowsNodesComingChangingAndGoing(t *testing.T) {
 	src, table := &fakeSource{enabled: true}, &fakeTable{}
 	var out bytes.Buffer
-	r := &Reconciler{Self: "linux1", Source: src, Table: table, Out: &out}
+	r := &Reconciler{Cluster: testCluster("linux1"), Source: src, Table: table, Out: &out}
 	step := func(nodes ...Node) {
 		t.Helper()
 		src.nodes = nodes
@@ -239,7 +334,7 @@ func TestReconcilerFollowsNodesComingChangingAndGoing(t *testing.T) {
 func TestReconcilerRemovesItsRoutesWhenTheClusterTurnsThemOff(t *testing.T) {
 	src := &fakeSource{enabled: true, nodes: []Node{windowsNode("win1", "10.245.3.0/24", "192.168.1.31")}}
 	table := &fakeTable{foreign: []Route{rt("10.99.0.0/16", "192.168.1.1")}}
-	r := &Reconciler{Source: src, Table: table, Out: &bytes.Buffer{}}
+	r := &Reconciler{Cluster: testCluster(""), Source: src, Table: table, Out: &bytes.Buffer{}}
 	if err := r.pass(t.Context()); err != nil || len(table.owned) != 1 {
 		t.Fatalf("pass: err %v, owned %v", err, table.owned)
 	}
@@ -260,7 +355,7 @@ func TestReconcilerChangesNothingWhenItCannotReadTheCluster(t *testing.T) {
 	} {
 		table := &fakeTable{owned: []Route{route}}
 		var out bytes.Buffer
-		r := &Reconciler{Source: src, Table: table, Out: &out}
+		r := &Reconciler{Cluster: testCluster(""), Source: src, Table: table, Out: &out}
 		r.report(r.pass(t.Context()))
 		r.report(r.pass(t.Context()))
 		if len(table.ops) != 0 || !slices.Equal(table.owned, []Route{route}) {
@@ -284,7 +379,7 @@ func TestReconcilerWaitsQuietlyForTheKubeletCredential(t *testing.T) {
 	}
 	table := &fakeTable{}
 	var out bytes.Buffer
-	r := &Reconciler{Source: src, Table: table, Out: &out}
+	r := &Reconciler{Cluster: testCluster(""), Source: src, Table: table, Out: &out}
 	r.report(r.pass(t.Context()))
 	if out.Len() != 0 || table.lists != 0 {
 		t.Errorf("before the kubelet bootstrapped the reconciler printed %q and read the table %d times", out.String(), table.lists)
@@ -390,28 +485,358 @@ func TestIPTableOwnsOnlyTheRoutesOfItsProtocol(t *testing.T) {
 	}
 }
 
-func TestOwnedFileRecordsForgetsAndIntersects(t *testing.T) {
-	f := ownedFile{path: filepath.Join(t.TempDir(), "node-routes.json")}
-	a, b := rt("10.245.2.0/24", "192.168.1.12"), rt("10.245.3.0/24", "192.168.1.13")
-	if got, err := f.load(); err != nil || got != nil {
-		t.Fatalf("a missing record loads as %v, %v", got, err)
+// fakeHost is a routing table that keeps a route per interface, as a Windows
+// host's does.
+type fakeHost struct {
+	routes  []hostRoute
+	nodeIf  uint64
+	ops     []string
+	failAdd error
+}
+
+func (f *fakeHost) list() ([]hostRoute, error)     { return slices.Clone(f.routes), nil }
+func (f *fakeHost) nodeInterface() (uint64, error) { return f.nodeIf, nil }
+
+func (f *fakeHost) create(r hostRoute) error {
+	if f.failAdd != nil {
+		return f.failAdd
 	}
-	for _, r := range []Route{a, b, a} {
-		if err := f.record(r); err != nil {
+	if slices.Contains(f.routes, r) {
+		return errRouteExists
+	}
+	f.routes = append(f.routes, r)
+	f.ops = append(f.ops, fmt.Sprintf("add %s on %d", r.Route, r.Interface))
+	return nil
+}
+
+func (f *fakeHost) remove(r hostRoute) error {
+	f.routes = slices.DeleteFunc(f.routes, func(o hostRoute) bool { return o == r })
+	f.ops = append(f.ops, fmt.Sprintf("del %s on %d", r.Route, r.Interface))
+	return nil
+}
+
+func on(r Route, iface uint64) hostRoute { return hostRoute{Route: r, Interface: iface} }
+
+func recorded(t *testing.T, host *fakeHost) (recordedTable, func() []hostRoute) {
+	t.Helper()
+	table := recordedTable{owned: ownedFile{path: filepath.Join(t.TempDir(), "node-routes.json")}, host: host}
+	return table, func() []hostRoute {
+		t.Helper()
+		got, err := table.owned.load()
+		if err != nil {
 			t.Fatal(err)
 		}
+		return got
 	}
-	if got, _ := f.load(); !slices.Equal(got, []Route{a, b}) {
-		t.Fatalf("recorded %v, want %v", got, []Route{a, b})
+}
+
+func TestRecordedTableAddsAndRemovesOnlyItsOwnRoutes(t *testing.T) {
+	a, b := rt("10.245.2.0/24", "192.168.1.12"), rt("10.245.3.0/24", "192.168.1.13")
+	foreign := on(rt("10.99.0.0/16", "192.168.1.1"), 7)
+	host := &fakeHost{nodeIf: 7, routes: []hostRoute{foreign}}
+	table, record := recorded(t, host)
+
+	if _, added, err := Sync(table, []Route{a, b}); err != nil || len(added) != 2 {
+		t.Fatalf("Sync added %v, %v", added, err)
 	}
-	table := []Route{b, rt("0.0.0.0/0", "192.168.1.1"), rt("10.245.2.0/24", "192.168.1.99")}
-	if got, err := f.present(table); err != nil || !slices.Equal(got, []Route{b}) {
-		t.Errorf("present = %v, %v; want only the recorded route the table still holds", got, err)
+	if want := []hostRoute{on(a, 7), on(b, 7)}; !slices.Equal(record(), want) {
+		t.Fatalf("the record holds %v, want each route with the interface it was created on: %v", record(), want)
 	}
-	if err := f.forget(a); err != nil {
+	if got, err := table.Owned(); err != nil || !slices.Equal(got, []Route{a, b}) {
+		t.Fatalf("Owned = %v, %v", got, err)
+	}
+	if removed, _, err := Sync(table, []Route{b}); err != nil || !slices.Equal(removed, []Route{a}) {
+		t.Fatalf("Sync removed %v, %v", removed, err)
+	}
+	if want := []hostRoute{foreign, on(b, 7)}; !slices.Equal(host.routes, want) {
+		t.Errorf("the table holds %v, want %v", host.routes, want)
+	}
+	if want := []hostRoute{on(b, 7)}; !slices.Equal(record(), want) {
+		t.Errorf("the record holds %v, want %v", record(), want)
+	}
+}
+
+// TestRecordedTableRefusesARouteItDidNotAdd: a route that is already in the
+// table when stratum comes to add it is someone else's, and is neither
+// recorded nor, later, removed.
+func TestRecordedTableRefusesARouteItDidNotAdd(t *testing.T) {
+	want := rt("10.245.3.0/24", "192.168.1.31")
+	for name, foreign := range map[string]hostRoute{
+		"the same route":             on(want, 7),
+		"one through another node":   on(rt("10.245.3.0/24", "192.168.1.99"), 7),
+		"one on another interface":   on(want, 9),
+		"one that needs no next hop": on(rt("10.245.3.0/24", "0.0.0.0"), 9),
+	} {
+		host := &fakeHost{nodeIf: 7, routes: []hostRoute{foreign}}
+		table, record := recorded(t, host)
+		_, added, err := Sync(table, []Route{want})
+		if err == nil || !strings.Contains(err.Error(), foreign.Route.String()+" that stratum did not add is in the way") ||
+			!strings.Contains(err.Error(), "spec.network.windowsNodeRoutes: false") {
+			t.Errorf("%s: Sync err = %v, want it to name the route in the way and the setting that turns the routes off", name, err)
+		}
+		if len(added) != 0 || len(host.ops) != 0 || len(record()) != 0 {
+			t.Errorf("%s: added %v, did %q and recorded %v, want nothing", name, added, host.ops, record())
+		}
+		if _, _, err := Sync(table, nil); err != nil || !slices.Equal(host.routes, []hostRoute{foreign}) {
+			t.Errorf("%s: with nothing wanted the table holds %v (err %v), want the foreign route kept", name, host.routes, err)
+		}
+	}
+
+	host := &fakeHost{nodeIf: 7, failAdd: errRouteExists}
+	table, record := recorded(t, host)
+	if _, _, err := Sync(table, []Route{want}); err == nil || !strings.Contains(err.Error(), "that stratum did not add is in the way") || len(record()) != 0 {
+		t.Errorf("a route that appeared as it was added: err %v with %v recorded, want it refused and not recorded", err, record())
+	}
+}
+
+// TestRecordedTableKeepsARouteItsRecordLists: a start that stopped after the
+// route was created finds it in the table and in the record, and it is still
+// stratum's.
+func TestRecordedTableKeepsARouteItsRecordLists(t *testing.T) {
+	want := rt("10.245.3.0/24", "192.168.1.31")
+	host := &fakeHost{nodeIf: 7, routes: []hostRoute{on(want, 7)}}
+	table, record := recorded(t, host)
+	if err := table.owned.save([]hostRoute{on(want, 7)}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := f.load(); !slices.Equal(got, []Route{b}) {
-		t.Errorf("after forgetting one the record holds %v", got)
+	if err := table.Add(want); err != nil {
+		t.Fatalf("Add of a recorded route that is in the table: %v", err)
+	}
+	if len(host.ops) != 0 || !slices.Equal(record(), []hostRoute{on(want, 7)}) {
+		t.Errorf("Add did %q and left the record %v", host.ops, record())
+	}
+	if removed, _, err := Sync(table, nil); err != nil || !slices.Equal(removed, []Route{want}) || len(host.routes) != 0 {
+		t.Errorf("Sync removed %v (err %v) and left %v, want the route removed as stratum's", removed, err, host.routes)
+	}
+}
+
+// TestRecordedTableRemovesOnlyTheRouteOnItsInterface: the same route on
+// another adapter is not the one stratum added.
+func TestRecordedTableRemovesOnlyTheRouteOnItsInterface(t *testing.T) {
+	r := rt("10.245.3.0/24", "192.168.1.31")
+	host := &fakeHost{nodeIf: 7}
+	table, _ := recorded(t, host)
+	if _, _, err := Sync(table, []Route{r}); err != nil {
+		t.Fatal(err)
+	}
+	host.routes = append(host.routes, on(r, 9))
+	// The node IP has moved to another adapter since: the record still says
+	// where the route is.
+	host.nodeIf = 11
+	if removed, _, err := Sync(table, nil); err != nil || !slices.Equal(removed, []Route{r}) {
+		t.Fatalf("Sync removed %v, %v", removed, err)
+	}
+	if want := []hostRoute{on(r, 9)}; !slices.Equal(host.routes, want) {
+		t.Errorf("the table holds %v, want the route on the other interface kept: %v", host.routes, want)
+	}
+}
+
+// TestRecordedTableReadsARecordWithoutInterfaces: a record written before
+// the interface was kept names routes on the interface that carries the node
+// IP.
+func TestRecordedTableReadsARecordWithoutInterfaces(t *testing.T) {
+	a, b := rt("10.245.2.0/24", "192.168.1.12"), rt("10.245.3.0/24", "192.168.1.13")
+	host := &fakeHost{nodeIf: 7, routes: []hostRoute{on(a, 7), on(b, 7), on(a, 9)}}
+	table, record := recorded(t, host)
+	old := `[{"dst":"10.245.2.0/24","via":"192.168.1.12"},{"dst":"10.245.3.0/24","via":"192.168.1.13"}]` + "\n"
+	if err := os.WriteFile(table.owned.path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := table.Owned(); err != nil || !slices.Equal(got, []Route{a, b}) {
+		t.Fatalf("Owned = %v, %v; want both recorded routes", got, err)
+	}
+	if removed, _, err := Sync(table, []Route{b}); err != nil || !slices.Equal(removed, []Route{a}) {
+		t.Fatalf("Sync removed %v, %v", removed, err)
+	}
+	if want := []hostRoute{on(b, 7), on(a, 9)}; !slices.Equal(host.routes, want) {
+		t.Errorf("the table holds %v, want %v: only the route on the node IP's interface removed", host.routes, want)
+	}
+	if got := record(); len(got) != 1 || got[0].Route != b {
+		t.Errorf("the record holds %v, want only %v", got, b)
+	}
+}
+
+// TestRecordedTableForgetsARouteThatIsGone: a recorded route someone removed
+// is forgotten, so the same route added later by someone else is theirs.
+func TestRecordedTableForgetsARouteThatIsGone(t *testing.T) {
+	r := rt("10.245.3.0/24", "192.168.1.31")
+	host := &fakeHost{nodeIf: 7}
+	table, record := recorded(t, host)
+	if _, _, err := Sync(table, []Route{r}); err != nil {
+		t.Fatal(err)
+	}
+	host.routes = nil
+	if _, _, err := Sync(table, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(record()) != 0 {
+		t.Fatalf("the record still holds %v after the route left the table and was no longer wanted", record())
+	}
+	host.routes, host.ops = []hostRoute{on(r, 7)}, nil
+	if got, err := table.Owned(); err != nil || len(got) != 0 {
+		t.Errorf("Owned = %v, %v; want a route someone else added since not to be stratum's", got, err)
+	}
+	if _, _, err := Sync(table, nil); err != nil || len(host.ops) != 0 || len(host.routes) != 1 {
+		t.Errorf("Sync did %q and left %v, want the foreign route untouched", host.ops, host.routes)
+	}
+}
+
+// TestReconcilerWarnsOnceOfANodeItRefuses: a node whose route is refused is
+// named once, and again only when the reason changes or it comes back.
+func TestReconcilerWarnsOnceOfANodeItRefuses(t *testing.T) {
+	good := windowsNode("win1", "10.245.3.0/24", "192.168.1.31")
+	rogue := func(cidr string) Node { return born(9, windowsNode("rogue", cidr, "192.168.1.66")) }
+	src, table := &fakeSource{enabled: true, nodes: []Node{good, rogue("0.0.0.0/0")}}, &fakeTable{}
+	var out bytes.Buffer
+	r := &Reconciler{Cluster: testCluster("linux1"), Source: src, Table: table, Out: &out}
+	pass := func() {
+		t.Helper()
+		r.report(r.pass(t.Context()))
+	}
+	pass()
+	pass()
+	if got := strings.Count(out.String(), "WARN: node routes: no route to node rogue: its pod range 0.0.0.0/0 is not a part of"); got != 1 {
+		t.Errorf("%d warnings over two passes, want one:\n%s", got, out.String())
+	}
+	if want := []Route{rt("10.245.3.0/24", "192.168.1.31")}; !slices.Equal(table.owned, want) {
+		t.Errorf("the table owns %v, want only %v", table.owned, want)
+	}
+	src.nodes[1] = rogue("10.245.3.0/25")
+	pass()
+	pass()
+	if got := strings.Count(out.String(), "no route to node rogue: its pod range 10.245.3.0/25 overlaps"); got != 1 {
+		t.Errorf("%d warnings of the changed reason, want one:\n%s", got, out.String())
+	}
+	src.nodes = []Node{good}
+	pass()
+	src.nodes = []Node{good, rogue("10.245.3.0/25")}
+	pass()
+	if got := strings.Count(out.String(), "no route to node rogue"); got != 3 {
+		t.Errorf("%d warnings in all, want a third when the node came back:\n%s", got, out.String())
+	}
+}
+
+// TestReconcilerReadsEveryNodeOnceThereIsOneToRouteTo: the nodes a Linux
+// node routes to are checked against the rest, which it reads only then.
+func TestReconcilerReadsEveryNodeOnceThereIsOneToRouteTo(t *testing.T) {
+	linux2 := born(1, Node{Name: "linux2", PodCIDRs: []string{"10.245.1.0/24"}, InternalIPs: []string{"192.168.1.11"}})
+	win1 := windowsNode("win1", "10.245.3.0/24", "192.168.1.31")
+	rogue := born(9, windowsNode("a", "10.245.1.128/25", "192.168.1.66"))
+	src, table := &fakeSource{enabled: true}, &fakeTable{}
+	var out bytes.Buffer
+	r := &Reconciler{Cluster: testCluster("linux1"), Selector: "kubernetes.io/os=windows", Source: src, Table: table, Out: &out}
+	if err := r.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"kubernetes.io/os=windows"}; !slices.Equal(src.selectors, want) {
+		t.Fatalf("with no Windows worker the Nodes were listed as %q, want only the selected ones", src.selectors)
+	}
+	src.nodes, src.all = []Node{win1, rogue}, []Node{linux2, win1, rogue}
+	if err := r.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []Route{rt("10.245.3.0/24", "192.168.1.31")}; !slices.Equal(table.owned, want) {
+		t.Errorf("the table owns %v, want %v", table.owned, want)
+	}
+	if !strings.Contains(out.String(), "no route to node a: its pod range 10.245.1.128/25 overlaps 10.245.1.0/24, the pod range of node linux2") {
+		t.Errorf("the log does not name the node that claimed a part of a Linux node's range:\n%s", out.String())
+	}
+}
+
+// TestReconcilerSaysTheGrantComesWithTheOperator: a cluster without the
+// operator has no grant for the setting, and a bare "forbidden" does not say
+// so.
+func TestReconcilerSaysTheGrantComesWithTheOperator(t *testing.T) {
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "stratum-node-routes", errors.New("no grant"))
+	src := &fakeSource{enabledErr: forbidden, nodes: []Node{windowsNode("win1", "10.245.3.0/24", "192.168.1.31")}}
+	table := &fakeTable{}
+	err := (&Reconciler{Cluster: testCluster(""), Source: src, Table: table, Out: &bytes.Buffer{}}).pass(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "spec.operator") || !strings.Contains(err.Error(), "forbidden") {
+		t.Errorf("pass = %v, want the forbidden read explained by the operator being off", err)
+	}
+	if len(table.ops) != 0 {
+		t.Errorf("the reconciler did %q without the setting", table.ops)
+	}
+}
+
+// TestReconcilerPollsSeldomWithNothingToRouteTo: every Linux node of a
+// cluster without a Windows worker would otherwise list the Nodes at the
+// short interval for ever.
+func TestReconcilerPollsSeldomWithNothingToRouteTo(t *testing.T) {
+	src, table := &fakeSource{enabled: true}, &fakeTable{}
+	r := &Reconciler{Cluster: testCluster("linux1"), Source: src, Table: table, Out: &bytes.Buffer{},
+		Interval: 20 * time.Second, IdleInterval: 2 * time.Minute}
+	if got := r.wait(); got != 20*time.Second {
+		t.Errorf("before the first pass settled the wait is %v, want the short interval", got)
+	}
+	if err := r.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	spread := map[time.Duration]bool{}
+	for range 50 {
+		got := r.wait()
+		if got < 2*time.Minute || got > 2*time.Minute+24*time.Second {
+			t.Fatalf("with nothing to route to the wait is %v, want two minutes and up to a fifth more", got)
+		}
+		spread[got] = true
+	}
+	if len(spread) < 2 {
+		t.Error("the idle wait has no jitter: every node would list the Nodes at once")
+	}
+	src.nodes = []Node{windowsNode("win1", "10.245.3.0/24", "192.168.1.31")}
+	src.enabledErr = errors.New("connection refused")
+	_ = r.pass(t.Context())
+	if got := r.wait(); got != 20*time.Second {
+		t.Errorf("with a node to route to and a pass that failed the wait is %v, want the short interval", got)
+	}
+	src.enabledErr = nil
+	if err := r.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.wait(); got != 20*time.Second {
+		t.Errorf("with a route kept the wait is %v, want the short interval", got)
+	}
+	src.enabled = false
+	if err := r.pass(t.Context()); err != nil || len(table.owned) != 0 {
+		t.Fatalf("with the routes off: err %v, owned %v", err, table.owned)
+	}
+	if got := r.wait(); got != 20*time.Second {
+		t.Errorf("with the routes off and a node they would lead to the wait is %v, want the short interval: the setting is followed promptly", got)
+	}
+}
+
+// TestReconcilerSettlesOnAHostWithoutTheRouteTool: a Linux node without
+// iproute2 has no route of stratum's, and with no Windows worker has nothing
+// to warn of.
+func TestReconcilerSettlesOnAHostWithoutTheRouteTool(t *testing.T) {
+	noTool := fmt.Errorf("ip -4 route show proto 173: %w", errNoRouteTool)
+	src, table := &fakeSource{enabled: true}, &fakeTable{listErr: noTool}
+	var out bytes.Buffer
+	r := &Reconciler{Cluster: testCluster("linux1"), Source: src, Table: table, Out: &out, Interval: time.Second, IdleInterval: time.Minute}
+	r.report(r.pass(t.Context()))
+	r.report(r.pass(t.Context()))
+	if out.Len() != 0 || table.lists != 1 || r.wait() < time.Minute {
+		t.Errorf("without the tool and with nothing to route to: printed %q, read the table %d times, next wait %v; want silence, one read and the idle wait",
+			out.String(), table.lists, r.wait())
+	}
+	src.nodes = []Node{windowsNode("win1", "10.245.3.0/24", "192.168.1.31")}
+	r.report(r.pass(t.Context()))
+	if !strings.Contains(out.String(), "WARN") {
+		t.Errorf("with a node to route to the missing tool was not reported:\n%s", out.String())
+	}
+}
+
+func TestReportSaysNothingOfAPassTheRunsEndCutShort(t *testing.T) {
+	var out bytes.Buffer
+	r := &Reconciler{Out: &out}
+	r.report(errors.New("connection refused"))
+	out.Reset()
+	r.report(fmt.Errorf("list the cluster's nodes: %w", context.Canceled))
+	if out.Len() != 0 {
+		t.Errorf("a cancelled pass printed %q", out.String())
+	}
+	r.report(nil)
+	if !strings.Contains(out.String(), "reconciled again") {
+		t.Errorf("the pass after it did not report the recovery:\n%s", out.String())
 	}
 }

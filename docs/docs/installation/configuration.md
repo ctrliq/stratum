@@ -538,9 +538,10 @@ then run the join again.
 
 On every later start a node uses its recorded ranges. If the file names
 different ones, the node ignores them and logs a warning that changing them
-needs a cluster rebuild. The `--pod-cidr`, `--service-cidr` and
-`--cluster-domain` flags belong only to `--worker`; a control plane given one
-stops and asks you to set the corresponding field in `spec.network` instead.
+needs a cluster rebuild. The `--pod-cidr`, `--service-cidr`,
+`--cluster-domain` and `--routing-mode` flags belong only to `--worker`; a
+control plane given one stops and asks you to set the corresponding field in
+`spec.network` instead.
 See [Network configuration](../networking-storage/index.md#network-configuration).
 
 The cluster domain is recorded the same way. A file that names a different

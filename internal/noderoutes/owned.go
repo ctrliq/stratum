@@ -11,16 +11,41 @@ import (
 	"github.com/ctrliq/stratum/internal/atomicfile"
 )
 
-// ownedFile records the routes this package added on a host whose routing
-// table has nowhere to mark them: Windows keeps no protocol number of the
-// caller's choosing with a route. A route is recorded before it is added and
+// hostRoute is a route as a host that keeps one per interface holds it.
+// Interface identifies the interface the route leaves by, and is never zero
+// for a route in the table.
+type hostRoute struct {
+	Route
+	Interface uint64 `json:"interface,omitempty"`
+}
+
+// hostRoutes is a routing table that has nowhere to mark a route as this
+// package's: Windows keeps no protocol number of the caller's choosing with a
+// route.
+type hostRoutes interface {
+	// list is the table's IPv4 routes.
+	list() ([]hostRoute, error)
+	// nodeInterface identifies the interface that carries the node IP, which
+	// routes to other nodes leave by.
+	nodeInterface() (uint64, error)
+	// create adds a route, and fails with errRouteExists when the table
+	// already holds it.
+	create(hostRoute) error
+	// remove takes a route out. One that is not there is not an error.
+	remove(hostRoute) error
+}
+
+var errRouteExists = errors.New("the route already exists")
+
+// ownedFile records the routes this package added on such a host, each with
+// the interface it was created on. A route is recorded before it is added and
 // forgotten after it is removed, so a stop in between leaves a record without
 // a route, never a route without a record.
 type ownedFile struct {
 	path string
 }
 
-func (f ownedFile) load() ([]Route, error) {
+func (f ownedFile) load() ([]hostRoute, error) {
 	b, err := os.ReadFile(f.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -28,14 +53,14 @@ func (f ownedFile) load() ([]Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	var routes []Route
+	var routes []hostRoute
 	if err := json.Unmarshal(b, &routes); err != nil {
 		return nil, fmt.Errorf("%s: %w", f.path, err)
 	}
 	return routes, nil
 }
 
-func (f ownedFile) save(routes []Route) error {
+func (f ownedFile) save(routes []hostRoute) error {
 	b, err := json.Marshal(routes)
 	if err != nil {
 		return err
@@ -43,28 +68,141 @@ func (f ownedFile) save(routes []Route) error {
 	return atomicfile.WriteFile(f.path, append(b, '\n'), 0o600)
 }
 
-// record adds r to the file, and forget takes it out.
-func (f ownedFile) record(r Route) error {
-	routes, err := f.load()
-	if err != nil || slices.Contains(routes, r) {
-		return err
-	}
-	return f.save(append(routes, r))
+// recordedTable is the Table of a host whose routes are told apart by the
+// record of the ones this package added.
+type recordedTable struct {
+	owned ownedFile
+	host  hostRoutes
 }
 
-func (f ownedFile) forget(r Route) error {
-	routes, err := f.load()
-	if err != nil || !slices.Contains(routes, r) {
-		return err
-	}
-	return f.save(slices.DeleteFunc(routes, func(o Route) bool { return o == r }))
-}
-
-// present is the recorded routes that are also in table, the host's routes.
-func (f ownedFile) present(table []Route) ([]Route, error) {
-	routes, err := f.load()
+// load reads the record. An entry without an interface was written before
+// the interface was recorded, when every route was created on the interface
+// that carries the node IP: it is read as on that one.
+func (t recordedTable) load() ([]hostRoute, error) {
+	routes, err := t.owned.load()
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(routes, func(r Route) bool { return !slices.Contains(table, r) }), nil
+	var nodeIf uint64
+	for i := range routes {
+		if routes[i].Interface != 0 {
+			continue
+		}
+		if nodeIf == 0 {
+			if nodeIf, err = t.host.nodeInterface(); err != nil {
+				return nil, err
+			}
+		}
+		routes[i].Interface = nodeIf
+	}
+	return routes, nil
+}
+
+// Owned lists the recorded routes the table still holds, and forgets the
+// rest: a route that went without this package removing it is no longer this
+// package's, and one like it that appears later is someone else's.
+func (t recordedTable) Owned() ([]Route, error) {
+	recorded, err := t.load()
+	if err != nil || len(recorded) == 0 {
+		return nil, err
+	}
+	table, err := t.host.list()
+	if err != nil {
+		return nil, err
+	}
+	present := slices.DeleteFunc(slices.Clone(recorded), func(r hostRoute) bool { return !slices.Contains(table, r) })
+	if len(present) != len(recorded) {
+		if err := t.owned.save(present); err != nil {
+			return nil, err
+		}
+	}
+	routes := make([]Route, 0, len(present))
+	for _, r := range present {
+		if !slices.Contains(routes, r.Route) {
+			routes = append(routes, r.Route)
+		}
+	}
+	return routes, nil
+}
+
+// Add records the route on the interface that carries the node IP, then
+// creates it. A route to the range that is already there is someone else's,
+// unless the record lists that very route: then a start that stopped between
+// the record and the answer created it, and it is kept.
+func (t recordedTable) Add(r Route) error {
+	nodeIf, err := t.host.nodeInterface()
+	if err != nil {
+		return err
+	}
+	recorded, err := t.load()
+	if err != nil {
+		return err
+	}
+	table, err := t.host.list()
+	if err != nil {
+		return err
+	}
+	want := hostRoute{Route: r, Interface: nodeIf}
+	for _, have := range table {
+		if have.Dst != r.Dst || slices.Contains(recorded, have) {
+			continue
+		}
+		return inTheWay(have)
+	}
+	if !slices.Contains(recorded, want) {
+		recorded = append(recorded, want)
+	}
+	// Saved even when nothing was appended: an entry read without its
+	// interface is written back with it.
+	if err := t.owned.save(recorded); err != nil {
+		return err
+	}
+	if slices.Contains(table, want) {
+		return nil
+	}
+	err = t.host.create(want)
+	if err == nil {
+		return nil
+	}
+	if ferr := t.forget(recorded, want); ferr != nil {
+		return errors.Join(err, ferr)
+	}
+	if errors.Is(err, errRouteExists) {
+		return inTheWay(want)
+	}
+	return err
+}
+
+// Delete removes the route from the interface it was recorded on, and no
+// other: a route to the same range through the same node on another
+// interface is not this package's.
+func (t recordedTable) Delete(r Route) error {
+	recorded, err := t.load()
+	if err != nil {
+		return err
+	}
+	for _, have := range slices.Clone(recorded) {
+		if have.Route != r {
+			continue
+		}
+		if err := t.host.remove(have); err != nil {
+			return err
+		}
+		if err := t.forget(recorded, have); err != nil {
+			return err
+		}
+		recorded = slices.DeleteFunc(recorded, func(o hostRoute) bool { return o == have })
+	}
+	return nil
+}
+
+func (t recordedTable) forget(recorded []hostRoute, r hostRoute) error {
+	return t.owned.save(slices.DeleteFunc(slices.Clone(recorded), func(o hostRoute) bool { return o == r }))
+}
+
+// inTheWay is the refusal of a route this package did not add, in the words
+// the Linux table refuses one with.
+func inTheWay(have hostRoute) error {
+	return fmt.Errorf("the route %s that stratum did not add is in the way; remove it, or set "+
+		"spec.network.windowsNodeRoutes: false if the network routes pod ranges itself", have.Route)
 }

@@ -158,9 +158,15 @@ SANDBOX_IMAGE := $(shell tools/mirror-images.sh --list | grep '/pause:' | sed 's
 
 # A Windows node's pause image is the upstream one, unmirrored: its base layers
 # are Microsoft's, which Stratum does not redistribute, so the node pulls it
-# (through a registries.yaml mirror, where one is set). The tag is the pinned
-# one, taken from SANDBOX_IMAGE so the image list stays its only source.
-WINDOWS_SANDBOX_IMAGE := registry.k8s.io/pause:$(lastword $(subst :, ,$(SANDBOX_IMAGE)))
+# (through a registries.yaml mirror, where one is set). It is the upstream
+# side of the pair SANDBOX_IMAGE is the mirrored side of, so the image list
+# stays its only source, and it keeps the digest: nothing imports this image
+# by name, and a pull by tag alone would run whatever the tag names that day.
+# The pin is the image index, which carries the Windows variants.
+WINDOWS_SANDBOX_IMAGE := $(shell tools/mirror-images.sh --pairs | grep '/pause:' | cut -d' ' -f1)
+ifeq ($(findstring @sha256:,$(WINDOWS_SANDBOX_IMAGE)),)
+$(error WINDOWS_SANDBOX_IMAGE "$(WINDOWS_SANDBOX_IMAGE)" carries no digest: the pause pin in build/images.txt must be <ref>:<tag>@sha256:<digest>)
+endif
 
 # etcd's image tag carries registry.k8s.io's image-build revision suffix
 # (the "-N"), which only build/images.txt knows; derive it from the pin the

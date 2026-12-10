@@ -103,33 +103,39 @@ func sameCIDR(a, b string) bool {
 	return errA == nil && errB == nil && pa.Masked() == pb.Masked()
 }
 
-// ensureNetwork returns the network named as want is, creating it when the
-// host has none. One of that name that is not what want describes was made
-// for a pod range the node no longer has, and is replaced.
-func ensureNetwork(h hns, want hnsNetwork) (hnsNetwork, bool, error) {
+// findNetwork returns the network named as want is, when the host has it.
+// One of that name that is not what want describes was made for a pod range
+// the node no longer has, and is removed: removed then says so.
+func findNetwork(h hns, want hnsNetwork) (found hnsNetwork, ok, removed bool, err error) {
 	var all []hnsNetwork
 	if err := request(h, "GET", "/networks", nil, &all); err != nil {
-		return hnsNetwork{}, false, err
+		return hnsNetwork{}, false, false, err
 	}
 	for _, n := range all {
 		if n.Name != want.Name {
 			continue
 		}
 		if networkMatches(n, want) {
-			return n, false, nil
+			return n, true, removed, nil
 		}
 		if err := request(h, "DELETE", "/networks/"+n.ID, nil, nil); err != nil {
-			return hnsNetwork{}, false, fmt.Errorf("remove the %s network of another pod range: %w", n.Name, err)
+			return hnsNetwork{}, false, removed, fmt.Errorf("remove the %s network of another pod range: %w", n.Name, err)
 		}
+		removed = true
 	}
+	return hnsNetwork{}, false, removed, nil
+}
+
+// createNetwork creates the network want describes.
+func createNetwork(h hns, want hnsNetwork) (hnsNetwork, error) {
 	var created hnsNetwork
 	if err := request(h, "POST", "/networks", want, &created); err != nil {
-		return hnsNetwork{}, false, err
+		return hnsNetwork{}, err
 	}
 	if created.ID == "" {
-		return hnsNetwork{}, false, fmt.Errorf("HNS created the %s network without naming its ID", want.Name)
+		return hnsNetwork{}, fmt.Errorf("HNS created the %s network without naming its ID", want.Name)
 	}
-	return created, true, nil
+	return created, nil
 }
 
 // ensureHostEndpoint returns the host's endpoint on the network, creating it

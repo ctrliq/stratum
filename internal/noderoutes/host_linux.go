@@ -26,6 +26,9 @@ func runIP(args ...string) (string, error) {
 	if errors.As(err, &failed) {
 		return string(out), fmt.Errorf("ip %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(failed.Stderr)))
 	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return string(out), fmt.Errorf("ip %s: %w: %w", strings.Join(args, " "), errNoRouteTool, err)
+	}
 	if err != nil {
 		return string(out), fmt.Errorf("ip %s: %w", strings.Join(args, " "), err)
 	}

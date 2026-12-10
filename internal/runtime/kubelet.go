@@ -272,6 +272,17 @@ func ClusterDNSIP(st *nodestate.NodeState) (string, error) {
 	return netcfg.Default().DNSIPv4, nil
 }
 
+// IPv4Network is the cluster's IPv4 pod and service ranges as st records
+// them. A worker records the cluster's ranges only when its join line gave
+// them, and is on the defaults otherwise.
+func IPv4Network(st *nodestate.NodeState) (netcfg.Config, error) {
+	netc, err := netcfg.WithDefaults(netcfg.IPv4Of(st.PodCIDR), netcfg.IPv4Of(st.ServiceCIDR))
+	if err != nil {
+		return netcfg.Config{}, fmt.Errorf("this node's saved pod and service ranges: %w", err)
+	}
+	return netc, nil
+}
+
 // WriteKubeletConfig renders kubelet.conf alone.
 func WriteKubeletConfig(st *nodestate.NodeState) error { return writeKubeletConfig(st) }
 

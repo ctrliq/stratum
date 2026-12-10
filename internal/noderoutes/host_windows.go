@@ -5,7 +5,6 @@ package noderoutes
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"path/filepath"
 	"unsafe"
@@ -31,12 +30,16 @@ var (
 // at each change: creating the pod network moves the address to a virtual
 // adapter.
 func HostTable(nodeIP string) Table {
-	return &winTable{nodeIP: nodeIP, owned: ownedFile{path: filepath.Join(version.RunDir, "node-routes.json")}}
+	return recordedTable{
+		owned: ownedFile{path: filepath.Join(version.RunDir, "node-routes.json")},
+		host:  winRoutes{nodeIP: nodeIP},
+	}
 }
 
-type winTable struct {
+// winRoutes is the host's IPv4 routes. A route's interface is identified by
+// its LUID, which the host keeps for an adapter across restarts.
+type winRoutes struct {
 	nodeIP string
-	owned  ownedFile
 }
 
 // sockaddr4 and addr4 convert between an IPv4 address and the SOCKADDR_INET
@@ -66,88 +69,77 @@ func rows() ([]windows.MibIpForwardRow2, error) {
 	return append([]windows.MibIpForwardRow2(nil), table.Rows()...), nil
 }
 
-func rowRoute(row *windows.MibIpForwardRow2) (Route, bool) {
+func rowRoute(row *windows.MibIpForwardRow2) (hostRoute, bool) {
 	dst, ok := addr4(&row.DestinationPrefix.Prefix)
 	if !ok {
-		return Route{}, false
+		return hostRoute{}, false
 	}
 	via, ok := addr4(&row.NextHop)
 	if !ok {
-		return Route{}, false
+		return hostRoute{}, false
 	}
-	return Route{Dst: netip.PrefixFrom(dst, int(row.DestinationPrefix.PrefixLength)), Via: via}, true
+	return hostRoute{
+		Route:     Route{Dst: netip.PrefixFrom(dst, int(row.DestinationPrefix.PrefixLength)), Via: via},
+		Interface: row.InterfaceLuid,
+	}, true
 }
 
-func (t *winTable) Owned() ([]Route, error) {
+func (winRoutes) list() ([]hostRoute, error) {
 	all, err := rows()
 	if err != nil {
 		return nil, err
 	}
-	var table []Route
+	var table []hostRoute
 	for i := range all {
 		if r, ok := rowRoute(&all[i]); ok {
 			table = append(table, r)
 		}
 	}
-	return t.owned.present(table)
+	return table, nil
 }
 
-// interfaceIndex is the index of the interface that carries ip.
-func interfaceIndex(ip string) (uint32, error) {
-	want, err := netip.ParseAddr(ip)
+// nodeInterface is the LUID of the interface that carries the node IP.
+func (t winRoutes) nodeInterface() (uint64, error) {
+	want, err := netip.ParseAddr(t.nodeIP)
 	if err != nil {
-		return 0, fmt.Errorf("node IP %q: %w", ip, err)
+		return 0, fmt.Errorf("node IP %q: %w", t.nodeIP, err)
 	}
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return 0, err
+	var table *windows.MibUnicastIpAddressTable
+	if err := windows.GetUnicastIpAddressTable(windows.AF_INET, &table); err != nil {
+		return 0, fmt.Errorf("GetUnicastIpAddressTable: %w", err)
 	}
-	for _, ifc := range ifaces {
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			if n, ok := a.(*net.IPNet); ok {
-				if got, ok := netip.AddrFromSlice(n.IP); ok && got.Unmap() == want {
-					return uint32(ifc.Index), nil
-				}
-			}
+	defer windows.FreeMibTable(unsafe.Pointer(table))
+	addrs := unsafe.Slice(&table.Table[0], table.NumEntries)
+	for i := range addrs {
+		row := &addrs[i]
+		if got, ok := addr4((*windows.RawSockaddrInet)(unsafe.Pointer(&row.Address))); ok && got == want && row.InterfaceLuid != 0 {
+			return row.InterfaceLuid, nil
 		}
 	}
-	return 0, fmt.Errorf("no interface carries the node IP %s", ip)
+	return 0, fmt.Errorf("no interface carries the node IP %s", t.nodeIP)
 }
 
-// Add records the route, then creates it. A route to the same range through
-// the same node that is already there is what this would create, and is kept
-// as this package's.
-func (t *winTable) Add(r Route) error {
-	index, err := interfaceIndex(t.nodeIP)
-	if err != nil {
-		return err
-	}
-	if err := t.owned.record(r); err != nil {
-		return err
-	}
+func (winRoutes) create(r hostRoute) error {
 	var row windows.MibIpForwardRow2
 	procInitializeIpForwardEntry.Call(uintptr(unsafe.Pointer(&row)))
-	row.InterfaceIndex = index
+	row.InterfaceLuid = r.Interface
 	row.DestinationPrefix.Prefix = sockaddr4(r.Dst.Addr())
 	row.DestinationPrefix.PrefixLength = uint8(r.Dst.Bits())
 	row.NextHop = sockaddr4(r.Via)
 	row.Protocol = windows.MIB_IPPROTO_NETMGMT
 	if code, _, _ := procCreateIpForwardEntry2.Call(uintptr(unsafe.Pointer(&row))); code != 0 {
-		if err := windows.Errno(code); !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
-			_ = t.owned.forget(r)
-			return fmt.Errorf("CreateIpForwardEntry2: %w", err)
+		err := windows.Errno(code)
+		if errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
+			return fmt.Errorf("CreateIpForwardEntry2: %w: %w", errRouteExists, err)
 		}
+		return fmt.Errorf("CreateIpForwardEntry2: %w", err)
 	}
 	return nil
 }
 
-// Delete removes every row of the route, whichever interface it left by, and
-// then its record.
-func (t *winTable) Delete(r Route) error {
+// remove deletes the row of the route on its interface. The row is the
+// table's own, so the API is given every field it matches on.
+func (winRoutes) remove(r hostRoute) error {
 	all, err := rows()
 	if err != nil {
 		return err
@@ -162,5 +154,5 @@ func (t *winTable) Delete(r Route) error {
 			}
 		}
 	}
-	return t.owned.forget(r)
+	return nil
 }

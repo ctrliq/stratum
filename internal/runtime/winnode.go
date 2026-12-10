@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
-	"github.com/ctrliq/stratum/internal/netcfg"
 	"github.com/ctrliq/stratum/internal/nodestate"
 	"github.com/ctrliq/stratum/internal/pki"
 	"github.com/ctrliq/stratum/internal/version"
@@ -23,12 +22,12 @@ const (
 )
 
 // WindowsSandboxImage is the pause image a Windows node's pod sandboxes start
-// from: the upstream image, at the version build/images.txt pins, which
-// carries a Windows variant. A Windows node pulls it when its first pod
-// starts, through any mirror registries.yaml names for its registry: the
-// payload carries no Windows image, since its base layers are Microsoft's and
-// not Stratum's to redistribute. Stamped by the Makefile.
-var WindowsSandboxImage = "registry.k8s.io/pause:unknown"
+// from: the upstream image, at the version and digest build/images.txt pins,
+// whose index carries a Windows variant. A Windows node pulls it when its
+// first pod starts, through any mirror registries.yaml names for its
+// registry: the payload carries no Windows image, since its base layers are
+// Microsoft's and not Stratum's to redistribute. Stamped by the Makefile.
+var WindowsSandboxImage = "registry.k8s.io/pause:unknown@sha256:unknown"
 
 // WindowsContainerd is what a Windows node's containerd config is rendered
 // from. Every field is a path or a name on the node.
@@ -227,9 +226,9 @@ func KubeProxyConfigPath() string { return filepath.Join(version.K8sConfDir, "ku
 // kube-proxy runs with the kubelet's credential: a Windows node holds no
 // other, and the cluster grants every node the proxier's role.
 func WriteWindowsKubeProxyConfig(st *nodestate.NodeState, networkName string) error {
-	netc, err := netcfg.WithDefaults(netcfg.IPv4Of(st.PodCIDR), netcfg.IPv4Of(st.ServiceCIDR))
+	netc, err := IPv4Network(st)
 	if err != nil {
-		return fmt.Errorf("this node's saved pod and service ranges: %w", err)
+		return err
 	}
 	conf := RenderWindowsKubeProxy(WindowsKubeProxy{
 		Kubeconfig:  filepath.Join(version.KubeconfigDir, "kubelet.kubeconfig"),

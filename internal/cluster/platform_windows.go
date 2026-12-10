@@ -12,7 +12,6 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/ctrliq/stratum/internal/netcfg"
 	"github.com/ctrliq/stratum/internal/runtime"
 	"github.com/ctrliq/stratum/internal/supervisor"
 	"github.com/ctrliq/stratum/internal/version"
@@ -44,7 +43,7 @@ func podNetworkTask(st *NodeState) func(context.Context) {
 	return func(ctx context.Context) {
 		s, err := podNetworkSettings(st)
 		if err == nil {
-			err = winnet.Run(ctx, s, os.Stdout)
+			err = winnet.Run(ctx, s, os.Stderr)
 		}
 		if err != nil {
 			if ctx.Err() == nil {
@@ -56,9 +55,7 @@ func podNetworkTask(st *NodeState) func(context.Context) {
 	}
 }
 
-// podNetworkSettings is what st says of the node's pod network. A worker
-// records the cluster's ranges only when its join line gave them, and runs on
-// the defaults otherwise.
+// podNetworkSettings is what st says of the node's pod network.
 func podNetworkSettings(st *NodeState) (winnet.Settings, error) {
 	nodeIP, err := netip.ParseAddr(st.NodeIP)
 	if err != nil {
@@ -68,9 +65,9 @@ func podNetworkSettings(st *NodeState) (winnet.Settings, error) {
 	if err != nil {
 		return winnet.Settings{}, err
 	}
-	netc, err := netcfg.WithDefaults(netcfg.IPv4Of(st.PodCIDR), netcfg.IPv4Of(st.ServiceCIDR))
+	netc, err := runtime.IPv4Network(st)
 	if err != nil {
-		return winnet.Settings{}, fmt.Errorf("this node's saved pod and service ranges: %w", err)
+		return winnet.Settings{}, err
 	}
 	return winnet.Settings{
 		NodeName:       st.NodeName(),

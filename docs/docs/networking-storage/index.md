@@ -620,13 +620,25 @@ other's pods through host routes:
 
 Each node adds and removes its own routes as nodes join and leave, and leaves
 every route it did not add alone. On a Linux node, the routes it added carry
-protocol number 173: `ip route show proto 173` lists them.
+protocol number 173: `ip route show proto 173` lists them. A node with no
+other node to route to looks for one every two minutes, so the first Windows
+worker's pods can wait that long for the other nodes' routes.
+
+A node adds a route only to a range that is a part of the cluster's pod range,
+that overlaps no range of a node created earlier, and that holds no node's
+address. A node that gets no route is named in a `WARN: node routes` line in
+the log of each node that refused it.
 
 Pod traffic to and from a Windows worker is not encapsulated, so a Windows
 worker joins only a cluster with `routingMode: native` in
 [Cilium settings](#cilium-settings), whose `ipv4NativeRoutingCIDR` contains the
 pod range. `stratum token create` then prints `--routing-mode native` on the
 worker join line, and a Windows worker refuses a join line without it.
+
+Windows workers need the operator. It applies the grants a Windows worker's
+kube-proxy and every node's routes read the cluster with, so a cluster with
+`spec.operator: false` runs no Windows worker, and refuses a config file that
+sets `windowsNodeRoutes`.
 
 The host routes need the nodes on one L2 segment. Where the network routes pod
 ranges itself, such as a cloud route table or BGP, turn them off:
