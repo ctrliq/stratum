@@ -21,14 +21,6 @@ const (
 	windowsRuntimeType = "io.containerd.runhcs.v1"
 )
 
-// WindowsSandboxImage is the pause image a Windows node's pod sandboxes start
-// from: the upstream image, at the version and digest build/images.txt pins,
-// whose index carries a Windows variant. A Windows node pulls it when its
-// first pod starts, through any mirror registries.yaml names for its
-// registry: the payload carries no Windows image, since its base layers are
-// Microsoft's and not Stratum's to redistribute. Stamped by the Makefile.
-var WindowsSandboxImage = "registry.k8s.io/pause:unknown@sha256:unknown"
-
 // WindowsContainerd is what a Windows node's containerd config is rendered
 // from. Every field is a path or a name on the node.
 type WindowsContainerd struct {
@@ -88,7 +80,7 @@ func windowsContainerd() WindowsContainerd {
 		State:              version.ContainerdStateDir,
 		Address:            version.ContainerdAddress,
 		OptDir:             filepath.Join(version.DataDir, "containerd-opt"),
-		SandboxImage:       WindowsSandboxImage,
+		SandboxImage:       version.WindowsSandboxImage,
 		RegistryConfigPath: version.CertsDir,
 		CNIBinDir:          version.BinDir,
 		CNIConfDir:         version.WindowsCNIConfDir(),

@@ -6,6 +6,8 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"sigs.k8s.io/yaml"
+
+	"github.com/ctrliq/stratum/internal/version"
 )
 
 func windowsContainerdFixture() WindowsContainerd {
@@ -304,16 +306,16 @@ func TestWindowsKubeProxyConfigReadsAsKubeProxyReadsIt(t *testing.T) {
 // whose image has no Windows variant, and by digest: the node pulls it over
 // the network, where a tag alone names whatever the registry says it does.
 func TestWindowsSandboxImageIsUpstreamAndNotThePayloads(t *testing.T) {
-	if got := windowsContainerd().SandboxImage; got != WindowsSandboxImage {
-		t.Errorf("a Windows node's sandbox image is %q, want WindowsSandboxImage %q", got, WindowsSandboxImage)
+	if got := windowsContainerd().SandboxImage; got != version.WindowsSandboxImage {
+		t.Errorf("a Windows node's sandbox image is %q, want version.WindowsSandboxImage %q", got, version.WindowsSandboxImage)
 	}
-	if !strings.HasPrefix(WindowsSandboxImage, "registry.k8s.io/pause:") {
-		t.Errorf("WindowsSandboxImage = %q, want the upstream pause image", WindowsSandboxImage)
+	if !strings.HasPrefix(version.WindowsSandboxImage, "registry.k8s.io/pause:") {
+		t.Errorf("version.WindowsSandboxImage = %q, want the upstream pause image", version.WindowsSandboxImage)
 	}
-	if tag, digest, ok := strings.Cut(strings.TrimPrefix(WindowsSandboxImage, "registry.k8s.io/pause:"), "@sha256:"); !ok || tag == "" || digest == "" {
-		t.Errorf("WindowsSandboxImage = %q, want the pinned tag and its digest, as <tag>@sha256:<digest>", WindowsSandboxImage)
+	if tag, digest, ok := strings.Cut(strings.TrimPrefix(version.WindowsSandboxImage, "registry.k8s.io/pause:"), "@sha256:"); !ok || tag == "" || digest == "" {
+		t.Errorf("version.WindowsSandboxImage = %q, want the pinned tag and its digest, as <tag>@sha256:<digest>", version.WindowsSandboxImage)
 	}
-	if WindowsSandboxImage == SandboxImage {
+	if version.WindowsSandboxImage == SandboxImage {
 		t.Error("a Windows node would start its sandboxes from the Linux payload's pause image")
 	}
 }
