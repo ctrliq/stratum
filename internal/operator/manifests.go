@@ -77,6 +77,7 @@ import (
 	"k8s.io/client-go/restmapper"
 
 	"github.com/ctrliq/stratum/internal/addons"
+	"github.com/ctrliq/stratum/internal/boundedfile"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/nodestate"
 	"github.com/ctrliq/stratum/internal/stackpath"
@@ -253,7 +254,7 @@ func (d *manifestDeployer) reconcileManifests(ctx context.Context, vip, selfIP s
 		log.Printf("manifests: desired generation: %v (not applied this pass)", derr)
 		return
 	}
-	if desired != nil && !d.stagedTreeMatches(desired, files) {
+	if desired != nil && !d.stagedTreeMatches(ctx, desired, files) {
 		return
 	}
 	if len(files) == 0 && len(d.clusterStacks) == 0 {
@@ -421,7 +422,7 @@ func (d *manifestDeployer) desiredRecord(ctx context.Context) (*desiredGeneratio
 // the record untouched, and logs why, naming the record it refused against and
 // a fix that works. A stack file that cannot be read is a refusal too: the
 // tree cannot be verified, so nothing it holds is applied this pass.
-func (d *manifestDeployer) stagedTreeMatches(desired *desiredGeneration, files []string) bool {
+func (d *manifestDeployer) stagedTreeMatches(ctx context.Context, desired *desiredGeneration, files []string) bool {
 	recorded := make(map[string]bool, len(desired.Stacks))
 	for _, stack := range desired.Stacks {
 		recorded[stack] = true
@@ -453,7 +454,7 @@ func (d *manifestDeployer) stagedTreeMatches(desired *desiredGeneration, files [
 	if digest == desired.Digest {
 		return true
 	}
-	if left := d.leftoverStacks(withFiles); len(left) > 0 {
+	if left := d.leftoverStacks(ctx, withFiles); len(left) > 0 {
 		var cmds []string
 		for _, stack := range left {
 			cmds = append(cmds, "`rm -r "+filepath.Join(d.dir, stack)+"`")
@@ -481,19 +482,11 @@ func stackOf(dir, path string) string {
 	return parts[0]
 }
 
-// importerIndexLimit bounds the importer index's read.
-const importerIndexLimit = 1 << 20
-
 // importerStacks is the stacks the importer index in dir names: the first
 // path part of each "stack/file.yaml" it lists. None when it cannot be read.
-func importerStacks(dir string) map[string]bool {
-	f, err := os.Open(filepath.Join(dir, stackpath.ImporterIndex))
+func importerStacks(ctx context.Context, dir string) map[string]bool {
+	data, err := boundedfile.Read(ctx, filepath.Join(dir, stackpath.ImporterIndex))
 	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, importerIndexLimit+1))
-	if err != nil || len(data) > importerIndexLimit {
 		return nil
 	}
 	var files []string
@@ -512,8 +505,8 @@ func importerStacks(dir string) map[string]bool {
 // leftoverStacks is the recorded stacks with files in the tree that this
 // build does not stage and no importer staged: a newer release staged them,
 // and a rollback left them.
-func (d *manifestDeployer) leftoverStacks(withFiles map[string]bool) []string {
-	imported := importerStacks(d.dir)
+func (d *manifestDeployer) leftoverStacks(ctx context.Context, withFiles map[string]bool) []string {
+	imported := importerStacks(ctx, d.dir)
 	var out []string
 	for stack := range withFiles {
 		if !slices.Contains(stackpath.Bundled, stack) && !imported[stack] {

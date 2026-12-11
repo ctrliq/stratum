@@ -2640,8 +2640,11 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 		k8sutil.Step(w, "Restore backup set "+ts)
 		failed := restoreAll(w, hostItems)
 		// Before any later return: from here a restart runs the restored build.
-		if stratumRestored(hostItems, failed) {
-			rollbackBundledStacks(w, ts, false)
+		if stratumRestored(hostItems, failed) && rollbackBundledStacks(w, ts, false) {
+			fmt.Fprintf(w, "  WARN: until the supervisor restarts onto the restored build, which this rollback does once "+
+				"the node passes its gate, it may run the upgrade's build, which staged the stacks removed above and whose "+
+				"operator applies nothing on this tree: if the rollback stops before then, restart it "+
+				"(`sudo systemctl restart stratum` if systemd runs it)\n")
 		}
 		unconfineErr := unconfineForOldManifests(w, manifestBackup(items))
 		if unconfineErr != nil {

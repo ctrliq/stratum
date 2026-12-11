@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -119,11 +121,37 @@ func TestImporterStacksFromTheIndex(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, stackpath.ImporterIndex), []byte(`["stack/file.yaml","other/a.yml"]`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := importerStacks(dir)
+	got := importerStacks(context.Background(), dir)
 	if !got["stack"] || !got["other"] || len(got) != 2 {
 		t.Errorf("importerStacks = %v, want stack and other", got)
 	}
-	if got := importerStacks(t.TempDir()); len(got) != 0 {
+	if got := importerStacks(context.Background(), t.TempDir()); len(got) != 0 {
 		t.Errorf("importerStacks with no index = %v, want none", got)
+	}
+}
+
+// An index that is a FIFO, or over 1 MiB, is not read, and a FIFO does not
+// block the pass.
+func TestImporterStacksRefusesAFIFOOrAnOversizedIndex(t *testing.T) {
+	fifo := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(fifo, stackpath.ImporterIndex), 0o600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	big := t.TempDir()
+	pad := `["stack/file.yaml","` + strings.Repeat("a", 1<<20) + `/x.yaml"]`
+	if err := os.WriteFile(filepath.Join(big, stackpath.ImporterIndex), []byte(pad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, dir := range map[string]string{"fifo": fifo, "oversized": big} {
+		done := make(chan map[string]bool, 1)
+		go func() { done <- importerStacks(context.Background(), dir) }()
+		select {
+		case got := <-done:
+			if got != nil {
+				t.Errorf("%s index: importerStacks = %v, want nil", name, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s index: importerStacks blocked", name)
+		}
 	}
 }

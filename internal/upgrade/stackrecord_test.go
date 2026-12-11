@@ -124,17 +124,27 @@ func TestRecordPreUpgradeStacks(t *testing.T) {
 	if exists(preUpgradeStacksPath(resumeTS)) {
 		t.Error("a resume, with the stratum backup taken, wrote a record of a tree this build may have staged")
 	}
-	if before, _, ok := readPreUpgradeStacks(resumeTS); ok || before != nil {
-		t.Errorf("read of a missing record = %v, %v; want none", before, ok)
+	if rec, ok := readPreUpgradeStacks(resumeTS); ok || rec.Before != nil {
+		t.Errorf("read of a missing record = %v, %v; want none", rec.Before, ok)
 	}
 	writeFile(t, preUpgradeStacksPath("20260101-000000"), `{"before":["x"],"bundled":[]}`, 0o600)
 	recordPreUpgradeStacks(io.Discard, "20260101-000000")
-	if before, _, ok := readPreUpgradeStacks("20260101-000000"); !ok || !before["x"] || len(before) != 1 {
-		t.Errorf("an existing record was rewritten: %v, %v", before, ok)
+	if rec, ok := readPreUpgradeStacks("20260101-000000"); !ok || !slices.Equal(rec.Before, []string{"x"}) {
+		t.Errorf("an existing record was rewritten: %v, %v", rec.Before, ok)
 	}
 	writeFile(t, preUpgradeStacksPath("20260102-000000"), `{"before":`, 0o600)
-	if _, _, ok := readPreUpgradeStacks("20260102-000000"); ok {
+	if _, ok := readPreUpgradeStacks("20260102-000000"); ok {
 		t.Error("a malformed record was read as one")
+	}
+}
+
+// A record over 1 MiB is not read.
+func TestReadPreUpgradeStacksRefusesAnOversizedRecord(t *testing.T) {
+	stackFixture(t)
+	big := `{"before":["x"],"bundled":[],"pad":"` + strings.Repeat("a", 1<<20) + `"}`
+	writeFile(t, preUpgradeStacksPath(resumeTS), big, 0o600)
+	if rec, ok := readPreUpgradeStacks(resumeTS); ok {
+		t.Errorf("an oversized record was read: %v", rec.Before)
 	}
 }
 
@@ -157,8 +167,8 @@ func TestUpgradeNodeRecordsTheStackDirectories(t *testing.T) {
 		t.Fatalf("stratum backups = %v, %v; want one", baks, err)
 	}
 	ts := strings.TrimPrefix(baks[0], stratumInstallPath+".bak-")
-	if before, bundled, ok := readPreUpgradeStacks(ts); !ok || !before["coredns"] || len(before) != 1 || !bundled["coredns"] {
-		t.Errorf("set %s records %v, %v, %v; want the tree's coredns and this build's bundled names", ts, before, bundled, ok)
+	if rec, ok := readPreUpgradeStacks(ts); !ok || !slices.Equal(rec.Before, []string{"coredns"}) || !slices.Contains(rec.Bundled, "coredns") {
+		t.Errorf("set %s records %v, %v, %v; want the tree's coredns and this build's bundled names", ts, rec.Before, rec.Bundled, ok)
 	}
 }
 
@@ -190,11 +200,10 @@ func TestRollbackRemovesBundledStacksTheUpgradeAdded(t *testing.T) {
 	for _, parity := range []int{0, 1} {
 		t.Run([]string{"even names before", "odd names before"}[parity], func(t *testing.T) {
 			dir := stackFixture(t)
-			var before, added []string
+			var added, beforeFiles []string
 			for i, name := range stackpath.Bundled {
 				if i%2 == parity {
-					before = append(before, name)
-					stageBundled(t, name)
+					beforeFiles = append(beforeFiles, stageBundled(t, name)...)
 				} else {
 					added = append(added, name)
 				}
@@ -205,8 +214,11 @@ func TestRollbackRemovesBundledStacksTheUpgradeAdded(t *testing.T) {
 			recordPreUpgradeStacks(io.Discard, resumeTS)
 			interruptedAt(t, "v1.37.9")
 
-			for _, name := range added {
-				stageBundled(t, name)
+			var firstAdded []string
+			for i, name := range added {
+				if files := stageBundled(t, name); i == 0 {
+					firstAdded = files
+				}
 			}
 			extra := filepath.Join(dir, added[0], "extra.yaml")
 			writeFile(t, extra, "kind: ConfigMap\n", 0o644)
@@ -215,20 +227,23 @@ func TestRollbackRemovesBundledStacksTheUpgradeAdded(t *testing.T) {
 			if err != nil {
 				t.Fatalf("RollbackNode: %v\n%s", err, out)
 			}
+			for _, p := range firstAdded {
+				if exists(p) {
+					t.Errorf("%s, which stratum staged in a directory the upgrade added, is still there:\n%s", p, out)
+				}
+			}
 			for _, name := range added[1:] {
 				if exists(filepath.Join(dir, name)) {
 					t.Errorf("%s/, which the upgrade added, is still there:\n%s", name, out)
 				}
 			}
-			for _, name := range before {
-				for _, p := range stageBundled(t, name) {
-					if !exists(p) {
-						t.Errorf("%s, in a directory the tree had before the upgrade, was removed", p)
-					}
+			for _, p := range beforeFiles {
+				if !exists(p) {
+					t.Errorf("%s, in a directory the tree had before the upgrade, was removed", p)
 				}
 			}
-			if !exists(extra) {
-				t.Errorf("%s, which stratum did not stage, was removed", extra)
+			if !exists(extra) || !exists(filepath.Join(dir, added[0])) {
+				t.Errorf("%s, which stratum did not stage, or its directory was removed", extra)
 			}
 			if !strings.Contains(out, "WARN") || !strings.Contains(out, extra) {
 				t.Errorf("no warning names the file left in %s:\n%s", added[0], out)
@@ -268,6 +283,33 @@ func TestRollbackLeavesASymlinkedStackDirectory(t *testing.T) {
 	}
 }
 
+// A staged file that cannot be removed is reported as a remove error, not as
+// a file stratum did not stage, and its directory stays.
+func TestRollbackReportsAStagedFileItCannotRemove(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes files from a read-only directory")
+	}
+	dir := stackFixture(t)
+	recordPreUpgradeStacks(io.Discard, resumeTS)
+	files := stageBundled(t, addons.RuntimeClassStack)
+	stack := filepath.Join(dir, addons.RuntimeClassStack)
+	if err := os.Chmod(stack, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stack, 0o755) })
+	var out strings.Builder
+	_, err := removeNewBundledStacks(&out, resumeTS, false)
+	if err == nil || !strings.Contains(err.Error(), "remove "+files[0]) {
+		t.Errorf("err = %v, want the remove error for %s", err, files[0])
+	}
+	if strings.Contains(out.String(), "did not stage") {
+		t.Errorf("a staged file it could not remove was reported as one stratum did not stage:\n%s", out.String())
+	}
+	if !exists(files[0]) || !exists(stack) {
+		t.Error("the file or its directory is gone")
+	}
+}
+
 // --dry-run says what it would remove and removes nothing.
 func TestRollbackDryRunListsBundledStacksItWouldRemove(t *testing.T) {
 	dir := stackFixture(t)
@@ -285,6 +327,9 @@ func TestRollbackDryRunListsBundledStacksItWouldRemove(t *testing.T) {
 	}
 	if !exists(files[0]) {
 		t.Error("the dry run removed a file")
+	}
+	if strings.Contains(out, "systemctl restart stratum") {
+		t.Errorf("the dry run says to restart the supervisor:\n%s", out)
 	}
 }
 
@@ -379,12 +424,15 @@ func TestRollbackCleansStacksEvenWhenTheNodeGateFails(t *testing.T) {
 		}
 		return nil
 	})
-	err := RollbackNode(io.Discard, RollbackOptions{SoakSec: -1})
+	out, err := runWriter(t, func(w io.Writer) error { return RollbackNode(w, RollbackOptions{SoakSec: -1}) })
 	if err == nil || !strings.Contains(err.Error(), "rollback health gate failed") {
 		t.Fatalf("RollbackNode = %v, want the node gate's failure", err)
 	}
 	if exists(filepath.Join(dir, "runtime-classes")) {
 		t.Error("runtime-classes/ survived a rollback whose node gate failed")
+	}
+	if !strings.Contains(out, "systemctl restart stratum") {
+		t.Errorf("a rollback that stopped before the supervisor hand-over does not say to restart it:\n%s", out)
 	}
 }
 

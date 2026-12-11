@@ -375,11 +375,11 @@ process on them. It restores the newest backup set the last upgrade left; see
 3. Check the installed versions with `sudo /usr/local/bin/stratum version --components`.
 
 On a control plane, the rollback also removes the add-on stack directories
-under `/var/lib/stratum/manifests` that the upgrade added, such as
+under `/var/lib/stratum/manifests` that were absent before the upgrade, such as
 `runtime-classes`, once it has restored the `stratum` binary; `--dry-run` lists
-them. The restored operator then deletes those stacks' objects from the
-cluster: for `runtime-classes`, the RuntimeClasses, so a new pod that names one
-is not created. In a cluster with several control planes, the first one rolled
+them. Unless the restored release stages them again, the restored operator
+then deletes those stacks' objects from the cluster: for `runtime-classes`,
+the RuntimeClasses, so a new pod that names one is not created. In a cluster with several control planes, the first one rolled
 back can do this while the others still run the newer build. A file in such a
 directory that Stratum did not stage is left in place, with a warning. A backup
 set made by an upgrade from before this record removes no directory and prints
@@ -513,7 +513,7 @@ when it cannot confirm the member count. For an HA cluster, use
 | `kubelet <installed> is installed but node <name> reports kubelet <running>` | The kubelet did not come back on the new version. Check its log, `/var/lib/stratum/log/kubelet.log`. |
 | `the supervisor did not come back on <installed binary> with every component running within 3m0s (…)` | The upgrade keeps the new build and does not roll back. See [The supervisor restart](../appendices/upgrade-reference.md#the-supervisor-restart). |
 | `stratum rollback: this control plane restarts with … <path> (…), which sets <key> (…) …; nothing was changed` | The release the rollback restores does not read `<key>` and would refuse the config. Remove the key from the config, then roll back. See [Roll back a node](#roll-back-a-node). |
-| `WARN: backup set <stamp> records no list of the stack directories under /var/lib/stratum/manifests before the upgrade, so this rollback removed none …` | The set predates the record. If the restored release does not stage `runtime-classes` (releases before v1.36.6 and v1.37.2 do not), remove `/var/lib/stratum/manifests/runtime-classes` on every control plane rolled back to it. Leave the other directories there. |
+| `WARN: backup set <stamp> records no list of the stack directories under /var/lib/stratum/manifests before the upgrade, so this rollback removes none …` | The set predates the record. If the restored release does not stage `runtime-classes` (releases before v1.36.6 and v1.37.2 do not), remove `/var/lib/stratum/manifests/runtime-classes` on every control plane rolled back to it. Leave the other directories there. |
 | `the in-progress upgrade marker /var/lib/stratum/upgrade/in-progress.json …` | The marker of an interrupted upgrade cannot be read. Check the `*.bak-<stamp>` backups, then delete the file. |
 | `<node> hosts a CoreDNS replica and no other replica became Ready within 5m0s; …` | Get a CoreDNS replica Ready on another node, then re-run the cluster upgrade. |
 | `kube-system/stratum-upgrade-node-checks: check "<name>": …` | An entry in the post-upgrade checks is malformed. Nothing was changed. Fix the entry the message names; the rules are in [Post-upgrade node checks](../appendices/upgrade-reference.md#post-upgrade-node-checks). |
