@@ -1464,7 +1464,7 @@ func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bo
 	// No hand-over follows: a supervisor of the newer build that has started
 	// keeps running it, and its operator refuses every pass on this tree.
 	if stratumRestored(hostItems, failed) && rollbackBundledStacks(w, ts, false) {
-		fmt.Fprintf(w, "  WARN: the supervisor may still run the upgrade's build, which staged the stacks removed above: "+
+		fmt.Fprintf(w, "  WARN: the supervisor may still run the upgrade's build, which staged the stacks named above: "+
 			"restart it onto the restored build (`sudo systemctl restart stratum` if systemd runs it)\n")
 	}
 	var notBack []string
@@ -2642,7 +2642,7 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 		// Before any later return: from here a restart runs the restored build.
 		if stratumRestored(hostItems, failed) && rollbackBundledStacks(w, ts, false) {
 			fmt.Fprintf(w, "  WARN: until the supervisor restarts onto the restored build, which this rollback does once "+
-				"the node passes its gate, it may run the upgrade's build, which staged the stacks removed above and whose "+
+				"the node passes its gate, it may run the upgrade's build, which staged the stacks named above and whose "+
 				"operator applies nothing on this tree: if the rollback stops before then, restart it "+
 				"(`sudo systemctl restart stratum` if systemd runs it)\n")
 		}

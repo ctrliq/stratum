@@ -410,6 +410,31 @@ func TestRollbackWithoutStackRecordWarnsAndRemovesNothing(t *testing.T) {
 	}
 }
 
+// A record that parses but has no list of the directories before the upgrade
+// is no record: the rollback removes nothing and warns as without one.
+func TestRollbackWithARecordMissingItsBeforeListRemovesNothing(t *testing.T) {
+	for _, rec := range []string{`{"bundled":["coredns"]}`, `{}`, `{"before":null}`} {
+		t.Run(rec, func(t *testing.T) {
+			stackFixture(t)
+			writeFile(t, preUpgradeStacksPath(resumeTS), rec, 0o600)
+			interruptedAt(t, "v1.37.9")
+			files := slices.Concat(stageBundled(t, "coredns"), stageBundled(t, "cilium"), stageBundled(t, "runtime-classes"))
+			out, err := runWriter(t, func(w io.Writer) error { return RollbackNode(w, RollbackOptions{SoakSec: -1}) })
+			if err != nil {
+				t.Fatalf("RollbackNode: %v\n%s", err, out)
+			}
+			for _, f := range files {
+				if !exists(f) {
+					t.Errorf("removed %s with a record that has no before list", f)
+				}
+			}
+			if strings.Count(out, "records no list") != 1 {
+				t.Errorf("want the no-record warning once:\n%s", out)
+			}
+		})
+	}
+}
+
 // The restore of the stratum binary is what the cleanup waits for: a gate
 // that fails after it does not skip it.
 func TestRollbackCleansStacksEvenWhenTheNodeGateFails(t *testing.T) {

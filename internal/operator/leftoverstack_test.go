@@ -94,6 +94,58 @@ func TestDesiredRefusalNamesALeftoverNewerStack(t *testing.T) {
 	}
 }
 
+// An importer index that cannot be read, or does not parse, may list the
+// recorded stack that this build does not stage, so the refusal names no
+// `rm -r` and says `stratum up`.
+func TestDesiredRefusalWithAnUnreadableIndexSaysStratumUp(t *testing.T) {
+	for _, index := range []string{"fifo", "oversized", "bad json"} {
+		t.Run(index, func(t *testing.T) {
+			ctx := context.Background()
+			r := deployFixture(t)
+			dir := r.dir
+			indexPath := filepath.Join(dir, stackpath.ImporterIndex)
+			switch index {
+			case "fifo":
+				if err := syscall.Mkfifo(indexPath, 0o600); err != nil {
+					t.Skipf("mkfifo: %v", err)
+				}
+			case "oversized":
+				pad := `["addon/addon.yaml","` + strings.Repeat("a", 1<<20) + `/x.yaml"]`
+				if err := os.WriteFile(indexPath, []byte(pad), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(indexPath, []byte(`["addon/addon.yaml"`), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeManifest(t, filepath.Join(dir, "coredns", "coredns.yaml"), configMap("a", "kube-system"))
+			writeManifest(t, filepath.Join(dir, "addon", "addon.yaml"), configMap("c", "kube-system"))
+			if _, err := RecordDesiredGeneration(ctx, r.fakeCs, "sha256:not-the-staged-tree", "stratum up on cp2", []string{"addon", "coredns"}); err != nil {
+				t.Fatal(err)
+			}
+			buf := captureLog(t)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("reconcile blocked on the index")
+			}
+			logs := buf.String()
+			if !strings.Contains(logs, "run `stratum up` on this node") {
+				t.Errorf("refusal log does not say `stratum up`: %s", logs)
+			}
+			if strings.Contains(logs, "rm -r") {
+				t.Errorf("refusal log offers to remove a stack the index may list: %s", logs)
+			}
+		})
+	}
+}
+
 // A mismatch inside a stack this build stages is the staging's to repair:
 // the refusal still says `stratum up`, under its fixed wording.
 func TestDesiredRefusalInABundledStackSaysStratumUp(t *testing.T) {
@@ -121,12 +173,19 @@ func TestImporterStacksFromTheIndex(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, stackpath.ImporterIndex), []byte(`["stack/file.yaml","other/a.yml"]`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := importerStacks(context.Background(), dir)
-	if !got["stack"] || !got["other"] || len(got) != 2 {
-		t.Errorf("importerStacks = %v, want stack and other", got)
+	got, ok := importerStacks(context.Background(), dir)
+	if !ok || !got["stack"] || !got["other"] || len(got) != 2 {
+		t.Errorf("importerStacks = %v, %v; want stack and other", got, ok)
 	}
-	if got := importerStacks(context.Background(), t.TempDir()); len(got) != 0 {
-		t.Errorf("importerStacks with no index = %v, want none", got)
+	if got, ok := importerStacks(context.Background(), t.TempDir()); !ok || len(got) != 0 {
+		t.Errorf("importerStacks with no index = %v, %v; want none", got, ok)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, d := range map[string]string{"index": dir, "no index": t.TempDir()} {
+		if got, ok := importerStacks(canceled, d); ok {
+			t.Errorf("importerStacks with a canceled context and %s = %v, want not read", name, got)
+		}
 	}
 }
 
@@ -143,12 +202,15 @@ func TestImporterStacksRefusesAFIFOOrAnOversizedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, dir := range map[string]string{"fifo": fifo, "oversized": big} {
-		done := make(chan map[string]bool, 1)
-		go func() { done <- importerStacks(context.Background(), dir) }()
+		done := make(chan bool, 1)
+		go func() {
+			_, ok := importerStacks(context.Background(), dir)
+			done <- ok
+		}()
 		select {
-		case got := <-done:
-			if got != nil {
-				t.Errorf("%s index: importerStacks = %v, want nil", name, got)
+		case ok := <-done:
+			if ok {
+				t.Errorf("%s index: importerStacks read it", name)
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s index: importerStacks blocked", name)

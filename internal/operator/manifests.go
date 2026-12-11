@@ -50,8 +50,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"os"
@@ -483,15 +485,19 @@ func stackOf(dir, path string) string {
 }
 
 // importerStacks is the stacks the importer index in dir names: the first
-// path part of each "stack/file.yaml" it lists. None when it cannot be read.
-func importerStacks(ctx context.Context, dir string) map[string]bool {
+// path part of each "stack/file.yaml" it lists. With no index there are none;
+// ok is false when the index exists but cannot be read or parsed.
+func importerStacks(ctx context.Context, dir string) (map[string]bool, bool) {
 	data, err := boundedfile.Read(ctx, filepath.Join(dir, stackpath.ImporterIndex))
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]bool{}, true
+	}
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	var files []string
 	if err := json.Unmarshal(data, &files); err != nil {
-		return nil
+		return nil, false
 	}
 	out := make(map[string]bool, len(files))
 	for _, rel := range files {
@@ -499,14 +505,18 @@ func importerStacks(ctx context.Context, dir string) map[string]bool {
 			out[stack] = true
 		}
 	}
-	return out
+	return out, true
 }
 
 // leftoverStacks is the recorded stacks with files in the tree that this
 // build does not stage and no importer staged: a newer release staged them,
-// and a rollback left them.
+// and a rollback left them. None when the importer index cannot be read,
+// since it may list them.
 func (d *manifestDeployer) leftoverStacks(ctx context.Context, withFiles map[string]bool) []string {
-	imported := importerStacks(ctx, d.dir)
+	imported, ok := importerStacks(ctx, d.dir)
+	if !ok {
+		return nil
+	}
 	var out []string
 	for stack := range withFiles {
 		if !slices.Contains(stackpath.Bundled, stack) && !imported[stack] {

@@ -374,16 +374,19 @@ process on them. It restores the newest backup set the last upgrade left; see
 
 3. Check the installed versions with `sudo /usr/local/bin/stratum version --components`.
 
-On a control plane, the rollback also removes the add-on stack directories
-under `/var/lib/stratum/manifests` that were absent before the upgrade, such as
-`runtime-classes`, once it has restored the `stratum` binary; `--dry-run` lists
-them. Unless the restored release stages them again, the restored operator
-then deletes those stacks' objects from the cluster: for `runtime-classes`,
-the RuntimeClasses, so a new pod that names one is not created. In a cluster with several control planes, the first one rolled
-back can do this while the others still run the newer build. A file in such a
+On a control plane, the rollback also removes the bundled add-on stack
+directories (Stratum's own, such as `runtime-classes`) under
+`/var/lib/stratum/manifests` that were absent before the upgrade, once it has
+restored the `stratum` binary; `--dry-run` lists them. A stack directory of
+your own is kept. Unless the restored release stages them again, the restored
+operator then deletes those stacks' objects from the cluster: for
+`runtime-classes`, the RuntimeClasses, so a new pod that names one is not
+created. In a cluster with several control planes, the first one rolled back
+can do this while the others still run the newer build. A file in such a
 directory that Stratum did not stage is left in place, with a warning. A backup
-set made by an upgrade from before this record removes no directory and prints
-a warning instead; see [When an upgrade fails](#when-an-upgrade-fails).
+set without the record of the stack directories before the upgrade (one made
+by an older upgrade) removes no directory and prints a warning instead; see
+[When an upgrade fails](#when-an-upgrade-fails).
 
 A release from before node labels, taints and runtime handlers drops them from
 `/var/lib/stratum/config/node.yaml` when it rewrites that file, and a worker restart

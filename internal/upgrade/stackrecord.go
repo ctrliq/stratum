@@ -90,14 +90,15 @@ func recordPreUpgradeStacks(w io.Writer, ts string) {
 }
 
 // readPreUpgradeStacks is backup set ts's record; ok is false when the set
-// has none, or it cannot be read.
+// has none, it cannot be read, or it has no before list, which the writer
+// always writes.
 func readPreUpgradeStacks(ts string) (preUpgradeStacks, bool) {
 	data, err := boundedfile.Read(context.Background(), preUpgradeStacksPath(ts))
 	if err != nil {
 		return preUpgradeStacks{}, false
 	}
 	var rec preUpgradeStacks
-	if err := json.Unmarshal(data, &rec); err != nil {
+	if err := json.Unmarshal(data, &rec); err != nil || rec.Before == nil {
 		return preUpgradeStacks{}, false
 	}
 	return rec, true
