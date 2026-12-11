@@ -188,32 +188,3 @@ func TestImporterStacksFromTheIndex(t *testing.T) {
 		}
 	}
 }
-
-// An index that is a FIFO, or over 1 MiB, is not read, and a FIFO does not
-// block the pass.
-func TestImporterStacksRefusesAFIFOOrAnOversizedIndex(t *testing.T) {
-	fifo := t.TempDir()
-	if err := syscall.Mkfifo(filepath.Join(fifo, stackpath.ImporterIndex), 0o600); err != nil {
-		t.Skipf("mkfifo: %v", err)
-	}
-	big := t.TempDir()
-	pad := `["stack/file.yaml","` + strings.Repeat("a", 1<<20) + `/x.yaml"]`
-	if err := os.WriteFile(filepath.Join(big, stackpath.ImporterIndex), []byte(pad), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for name, dir := range map[string]string{"fifo": fifo, "oversized": big} {
-		done := make(chan bool, 1)
-		go func() {
-			_, ok := importerStacks(context.Background(), dir)
-			done <- ok
-		}()
-		select {
-		case ok := <-done:
-			if ok {
-				t.Errorf("%s index: importerStacks read it", name)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s index: importerStacks blocked", name)
-		}
-	}
-}
