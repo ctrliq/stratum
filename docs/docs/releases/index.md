@@ -62,7 +62,8 @@ Cilium set it again. The host's own files are applied at boot and left alone;
 after you change one, apply it with `sysctl -p <that file>` or reboot. A
 profile registered through `cli.WithProfiles` may no longer set a
 reverse-path filter key Cilium sets (`all`, an `lxc*` or `cilium_*`
-interface, or a glob that can match them): its registration fails. See
+interface, or a glob that can match them): the node commands that read
+profiles fail with an error naming the key. See
 [Host settings](../installation/index.md#host-settings).
 
 A worker that is reinstalled and joins again while its old Node is still

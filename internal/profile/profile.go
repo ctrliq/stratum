@@ -361,27 +361,45 @@ func EngineOwnsSysctl(key string) bool {
 	return engineSysctls[strings.ReplaceAll(strings.TrimSpace(key), "/", ".")]
 }
 
-// CiliumOwnsSysctl reports whether key, in dotted or slashed form and with or
-// without sysctl.d's leading "-", is a reverse-path filter setting Cilium
+// CiliumOwnsSysctl reports whether key can set a reverse-path filter Cilium
 // sets to 0 in its own drop-in: net.ipv4.conf.<iface>.rp_filter for all, an
-// lxc* or cilium_* interface, or a glob (sysctl reads *, ? and [ as glob
-// characters) whose last part is rp_filter or is itself a glob. A profile
-// file applied after Cilium's would take that 0 back and break pod networking.
+// lxc* or cilium_* interface. It reads the key as sysctl does: leading "-"s
+// dropped, a dotted key turned into its /proc/sys path, and each path part a
+// glob pattern (*, ?, [...] and \ escapes). An interface part with any glob
+// character counts, since it can match a Cilium interface. A profile file
+// applied after Cilium's would take that 0 back and break pod networking.
 func CiliumOwnsSysctl(key string) bool {
-	key = strings.ReplaceAll(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(key), "-")), "/", ".")
-	if strings.ContainsAny(key, "*?[") {
-		last := key[strings.LastIndex(key, ".")+1:]
-		return last == "rp_filter" || strings.ContainsAny(last, "*?[")
+	key = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(key), "-"))
+	if i := strings.IndexAny(key, "./"); i >= 0 && key[i] == '.' {
+		key = strings.Map(func(r rune) rune {
+			switch r {
+			case '.':
+				return '/'
+			case '/':
+				return '.'
+			}
+			return r
+		}, key)
 	}
-	rest, ok := strings.CutPrefix(key, "net.ipv4.conf.")
-	if !ok {
+	parts := strings.Split(key, "/")
+	if len(parts) != 5 {
 		return false
 	}
-	iface, ok := strings.CutSuffix(rest, ".rp_filter")
-	if !ok {
-		return false
+	for i, want := range []string{"net", "ipv4", "conf", "", "rp_filter"} {
+		if i != 3 && !globMatches(parts[i], want) {
+			return false
+		}
 	}
-	return iface == "all" || strings.HasPrefix(iface, "lxc") || strings.HasPrefix(iface, "cilium_")
+	iface := parts[3]
+	return strings.ContainsAny(iface, `*?[\`) || iface == "all" || strings.HasPrefix(iface, "lxc") || strings.HasPrefix(iface, "cilium_")
+}
+
+// globMatches reports whether the glob pattern p can match s. A pattern that
+// is not well formed counts as a match, so a key that cannot be read is
+// refused rather than let through.
+func globMatches(p, s string) bool {
+	ok, err := path.Match(strings.ReplaceAll(p, "[!", "[^"), s)
+	return ok || err != nil
 }
 
 // EngineOwnsConfigName reports whether name is a file or directory the

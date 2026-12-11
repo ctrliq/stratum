@@ -93,7 +93,7 @@ func TestValidateRefusesEachBrokenDeclaration(t *testing.T) {
 		{"a Cilium host interface's reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.cilium_host.rp_filter=2" }, "Cilium sets"},
 		{"a glob over every interface's reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.*.rp_filter=1" }, "Cilium sets"},
 		{"a reverse-path filter in slashed form, marked ignore-errors", func(p *Profile) { p.Sysctls[0] = " -net/ipv4/conf/all/rp_filter = 1" }, "Cilium sets"},
-		{"a bracket glob over the all-interfaces reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.[a]ll.rp_filter=1" }, "Cilium sets"},
+		{"a bracket glob over the all-interfaces reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.[a]ll.rp_filter=1" }, "rp_filter for the host's own interfaces by name instead"},
 		{"a config file named after the engine's kubelet.conf", func(p *Profile) { p.ConfigFiles[0].Name = "kubelet.conf"; p.APIServerFlags[0].Value = "kubelet.conf" }, "engine keeps"},
 		{"a config file named after the engine's admission file", func(p *Profile) { p.ConfigFiles[1].Name = "admission-webhook.yaml" }, "engine keeps"},
 		{"a kubelet key the engine writes", func(p *Profile) { p.KubeletSettings[0].Key = "staticPodPath" }, "engine writes"},
@@ -136,6 +136,18 @@ func TestCiliumOwnsSysctlLeavesTheHostsOwnInterfaces(t *testing.T) {
 		"net.ipv4.conf.*.rp_*":               true,
 		"n?t.ipv4.conf.all.rp_filter":        true,
 		"net.ipv4.conf.*.log_martians":       false,
+		"net.ipv4.conf.lxc*.rp_filte\\r":     true,
+		"net/ipv4/conf/*/rp_filte[r.]":       true,
+		"net/ipv4/conf/*/rp_filte[!.]":       true,
+		"net.ipv4.conf.*.rp_filte[r/]":       true,
+		"--net.ipv4.conf.all.rp_filter":      true,
+		"net.ipv4.conf.all.rp_filte[r]":      true,
+		"net.ipv4.conf.a\\ll.rp_filter":      true,
+		"kernel.sched_*":                     false,
+		"net.core.*":                         false,
+		"net.ipv4.tcp_*":                     false,
+		"net.ipv6.conf.all.*":                false,
+		"net.ipv4.conf.eth0.rp_filte?":       false,
 	} {
 		if got := CiliumOwnsSysctl(key); got != want {
 			t.Errorf("CiliumOwnsSysctl(%q) = %t, want %t", key, got, want)
