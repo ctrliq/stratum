@@ -223,7 +223,10 @@ func (p Profile) Validate() error {
 			return fmt.Errorf("profile %q: sysctl %q must be key=value", p.Name, line)
 		}
 		if EngineOwnsSysctl(k) {
-			return fmt.Errorf("profile %q: sysctl %q is one the engine sets in 99-stratum.conf, which sysctl --system applies after the profile's drop-in", p.Name, line)
+			return fmt.Errorf("profile %q: sysctl %q is one the engine sets in 99-stratum.conf; the two files must not set the same key", p.Name, line)
+		}
+		if CiliumOwnsSysctl(k) {
+			return fmt.Errorf("profile %q: sysctl %q is one Cilium sets in its own drop-in, which every node needs at 0", p.Name, line)
 		}
 	}
 	return nil
@@ -339,8 +342,8 @@ var engineKubeletKeys = map[string]bool{
 func EngineOwnsKubeletKey(key string) bool { return engineKubeletKeys[key] }
 
 // engineSysctls are the keys the engine sets in its own sysctl drop-in,
-// 99-stratum.conf. A profile's drop-in sorts before it, so the engine's value
-// would win over the profile's.
+// 99-stratum.conf. A profile's drop-in is a second file applied with it, so
+// the two must not set the same key.
 var engineSysctls = map[string]bool{
 	"fs.inotify.max_user_instances":       true,
 	"fs.inotify.max_user_watches":         true,
@@ -356,6 +359,35 @@ var engineSysctls = map[string]bool{
 func EngineOwnsSysctl(key string) bool {
 	key = strings.TrimPrefix(strings.TrimSpace(key), "-")
 	return engineSysctls[strings.ReplaceAll(strings.TrimSpace(key), "/", ".")]
+}
+
+// CiliumOwnsSysctl reports whether key, in dotted or slashed form and with or
+// without sysctl.d's leading "-", is a reverse-path filter setting Cilium
+// sets to 0 in its own drop-in: net.ipv4.conf.<iface>.rp_filter for all, an
+// lxc* or cilium_* interface, or a glob that can match them. A profile file
+// applied after Cilium's would take that 0 back and break pod networking.
+func CiliumOwnsSysctl(key string) bool {
+	key = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(key), "-"))
+	if strings.ContainsAny(key, "*?") && strings.HasSuffix(key, "rp_filter") {
+		return true
+	}
+	var iface string
+	if strings.Contains(key, "/") {
+		p := strings.Split(key, "/")
+		if len(p) != 5 || p[0] != "net" || p[1] != "ipv4" || p[2] != "conf" || p[4] != "rp_filter" {
+			return false
+		}
+		iface = p[3]
+	} else {
+		rest, ok := strings.CutPrefix(key, "net.ipv4.conf.")
+		if !ok {
+			return false
+		}
+		if iface, ok = strings.CutSuffix(rest, ".rp_filter"); !ok {
+			return false
+		}
+	}
+	return iface == "all" || strings.HasPrefix(iface, "lxc") || strings.HasPrefix(iface, "cilium_")
 }
 
 // EngineOwnsConfigName reports whether name is a file or directory the

@@ -180,6 +180,18 @@ not follow a link.
 * It writes `/etc/sysctl.d/99-stratum.conf` with the settings pod networking
   needs (`ip_forward` and `bridge-nf-call-iptables`). A profile that declares
   sysctls gets its own drop-in beside it, `/etc/sysctl.d/99-stratum-<profile>.conf`.
+  It applies these files, and only these, with `sysctl -p`. The host's own
+  sysctl files are applied at boot, and a restart leaves them, and the
+  settings Cilium makes, as they are. A host file that sets one of Stratum's
+  keys wins at boot and when the Cilium agent restarts, but not after a
+  Stratum start. After you change a host file, apply it with
+  `sysctl -p <that file>` or reboot.
+
+  A host file that sets `net.ipv4.conf.all.rp_filter` breaks pod networking
+  whenever `sysctl --system` runs, since `sysctl --system` applies
+  `/etc/sysctl.conf` after Cilium's drop-in, which sets it to `0`. Set
+  reverse-path filtering per interface instead
+  (`net.ipv4.conf.<interface>.rp_filter`).
 * It raises `fs.inotify.max_user_instances` to at least 8192 and
   `fs.inotify.max_user_watches` to at least 524288. With the distribution
   default of 128 instances, a node with a few dozen pods runs out, and a

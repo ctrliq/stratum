@@ -89,60 +89,62 @@ func fakeSysctl(t *testing.T, answer func(args []string) (string, error)) *[]str
 	return &calls
 }
 
-// BusyBox's sysctl has no --system: stratum's own files are loaded
-// directly instead, so the settings still reach the kernel. The output is
-// BusyBox's own.
-func TestApplySysctlsFallsBackWhenSystemIsUnsupported(t *testing.T) {
+// A start loads stratum's own files, and only those, with -p, which procps
+// and BusyBox both support. It never runs --system: on procps that applies
+// /etc/sysctl.conf after every drop-in, and a host that sets
+// net.ipv4.conf.all.rp_filter there would take back the 0 Cilium needs.
+func TestApplySysctlsLoadsOnlyStratumsOwnFiles(t *testing.T) {
+	for _, c := range []struct {
+		profileFile string
+		want        []string
+	}{
+		{"", []string{"-p /etc/sysctl.d/99-stratum.conf"}},
+		{"/etc/sysctl.d/99-stratum-cis.conf", []string{"-p /etc/sysctl.d/99-stratum.conf", "-p /etc/sysctl.d/99-stratum-cis.conf"}},
+	} {
+		calls := fakeSysctl(t, func([]string) (string, error) { return "", nil })
+		if err := applySysctls(c.profileFile); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(*calls, c.want) {
+			t.Errorf("profile file %q: sysctl calls = %q, want %q", c.profileFile, *calls, c.want)
+		}
+	}
+}
+
+// A failing key (a bridge key before br_netfilter loads) does not stop the
+// next file, and the error names each file that failed, with sysctl's words.
+func TestApplySysctlsAttemptsEveryFileAndNamesEachFailure(t *testing.T) {
 	calls := fakeSysctl(t, func(args []string) (string, error) {
-		if args[0] == "--system" {
-			return "sysctl: unrecognized option: system\nBusyBox v1.37.0 multi-call binary.", errors.New("exit status 1")
+		if strings.HasSuffix(args[1], "99-stratum.conf") {
+			return "sysctl: cannot stat /proc/sys/net/bridge/bridge-nf-call-iptables: No such file or directory", errors.New("exit status 1")
 		}
-		return "", nil
+		return "sysctl: error: 'kernel.yama.ptrace_scope' is an unknown key", errors.New("exit status 1")
 	})
-	if err := applySysctls("/etc/sysctl.d/99-stratum-cis.conf"); err != nil {
-		t.Fatal(err)
+	err := applySysctls("/etc/sysctl.d/99-stratum-cis.conf")
+	if len(*calls) != 2 {
+		t.Errorf("sysctl calls = %q, want both files attempted", *calls)
 	}
-	want := []string{"--system", "-p /etc/sysctl.d/99-stratum.conf", "-p /etc/sysctl.d/99-stratum-cis.conf"}
-	if !slices.Equal(*calls, want) {
-		t.Errorf("sysctl calls = %q, want %q", *calls, want)
-	}
-}
-
-// procps exits non-zero when one key fails, having still applied every file
-// in order. Loading stratum's file again would beat an operator's later one,
-// so it is reported, with sysctl's own words, and nothing else runs.
-func TestApplySysctlsDoesNotFallBackOnOtherFailures(t *testing.T) {
-	calls := fakeSysctl(t, func([]string) (string, error) {
-		return "sysctl: cannot stat /proc/sys/net/bridge/bridge-nf-call-iptables: No such file or directory", errors.New("exit status 1")
-	})
-	err := applySysctls("")
-	if err == nil || !strings.Contains(err.Error(), "cannot stat /proc/sys/net/bridge/bridge-nf-call-iptables") {
-		t.Errorf("applySysctls = %v, want sysctl's own diagnostic", err)
-	}
-	if !slices.Equal(*calls, []string{"--system"}) {
-		t.Errorf("sysctl calls = %q; a failing key must not load stratum's file on top", *calls)
-	}
-}
-
-// With --system working, nothing else runs: an operator's later file must win.
-func TestApplySysctlsUsesSystemWhenItWorks(t *testing.T) {
-	calls := fakeSysctl(t, func([]string) (string, error) { return "", nil })
-	if err := applySysctls(""); err != nil || !slices.Equal(*calls, []string{"--system"}) {
-		t.Errorf("applySysctls = %v, calls %q; want --system alone", err, *calls)
-	}
-}
-
-// The fallback failing too names the file and carries its diagnostic.
-func TestApplySysctlsReportsAFailedFallback(t *testing.T) {
-	fakeSysctl(t, func(args []string) (string, error) {
-		if args[0] == "--system" {
-			return "sysctl: unrecognized option: system", errors.New("exit status 1")
+	for _, want := range []string{"-p /etc/sysctl.d/99-stratum.conf", "bridge-nf-call-iptables", "-p /etc/sysctl.d/99-stratum-cis.conf", "kernel.yama.ptrace_scope"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("applySysctls = %v, want %q in it", err, want)
 		}
-		return "sysctl: error: 'fs.inotify.max_user_instances' is an unknown key", errors.New("exit status 1")
-	})
-	err := applySysctls("")
-	if err == nil || !strings.Contains(err.Error(), "99-stratum.conf") || !strings.Contains(err.Error(), "unknown key") {
-		t.Errorf("applySysctls = %v, want the file and sysctl's diagnostic", err)
+	}
+}
+
+// Under a profile with sysctls a failure stops the start; without one it is a
+// warning. The profile file is the key, not which file failed.
+func TestSysctlFailureIsFatalOnlyUnderAProfile(t *testing.T) {
+	failed := errors.New("sysctl -p /etc/sysctl.d/99-stratum.conf: exit status 1")
+	if fatal, warning := sysctlFailure("cis", "", nil); fatal != nil || warning != "" {
+		t.Errorf("no failure: fatal %v, warning %q; want neither", fatal, warning)
+	}
+	fatal, warning := sysctlFailure("cis", "/etc/sysctl.d/99-stratum-cis.conf", failed)
+	if fatal == nil || warning != "" || !strings.Contains(fatal.Error(), "under the cis profile") || !strings.Contains(fatal.Error(), "99-stratum.conf") {
+		t.Errorf("under a profile: fatal %v, warning %q; want a fatal error naming the profile and the file", fatal, warning)
+	}
+	fatal, warning = sysctlFailure("", "", failed)
+	if fatal != nil || !strings.Contains(warning, "99-stratum.conf") || !strings.Contains(warning, "pod networking can break") {
+		t.Errorf("without a profile: fatal %v, warning %q; want a warning naming the file", fatal, warning)
 	}
 }
 

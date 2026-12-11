@@ -88,6 +88,11 @@ func TestValidateRefusesEachBrokenDeclaration(t *testing.T) {
 		{"an engine sysctl in slashed form", func(p *Profile) { p.Sysctls[0] = "net/ipv4/ip_forward = 0" }, "99-stratum.conf"},
 		{"an engine sysctl marked ignore-errors", func(p *Profile) { p.Sysctls[0] = "-net.ipv4.ip_forward=0" }, "99-stratum.conf"},
 		{"an engine sysctl marked ignore-errors in slashed form", func(p *Profile) { p.Sysctls[0] = " -net/ipv4/ip_forward = 0" }, "99-stratum.conf"},
+		{"the all-interfaces reverse-path filter Cilium sets", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.all.rp_filter=1" }, "Cilium sets"},
+		{"a Cilium pod interface's reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.lxc12ab.rp_filter=1" }, "Cilium sets"},
+		{"a Cilium host interface's reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.cilium_host.rp_filter=2" }, "Cilium sets"},
+		{"a glob over every interface's reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.*.rp_filter=1" }, "Cilium sets"},
+		{"a reverse-path filter in slashed form, marked ignore-errors", func(p *Profile) { p.Sysctls[0] = " -net/ipv4/conf/all/rp_filter = 1" }, "Cilium sets"},
 		{"a config file named after the engine's kubelet.conf", func(p *Profile) { p.ConfigFiles[0].Name = "kubelet.conf"; p.APIServerFlags[0].Value = "kubelet.conf" }, "engine keeps"},
 		{"a config file named after the engine's admission file", func(p *Profile) { p.ConfigFiles[1].Name = "admission-webhook.yaml" }, "engine keeps"},
 		{"a kubelet key the engine writes", func(p *Profile) { p.KubeletSettings[0].Key = "staticPodPath" }, "engine writes"},
@@ -102,6 +107,30 @@ func TestValidateRefusesEachBrokenDeclaration(t *testing.T) {
 		err := p.Validate()
 		if err == nil || !strings.Contains(err.Error(), c.wants) {
 			t.Errorf("%s: Validate = %v, want an error containing %q", c.name, err, c.wants)
+		}
+	}
+}
+
+// A reverse-path filter on a host's own uplink is the site's to set; only the
+// keys Cilium sets, and globs that can reach them, are refused.
+func TestCiliumOwnsSysctlLeavesTheHostsOwnInterfaces(t *testing.T) {
+	for key, want := range map[string]bool{
+		"net.ipv4.conf.all.rp_filter":        true,
+		"net.ipv4.conf.lxc_health.rp_filter": true,
+		"net.ipv4.conf.cilium_net.rp_filter": true,
+		"net.ipv4.conf.eth?.rp_filter":       true,
+		"net/ipv4/conf/*/rp_filter":          true,
+		"net.ipv4.conf.eth0.rp_filter":       false,
+		"net.ipv4.conf.eth0.100.rp_filter":   false,
+		"net/ipv4/conf/eth0.100/rp_filter":   false,
+		"net.ipv4.conf.default.rp_filter":    false,
+		"net.ipv4.conf.all.accept_redirects": false,
+		"net.ipv4.conf.all.log_martians":     false,
+		"net.ipv6.conf.all.accept_redirects": false,
+		"kernel.yama.ptrace_scope":           false,
+	} {
+		if got := CiliumOwnsSysctl(key); got != want {
+			t.Errorf("CiliumOwnsSysctl(%q) = %t, want %t", key, got, want)
 		}
 	}
 }
