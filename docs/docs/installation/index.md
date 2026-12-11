@@ -182,10 +182,12 @@ not follow a link.
   sysctls gets its own drop-in beside it, `/etc/sysctl.d/99-stratum-<profile>.conf`.
   It applies these files, and only these, with `sysctl -p`. The host's own
   sysctl files are applied at boot, and a restart leaves them, and the
-  settings Cilium makes, as they are. A host file that sets one of Stratum's
-  keys wins at boot and when the Cilium agent restarts, but not after a
-  Stratum start. After you change a host file, apply it with
-  `sysctl -p <that file>` or reboot.
+  settings Cilium makes, as they are. At boot, and when a Cilium agent pod
+  starts, every file is applied in name order, so a host file that sets one
+  of Stratum's keys wins then only if its name sorts after `99-stratum.conf`
+  (as `/etc/sysctl.conf` does where it is linked as `99-sysctl.conf`); a
+  Stratum start applies Stratum's value again. After you change a host file,
+  apply it with `sysctl -p <that file>` or reboot.
 
   A host file that sets `net.ipv4.conf.all.rp_filter` breaks pod networking
   whenever `sysctl --system` runs, since `sysctl --system` applies

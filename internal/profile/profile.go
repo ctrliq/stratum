@@ -226,7 +226,7 @@ func (p Profile) Validate() error {
 			return fmt.Errorf("profile %q: sysctl %q is one the engine sets in 99-stratum.conf; the two files must not set the same key", p.Name, line)
 		}
 		if CiliumOwnsSysctl(k) {
-			return fmt.Errorf("profile %q: sysctl %q is one Cilium sets in its own drop-in, which every node needs at 0", p.Name, line)
+			return fmt.Errorf("profile %q: sysctl %q sets, or can match, a reverse-path filter Cilium sets to 0 in its own drop-in; set net.ipv4.conf.<interface>.rp_filter for the host's own interfaces by name instead", p.Name, line)
 		}
 	}
 	return nil
@@ -364,28 +364,22 @@ func EngineOwnsSysctl(key string) bool {
 // CiliumOwnsSysctl reports whether key, in dotted or slashed form and with or
 // without sysctl.d's leading "-", is a reverse-path filter setting Cilium
 // sets to 0 in its own drop-in: net.ipv4.conf.<iface>.rp_filter for all, an
-// lxc* or cilium_* interface, or a glob that can match them. A profile file
-// applied after Cilium's would take that 0 back and break pod networking.
+// lxc* or cilium_* interface, or a glob (sysctl reads *, ? and [ as glob
+// characters) whose last part is rp_filter or is itself a glob. A profile
+// file applied after Cilium's would take that 0 back and break pod networking.
 func CiliumOwnsSysctl(key string) bool {
-	key = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(key), "-"))
-	if strings.ContainsAny(key, "*?") && strings.HasSuffix(key, "rp_filter") {
-		return true
+	key = strings.ReplaceAll(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(key), "-")), "/", ".")
+	if strings.ContainsAny(key, "*?[") {
+		last := key[strings.LastIndex(key, ".")+1:]
+		return last == "rp_filter" || strings.ContainsAny(last, "*?[")
 	}
-	var iface string
-	if strings.Contains(key, "/") {
-		p := strings.Split(key, "/")
-		if len(p) != 5 || p[0] != "net" || p[1] != "ipv4" || p[2] != "conf" || p[4] != "rp_filter" {
-			return false
-		}
-		iface = p[3]
-	} else {
-		rest, ok := strings.CutPrefix(key, "net.ipv4.conf.")
-		if !ok {
-			return false
-		}
-		if iface, ok = strings.CutSuffix(rest, ".rp_filter"); !ok {
-			return false
-		}
+	rest, ok := strings.CutPrefix(key, "net.ipv4.conf.")
+	if !ok {
+		return false
+	}
+	iface, ok := strings.CutSuffix(rest, ".rp_filter")
+	if !ok {
+		return false
 	}
 	return iface == "all" || strings.HasPrefix(iface, "lxc") || strings.HasPrefix(iface, "cilium_")
 }
