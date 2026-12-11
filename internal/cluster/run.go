@@ -328,6 +328,15 @@ const (
 	runtimeClassFile = addons.RuntimeClassStack + "/runtime-classes.yaml"
 )
 
+// StagedBundleFiles are the files, relative to version.ManifestsDir, that
+// writeBundles can stage under the bundled stacks.
+func StagedBundleFiles() []string {
+	return []string{
+		"crds/stratum-crds.yaml", "node-mark/node-mark-policy.yaml", "cilium/cilium.yaml", "coredns/coredns.yaml",
+		addons.UserRolesFile, addons.NetworkPolicySettingsFile, localPathFile, dashboardFile, runtimeClassFile,
+	}
+}
+
 // refuseOrphaningTheDashboard refuses spec.operator: false while the dashboard
 // stack is still staged: with no operator left, nothing would prune it or renew
 // its certificate.

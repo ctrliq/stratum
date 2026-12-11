@@ -79,6 +79,7 @@ import (
 	"github.com/ctrliq/stratum/internal/addons"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/nodestate"
+	"github.com/ctrliq/stratum/internal/stackpath"
 )
 
 // manifestResync forces a periodic re-apply even when a file's bytes are
@@ -426,6 +427,7 @@ func (d *manifestDeployer) stagedTreeMatches(desired *desiredGeneration, files [
 		recorded[stack] = true
 	}
 	staged := make(map[string][]byte, len(files))
+	withFiles := map[string]bool{}
 	for _, path := range files {
 		stack := stackOf(d.dir, path)
 		if stack == "" {
@@ -445,10 +447,20 @@ func (d *manifestDeployer) stagedTreeMatches(desired *desiredGeneration, files [
 			return false
 		}
 		staged[rel] = data
+		withFiles[stack] = true
 	}
 	digest := DigestBundles(staged)
 	if digest == desired.Digest {
 		return true
+	}
+	if left := d.leftoverStacks(withFiles); len(left) > 0 {
+		var cmds []string
+		for _, stack := range left {
+			cmds = append(cmds, "`rm -r "+filepath.Join(d.dir, stack)+"`")
+		}
+		log.Printf("manifests: staged tree digest %s does not match the recorded desired generation %d (digest %s, staged by %q, stacks %v); applying nothing this pass — %s hold files this build does not stage, which a newer release staged: remove them (%s) on every control plane, since the leading one's tree decides; the next pass then applies, with no restart",
+			digest, desired.Generation, desired.Digest, desired.Provenance, desired.Stacks, strings.Join(left, ", "), strings.Join(cmds, ", "))
+		return false
 	}
 	log.Printf("manifests: staged tree digest %s does not match the recorded desired generation %d (digest %s, staged by %q, stacks %v); applying nothing this pass — run `stratum up` on this node, which re-stages the rendered bundles and records a generation this tree matches",
 		digest, desired.Generation, desired.Digest, desired.Provenance, desired.Stacks)
@@ -467,6 +479,49 @@ func stackOf(dir, path string) string {
 		return ""
 	}
 	return parts[0]
+}
+
+// importerIndexLimit bounds the importer index's read.
+const importerIndexLimit = 1 << 20
+
+// importerStacks is the stacks the importer index in dir names: the first
+// path part of each "stack/file.yaml" it lists. None when it cannot be read.
+func importerStacks(dir string) map[string]bool {
+	f, err := os.Open(filepath.Join(dir, stackpath.ImporterIndex))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, importerIndexLimit+1))
+	if err != nil || len(data) > importerIndexLimit {
+		return nil
+	}
+	var files []string
+	if err := json.Unmarshal(data, &files); err != nil {
+		return nil
+	}
+	out := make(map[string]bool, len(files))
+	for _, rel := range files {
+		if stack, _, ok := strings.Cut(rel, "/"); ok && stack != "" {
+			out[stack] = true
+		}
+	}
+	return out
+}
+
+// leftoverStacks is the recorded stacks with files in the tree that this
+// build does not stage and no importer staged: a newer release staged them,
+// and a rollback left them.
+func (d *manifestDeployer) leftoverStacks(withFiles map[string]bool) []string {
+	imported := importerStacks(d.dir)
+	var out []string
+	for stack := range withFiles {
+		if !slices.Contains(stackpath.Bundled, stack) && !imported[stack] {
+			out = append(out, stack)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // manifestFiles returns every *.yaml/*.yml under dir: loose files (apply-only)
