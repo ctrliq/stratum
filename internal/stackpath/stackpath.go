@@ -16,10 +16,14 @@ import (
 //
 // A name added here is a directory that a release from before it does not
 // clean. A file left there by a rollback to such a release stops its operator
-// applying anything (addons.NetworkPolicySettingsFile has the why), so stage a
-// new file under one of these names, or teach the rollback to remove the new
-// directory first.
+// applying anything (addons.NetworkPolicySettingsFile has the why). A rollback
+// removes the directory when the upgrade's backup set records that it was
+// absent before; a set without that record leaves it, with a warning.
 var Bundled = []string{"crds", "node-mark", "cilium", "coredns", "local-path", "dashboard", addons.RuntimeClassStack}
+
+// ImporterIndex is the file, in the manifests directory, that lists as
+// "stack/file.yaml" the files an importer's stacks staged.
+const ImporterIndex = ".importer-stacks.json"
 
 // Engine are the cluster stacks the engine registers itself: rendered by the
 // operator leader, never staged. Their names are reserved from importers like

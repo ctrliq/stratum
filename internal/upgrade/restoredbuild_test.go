@@ -116,6 +116,42 @@ func TestRollbackRefusesAControlPlaneWithANetworkPolicy(t *testing.T) {
 	}
 }
 
+// With the table as it ships, spec.runtimeClasses refuses a rollback onto a
+// release from before it on either line, names the key and what the node does
+// without it, and lets one through that reads it, or a config without it.
+func TestRollbackRefusesARuntimeClassesListTheRestoredBuildDoesNotRead(t *testing.T) {
+	const withList = "spec:\n  runtimeClasses: [nvidia]\n"
+	for _, restored := range []string{"v1.37.1-stratum.0", "v1.36.5-stratum.0"} {
+		t.Run("refused onto "+restored, func(t *testing.T) {
+			setRoots(t, t.TempDir(), t.TempDir(), t.TempDir())
+			cfg := rollbackWithConfig(t, withList)
+			recorded(t, restored)
+			refusedUntouched(t, RollbackNode(io.Discard, RollbackOptions{DryRun: true}),
+				"--config "+cfg, "sets spec.runtimeClasses (first read by v1.36.6-stratum.0-rc.1, v1.37.2-stratum.0-rc.1)",
+				"the build this rollback restores, "+restored+", does not read that",
+				"Remove spec.runtimeClasses from the file", "until spec.runtimeClasses is added back, ", "nothing was changed")
+		})
+	}
+	for _, restored := range []string{"v1.37.2-stratum.0", "v1.36.6-stratum.0-rc.1"} {
+		t.Run("allowed onto "+restored, func(t *testing.T) {
+			setRoots(t, t.TempDir(), t.TempDir(), t.TempDir())
+			rollbackWithConfig(t, withList)
+			recorded(t, restored)
+			if err := RollbackNode(io.Discard, RollbackOptions{DryRun: true}); err != nil {
+				t.Errorf("rollback onto %s, which reads spec.runtimeClasses: %v", restored, err)
+			}
+		})
+	}
+	t.Run("allowed without the key", func(t *testing.T) {
+		setRoots(t, t.TempDir(), t.TempDir(), t.TempDir())
+		rollbackWithConfig(t, "spec:\n  operator: true\n")
+		recorded(t, "v1.37.1-stratum.0")
+		if err := RollbackNode(io.Discard, RollbackOptions{DryRun: true}); err != nil {
+			t.Errorf("rollback of a config without spec.runtimeClasses: %v", err)
+		}
+	})
+}
+
 // A set that records a build older than the key's first release is refused,
 // and the refusal names the key, its first release and the restored build.
 func TestRollbackRefusesABuildOlderThanAConfigKey(t *testing.T) {

@@ -374,6 +374,20 @@ process on them. It restores the newest backup set the last upgrade left; see
 
 3. Check the installed versions with `sudo /usr/local/bin/stratum version --components`.
 
+On a control plane, the rollback also removes the bundled add-on stack
+directories (Stratum's own, such as `runtime-classes`) under
+`/var/lib/stratum/manifests` that were absent before the upgrade, once it has
+restored the `stratum` binary; `--dry-run` lists them. A stack directory of
+your own is kept. Unless the restored release stages them again, the restored
+operator then deletes those stacks' objects from the cluster: for
+`runtime-classes`, the RuntimeClasses, so a new pod that names one is not
+created. In a cluster with several control planes, the first one rolled back
+can do this while the others still run the newer build. A file in such a
+directory that Stratum did not stage is left in place, with a warning. A backup
+set without the record of the stack directories before the upgrade (one made
+by an older upgrade) removes no directory and prints a warning instead; see
+[When an upgrade fails](#when-an-upgrade-fails).
+
 A release from before node labels, taints and runtime handlers drops them from
 `/var/lib/stratum/config/node.yaml` when it rewrites that file, and a worker restart
 never reads `spec.node`. After you roll a worker back to such a release and
@@ -416,7 +430,8 @@ A backup set with no record, because the release it restores predates the
 record, is refused for every such key, and so is one that restores a build
 that is not a release.
 
-Two such keys today are the `spec.vip.bgp` block and `spec.networkPolicy`.
+Such keys today are the `spec.vip.bgp` block, `spec.networkPolicy`, and
+`spec.runtimeClasses`, which v1.36.6 and v1.37.2 first read.
 A control plane that announces the VIP over BGP cannot announce it once rolled
 back to a release that predates the block: that release's `bgp: true` never
 peered with anything. While a rolled-back control plane holds kube-vip's lease
@@ -424,7 +439,9 @@ the VIP is unreachable, so roll back every control plane or none, and point
 clients at a control plane's own address meanwhile (`stratum ha-repoint`).
 
 Once `spec.networkPolicy` is removed, nothing is denied between the
-namespaces it listed until you add it back.
+namespaces it listed until you add it back. Once `spec.runtimeClasses` is
+removed, no RuntimeClass is published for the handlers it listed, and a pod
+that names one is not created.
 
 !!! warning "The default deny fails open after a rollback to a release without it"
     The operator's leader applies the network policies. A control plane
@@ -499,6 +516,7 @@ when it cannot confirm the member count. For an HA cluster, use
 | `kubelet <installed> is installed but node <name> reports kubelet <running>` | The kubelet did not come back on the new version. Check its log, `/var/lib/stratum/log/kubelet.log`. |
 | `the supervisor did not come back on <installed binary> with every component running within 3m0s (…)` | The upgrade keeps the new build and does not roll back. See [The supervisor restart](../appendices/upgrade-reference.md#the-supervisor-restart). |
 | `stratum rollback: this control plane restarts with … <path> (…), which sets <key> (…) …; nothing was changed` | The release the rollback restores does not read `<key>` and would refuse the config. Remove the key from the config, then roll back. See [Roll back a node](#roll-back-a-node). |
+| `WARN: backup set <stamp> records no list of the stack directories under /var/lib/stratum/manifests before the upgrade, so this rollback removes none …` | The set predates the record. If the restored release does not stage `runtime-classes` (releases before v1.36.6 and v1.37.2 do not), remove `/var/lib/stratum/manifests/runtime-classes` on every control plane rolled back to it. Leave the other directories there. |
 | `the in-progress upgrade marker /var/lib/stratum/upgrade/in-progress.json …` | The marker of an interrupted upgrade cannot be read. Check the `*.bak-<stamp>` backups, then delete the file. |
 | `<node> hosts a CoreDNS replica and no other replica became Ready within 5m0s; …` | Get a CoreDNS replica Ready on another node, then re-run the cluster upgrade. |
 | `kube-system/stratum-upgrade-node-checks: check "<name>": …` | An entry in the post-upgrade checks is malformed. Nothing was changed. Fix the entry the message names; the rules are in [Post-upgrade node checks](../appendices/upgrade-reference.md#post-upgrade-node-checks). |

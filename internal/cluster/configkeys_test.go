@@ -48,7 +48,6 @@ var baselineConfigKeys = []string{
 	"spec.node.taints",
 	"spec.operator",
 	"spec.profile",
-	"spec.runtimeClasses",
 	"spec.selinux",
 	"spec.snapshots",
 	"spec.snapshots.dir",

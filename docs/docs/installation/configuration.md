@@ -411,6 +411,18 @@ own manifests to a directory of their own.
     control plane runs a release that renders RuntimeClasses: an older one
     renders none.
 
+`stratum rollback` refuses a control plane whose config sets
+`spec.runtimeClasses` while the release it restores does not read it; remove
+the list first. The rollback then removes the `runtime-classes` directory the
+upgrade added, and the restored operator deletes the RuntimeClasses. If a
+control plane rolled back to v1.37.1 or earlier, or v1.36.5 or earlier, still
+has that directory, its operator applies nothing and logs ``staged tree digest
+... does not match the recorded desired generation ... run `stratum up` ``.
+`stratum up` does not clear it. Remove the directory instead, with
+`sudo rm -r /var/lib/stratum/manifests/runtime-classes` on every control plane
+rolled back to that release; the operator's next pass then applies with no
+restart.
+
 [GPUs](../cluster-admin/gpus.md) uses a handler and its RuntimeClass to give
 pods an NVIDIA GPU.
 
