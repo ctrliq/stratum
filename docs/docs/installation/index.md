@@ -189,11 +189,11 @@ not follow a link.
   Stratum start applies Stratum's value again. After you change a host file,
   apply it with `sysctl -p <that file>` or reboot.
 
-  A host file that sets `net.ipv4.conf.all.rp_filter` breaks pod networking
-  whenever `sysctl --system` runs, since `sysctl --system` applies
-  `/etc/sysctl.conf` after Cilium's drop-in, which sets it to `0`. Set
-  reverse-path filtering per interface instead
-  (`net.ipv4.conf.<interface>.rp_filter`).
+  Setting `net.ipv4.conf.all.rp_filter` in `/etc/sysctl.conf`, or in a host
+  drop-in that sorts after Cilium's `99-zzz-override_cilium.conf`, breaks pod
+  networking whenever `sysctl --system` runs, since it applies those after
+  Cilium's drop-in, which sets it to `0`. Set reverse-path filtering per
+  interface instead (`net.ipv4.conf.<interface>.rp_filter`).
 * It raises `fs.inotify.max_user_instances` to at least 8192 and
   `fs.inotify.max_user_watches` to at least 524288. With the distribution
   default of 128 instances, a node with a few dozen pods runs out, and a

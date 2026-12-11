@@ -99,7 +99,7 @@ func TestApplySysctlsLoadsOnlyStratumsOwnFiles(t *testing.T) {
 		want        []string
 	}{
 		{"", []string{"-p /etc/sysctl.d/99-stratum.conf"}},
-		{"/etc/sysctl.d/99-stratum-cis.conf", []string{"-p /etc/sysctl.d/99-stratum.conf", "-p /etc/sysctl.d/99-stratum-cis.conf"}},
+		{"/etc/sysctl.d/99-stratum-cis.conf", []string{"-p /etc/sysctl.d/99-stratum-cis.conf", "-p /etc/sysctl.d/99-stratum.conf"}},
 	} {
 		calls := fakeSysctl(t, func([]string) (string, error) { return "", nil })
 		if err := applySysctls(c.profileFile); err != nil {

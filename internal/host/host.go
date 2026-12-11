@@ -563,14 +563,19 @@ func sysctlError(args []string, out string, err error) error {
 // net.ipv4.conf.all.rp_filter there would take back the 0 Cilium needs on
 // every start.
 //
+// The profile's file goes first and stratum's own last, the order their names
+// sort in at boot, so where a profile's key reaches one of stratum's (a glob
+// Validate cannot see through), stratum's value wins on a start as at boot.
+//
 // Every file is attempted. procps exits non-zero when one key fails (a bridge
 // key before br_netfilter loads) having still applied the rest of that file.
 // The error names each file that failed.
 func applySysctls(profileFile string) error {
-	files := []string{version.SysctlConf}
+	var files []string
 	if profileFile != "" {
 		files = append(files, profileFile)
 	}
+	files = append(files, version.SysctlConf)
 	var errs []error
 	for _, f := range files {
 		args := []string{"-p", f}

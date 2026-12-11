@@ -343,7 +343,8 @@ func EngineOwnsKubeletKey(key string) bool { return engineKubeletKeys[key] }
 
 // engineSysctls are the keys the engine sets in its own sysctl drop-in,
 // 99-stratum.conf. A profile's drop-in is a second file applied with it, so
-// the two must not set the same key.
+// the two must not set the same key; where a glob reaches one anyway, the
+// engine's file, applied last, wins.
 var engineSysctls = map[string]bool{
 	"fs.inotify.max_user_instances":       true,
 	"fs.inotify.max_user_watches":         true,
@@ -363,24 +364,18 @@ func EngineOwnsSysctl(key string) bool {
 
 // CiliumOwnsSysctl reports whether key can set a reverse-path filter Cilium
 // sets to 0 in its own drop-in: net.ipv4.conf.<iface>.rp_filter for all, an
-// lxc* or cilium_* interface. It reads the key as sysctl does: leading "-"s
-// dropped, a dotted key turned into its /proc/sys path, and each path part a
-// glob pattern (*, ?, [...] and \ escapes). An interface part with any glob
+// lxc* or cilium_* interface. It reads the key as sysctl and the kernel do:
+// leading "-"s dropped, a dotted key turned into its /proc/sys path, empty,
+// "." and ".." parts resolved, and each path part a glob pattern (*, ?,
+// [...], POSIX classes and \ escapes). An interface part with any glob
 // character counts, since it can match a Cilium interface. A profile file
 // applied after Cilium's would take that 0 back and break pod networking.
 func CiliumOwnsSysctl(key string) bool {
 	key = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(key), "-"))
 	if i := strings.IndexAny(key, "./"); i >= 0 && key[i] == '.' {
-		key = strings.Map(func(r rune) rune {
-			switch r {
-			case '.':
-				return '/'
-			case '/':
-				return '.'
-			}
-			return r
-		}, key)
+		key = strings.NewReplacer(".", "/", "/", ".").Replace(key)
 	}
+	key = strings.TrimPrefix(path.Clean("/"+key), "/")
 	parts := strings.Split(key, "/")
 	if len(parts) != 5 {
 		return false
@@ -395,9 +390,13 @@ func CiliumOwnsSysctl(key string) bool {
 }
 
 // globMatches reports whether the glob pattern p can match s. A pattern that
-// is not well formed counts as a match, so a key that cannot be read is
-// refused rather than let through.
+// is not well formed, or uses a bracket class path.Match does not read (a
+// POSIX class such as [[:alpha:]], an equivalence or collating class), counts
+// as a match, so a key that cannot be read is refused rather than let through.
 func globMatches(p, s string) bool {
+	if strings.Contains(p, "[:") || strings.Contains(p, "[=") || strings.Contains(p, "[.") {
+		return true
+	}
 	ok, err := path.Match(strings.ReplaceAll(p, "[!", "[^"), s)
 	return ok || err != nil
 }
