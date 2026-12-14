@@ -365,17 +365,23 @@ func EngineOwnsSysctl(key string) bool {
 // CiliumOwnsSysctl reports whether key can set a reverse-path filter Cilium
 // sets to 0 in its own drop-in: net.ipv4.conf.<iface>.rp_filter for all, an
 // lxc* or cilium_* interface. It reads the key as sysctl and the kernel do:
-// leading "-"s dropped, a dotted key turned into its /proc/sys path, empty,
-// "." and ".." parts resolved, and each path part a glob pattern (*, ?,
-// [...], POSIX classes and \ escapes). An interface part with any glob
-// character counts, since it can match a Cilium interface. A profile file
-// applied after Cilium's would take that 0 back and break pod networking.
+// leading "-"s dropped, a dotted key turned into its /proc/sys path, \
+// escapes dropped, empty, "." and ".." parts resolved under /proc/sys/, and
+// each path part a glob pattern (*, ?, [...], POSIX classes). Dropping an
+// escape only turns a literal character into a glob character, so a key is
+// never let through by it. An interface part with any glob character counts,
+// since it can match a Cilium interface. A profile file applied after
+// Cilium's would take that 0 back and break pod networking.
 func CiliumOwnsSysctl(key string) bool {
+	const root = "/proc/sys/"
 	key = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(key), "-"))
 	if i := strings.IndexAny(key, "./"); i >= 0 && key[i] == '.' {
 		key = strings.NewReplacer(".", "/", "/", ".").Replace(key)
 	}
-	key = strings.TrimPrefix(path.Clean("/"+key), "/")
+	key, ok := strings.CutPrefix(path.Clean(root+strings.ReplaceAll(key, `\`, "")), root)
+	if !ok {
+		return false
+	}
 	parts := strings.Split(key, "/")
 	if len(parts) != 5 {
 		return false
