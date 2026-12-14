@@ -61,7 +61,11 @@ func stageBundled(t *testing.T, name string) []string {
 	for _, rel := range cluster.StagedBundleFiles() {
 		if strings.HasPrefix(rel, name+"/") {
 			p := filepath.Join(version.ManifestsDir, rel)
-			writeFile(t, p, "kind: ConfigMap\n", 0o644)
+			content := "kind: ConfigMap\n"
+			if name == addons.RuntimeClassStack {
+				content = addons.RuntimeClassHeader + content
+			}
+			writeFile(t, p, content, 0o644)
 			paths = append(paths, p)
 		}
 	}
@@ -263,6 +267,22 @@ func TestRollbackRemovesBundledStacksTheUpgradeAdded(t *testing.T) {
 				t.Errorf("a second cleanup = %v, %v; want nothing removed", removed, err)
 			}
 		})
+	}
+}
+
+// A runtime-classes.yaml without the header a start writes is an
+// administrator's, as a start reads it, and the rollback keeps it.
+func TestRollbackKeepsAHeaderlessRuntimeClassesFile(t *testing.T) {
+	dir := stackFixture(t)
+	recordPreUpgradeStacks(io.Discard, resumeTS)
+	file := filepath.Join(dir, addons.RuntimeClassStack, "runtime-classes.yaml")
+	writeFile(t, file, "kind: RuntimeClass\n", 0o644)
+	var out strings.Builder
+	if _, err := removeNewBundledStacks(&out, resumeTS, false); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(file) || !strings.Contains(out.String(), "WARN: left "+file) {
+		t.Errorf("headerless %s: exists %t, output %q; want it kept with a warning", file, exists(file), out.String())
 	}
 }
 

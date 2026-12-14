@@ -172,22 +172,31 @@ func removeNewBundledStacks(w io.Writer, ts string, dryRun bool) (bool, error) {
 
 // stagedByStratum reports whether file, in bundled stack name, is one a start
 // stages: a name this build stages there, or a manifest with the generated
-// header.
+// header. In the RuntimeClass stack it is only the file a start stages, with
+// the header a start writes, as a start itself reads that stack.
 func stagedByStratum(name, file, path string) bool {
-	if slices.Contains(cluster.StagedBundleFiles(), name+"/"+file) {
+	staged := slices.Contains(cluster.StagedBundleFiles(), name+"/"+file)
+	if name == addons.RuntimeClassStack {
+		return staged && startsWith(path, addons.RuntimeClassHeader)
+	}
+	if staged {
 		return true
 	}
 	if filepath.Ext(file) != ".yaml" && filepath.Ext(file) != ".yml" {
 		return false
 	}
+	return startsWith(path, generatedHeader)
+}
+
+func startsWith(path, prefix string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	head := make([]byte, len(generatedHeader))
+	head := make([]byte, len(prefix))
 	n, _ := io.ReadFull(f, head)
-	return string(head[:n]) == generatedHeader
+	return string(head[:n]) == prefix
 }
 
 func firstErr(first, err error) error {
