@@ -376,7 +376,8 @@ Then join the new controllers as in
 To remove a controller, remove its etcd member as well as shutting it down.
 Otherwise etcd keeps counting the departed node toward quorum. Run these
 commands on a surviving controller. `stratum etcdctl` connects to the etcd
-member on the node you run it on.
+member on the node you run it on. To put a new controller in its place, follow
+[Replacing a Failed Controller](replace-controller.md).
 
 1. List the members and find the departed member's ID:
 
