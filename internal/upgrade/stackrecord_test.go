@@ -459,6 +459,30 @@ func TestRollbackWithoutStackRecordWarnsAndRemovesNothing(t *testing.T) {
 	}
 }
 
+// A bundled stack added after the oldest release a rollback can restore is
+// named by the no-record warning without being listed by hand.
+func TestNoRecordWarningNamesANewBundledStack(t *testing.T) {
+	dir := stackFixture(t)
+	swap(t, &stackpath.Bundled, append(slices.Clone(stackpath.Bundled), "new-stack"))
+	stageBundled(t, "new-stack")
+	var out strings.Builder
+	if _, err := removeNewBundledStacks(&out, resumeTS, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "rm -r "+filepath.Join(dir, "new-stack")) {
+		t.Errorf("the warning does not name new-stack:\n%s", out.String())
+	}
+}
+
+// The stacks the oldest restorable release stages are all still bundled.
+func TestBundledAtOldestRollbackAreBundled(t *testing.T) {
+	for _, name := range bundledAtOldestRollback {
+		if !slices.Contains(stackpath.Bundled, name) {
+			t.Errorf("%s is not in stackpath.Bundled", name)
+		}
+	}
+}
+
 // A record that parses but has no list of the directories before the upgrade
 // cannot be used: the rollback removes nothing and warns once, naming it.
 func TestRollbackWithARecordMissingItsBeforeListRemovesNothing(t *testing.T) {
