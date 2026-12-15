@@ -180,20 +180,23 @@ not follow a link.
 * It writes `/etc/sysctl.d/99-stratum.conf` with the settings pod networking
   needs (`ip_forward` and `bridge-nf-call-iptables`). A profile that declares
   sysctls gets its own drop-in beside it, `/etc/sysctl.d/99-stratum-<profile>.conf`.
-  It applies these files, and only these, with `sysctl -p`. The host's own
-  sysctl files are applied at boot, and a restart leaves them, and the
-  settings Cilium makes, as they are. At boot, and when a Cilium agent pod
-  starts, every file is applied in name order, so a host file that sets one
-  of Stratum's keys wins then only if its name sorts after `99-stratum.conf`
-  (as `/etc/sysctl.conf` does where it is linked as `99-sysctl.conf`); a
-  Stratum start applies Stratum's value again. After you change a host file,
-  apply it with `sysctl -p <that file>` or reboot.
+  Stratum applies these files, and only these, with `sysctl -p`. It does
+  not re-apply your own sysctl files or the settings Cilium makes; the host
+  applies its own files at boot. At boot, and when a Cilium agent pod starts,
+  every file is applied in name order, so a host file that sets one of
+  Stratum's keys wins only if its name sorts after `99-stratum.conf`.
+  `/etc/sysctl.conf` does, where it is linked as `99-sysctl.conf`. The next
+  `stratum up` applies Stratum's value again. After you change a host file,
+  run `sysctl -p <that file>` or reboot.
 
-  Setting `net.ipv4.conf.all.rp_filter` in `/etc/sysctl.conf`, or in a host
-  drop-in that sorts after Cilium's `99-zzz-override_cilium.conf`, breaks pod
-  networking whenever `sysctl --system` runs, since it applies those after
-  Cilium's drop-in, which sets it to `0`. Set reverse-path filtering per
-  interface instead (`net.ipv4.conf.<interface>.rp_filter`).
+    !!! warning "A host `rp_filter` setting can break pod networking"
+        Cilium's drop-in, `99-zzz-override_cilium.conf`, sets
+        `net.ipv4.conf.all.rp_filter` to `0`. If `/etc/sysctl.conf`, or a host
+        drop-in that sorts after Cilium's, sets it too, that file is applied
+        after Cilium's at boot and when a Cilium agent pod starts, and pod
+        networking on the node breaks. Set it for your host's own interfaces
+        by name instead: `net.ipv4.conf.<interface>.rp_filter`.
+
 * It raises `fs.inotify.max_user_instances` to at least 8192 and
   `fs.inotify.max_user_watches` to at least 524288. With the distribution
   default of 128 instances, a node with a few dozen pods runs out, and a
