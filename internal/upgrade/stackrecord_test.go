@@ -496,6 +496,36 @@ func TestRollbackRemovesANameOnlyTheRecordKnows(t *testing.T) {
 	}
 }
 
+// A record's bundled name that is not a DNS-1123 label names no stack: the
+// cleanup touches neither the manifests directory nor an administrator's stack.
+func TestRollbackSkipsARecordNameThatIsNotAStack(t *testing.T) {
+	for _, name := range []string{"/", "..", ".", "a/b", ".x", ""} {
+		t.Run(name, func(t *testing.T) {
+			dir := stackFixture(t)
+			rec, err := json.Marshal(preUpgradeStacks{Before: []string{}, Bundled: []string{name}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, preUpgradeStacksPath(resumeTS), string(rec), 0o600)
+			loose := filepath.Join(dir, "loose.yaml")
+			writeFile(t, loose, testGeneratedHeader+"kind: ConfigMap\n", 0o644)
+			mine := filepath.Join(dir, "my-stack", "mine.yaml")
+			writeFile(t, mine, "kind: ConfigMap\n", 0o644)
+			var out strings.Builder
+			found, err := removeNewBundledStacks(&out, resumeTS, false)
+			if err != nil || found {
+				t.Errorf("found, err = %t, %v; want nothing found", found, err)
+			}
+			if !exists(loose) || !exists(mine) {
+				t.Errorf("a file was removed: loose %t, my-stack %t", exists(loose), exists(mine))
+			}
+			if strings.Contains(out.String(), "WARN") {
+				t.Errorf("unexpected warning:\n%s", out.String())
+			}
+		})
+	}
+}
+
 // A node whose state cannot be read is not taken for a worker in silence,
 // and a worker is left alone.
 func TestRollbackStackCleanupNeedsTheNodeState(t *testing.T) {

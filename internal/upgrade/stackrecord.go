@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/ctrliq/stratum/internal/addons"
 	"github.com/ctrliq/stratum/internal/boundedfile"
 	"github.com/ctrliq/stratum/internal/cluster"
@@ -121,7 +123,7 @@ func removeNewBundledStacks(w io.Writer, ts string, dryRun bool) (bool, error) {
 	found := false
 	var first error
 	for _, name := range names {
-		if slices.Contains(rec.Before, name) || name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		if slices.Contains(rec.Before, name) || len(validation.IsDNS1123Label(name)) > 0 {
 			continue
 		}
 		dir := filepath.Join(version.ManifestsDir, name)
