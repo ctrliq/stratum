@@ -292,7 +292,7 @@ func TestRollbackLeavesASymlinkedStackDirectory(t *testing.T) {
 	dir := stackFixture(t)
 	recordPreUpgradeStacks(io.Discard, resumeTS)
 	outside := t.TempDir()
-	writeFile(t, filepath.Join(outside, "runtime-classes.yaml"), "kind: ConfigMap\n", 0o644)
+	writeFile(t, filepath.Join(outside, "runtime-classes.yaml"), addons.RuntimeClassHeader+"kind: ConfigMap\n", 0o644)
 	if err := os.Symlink(outside, filepath.Join(dir, addons.RuntimeClassStack)); err != nil {
 		t.Fatal(err)
 	}
