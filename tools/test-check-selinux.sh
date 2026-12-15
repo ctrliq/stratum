@@ -19,7 +19,7 @@ backend_ssh() {
   cat >/dev/null
   case $cmd in
     *"/sys/fs/selinux/enforce"*) echo Enforcing ;;
-    *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo container_runtime_t ;;
+    *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo "${STUB_RUNTIME_DOMAIN:-container_runtime_t}" ;;
     *"awk -v c=etcd "*|*"awk -v c=kube-apiserver "*) echo spc_t ;;
     *'"coredns"'*) echo system_u:system_r:spc_t:s0 ;;
     *"ls -dZ /var/lib/stratum/dns"*) echo system_u:object_r:container_ro_file_t:s0 ;;
@@ -42,6 +42,10 @@ run() { # run <branch|""> -> check-selinux output on stderr, exit status
 }
 
 out=$(run release-1.35) || fail "release-1.35 should skip the confinement checks: $out"
+grep -q 'ok on 1 SELinux node(s)' <<<"$out" || fail "release-1.35: no success line: $out"
+# the checks release-1.35 keeps must still run
+if out=$(STUB_RUNTIME_DOMAIN=unconfined_t run release-1.35); then fail "release-1.35 passed an unconfined containerd"; fi
+grep -q 'want container_runtime_t' <<<"$out" || fail "release-1.35: no containerd domain failure: $out"
 for b in release-1.36 main ""; do
   if out=$(run "$b"); then fail "branch '$b' passed an unconfined node"; fi
   grep -q 'does not set enable_selinux = true' <<<"$out" || fail "branch '$b': no enable_selinux failure: $out"
