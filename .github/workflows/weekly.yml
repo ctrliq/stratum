@@ -233,6 +233,7 @@ jobs:
       - name: e2e
         env:
           PULUMI_CONFIG_PASSPHRASE: ${{ secrets.OSTESTS_PULUMI_PASSPHRASE }}
+          BRANCH: ${{ matrix.branch }}
         run: tools/ostests/run-suite.sh "$GITHUB_WORKSPACE/.branch-src/dist/stratum"
 
       # The results tarball and summary are the entire point of the run —
