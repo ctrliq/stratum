@@ -121,7 +121,7 @@ func removeNewBundledStacks(w io.Writer, ts string, dryRun bool) (bool, error) {
 	}
 	names := slices.Compact(slices.Sorted(slices.Values(slices.Concat(stackpath.Bundled, rec.Bundled))))
 	found := false
-	var first error
+	var errs []error
 	for _, name := range names {
 		if slices.Contains(rec.Before, name) || len(validation.IsDNS1123Label(name)) > 0 {
 			continue
@@ -132,7 +132,7 @@ func removeNewBundledStacks(w io.Writer, ts string, dryRun bool) (bool, error) {
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			first = firstErr(first, fmt.Errorf("read %s: %w", dir, err))
+			errs = append(errs, err)
 			continue
 		}
 		var kept []string
@@ -148,7 +148,7 @@ func removeNewBundledStacks(w io.Writer, ts string, dryRun bool) (bool, error) {
 				continue
 			}
 			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				first = firstErr(first, fmt.Errorf("remove %s: %w", path, err))
+				errs = append(errs, err)
 			}
 		}
 		if len(kept) > 0 {
@@ -166,10 +166,10 @@ func removeNewBundledStacks(w io.Writer, ts string, dryRun bool) (bool, error) {
 		case err == nil:
 			fmt.Fprintf(w, "  removed %s, a bundled stack directory absent before the upgrade\n", dir)
 		case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, fs.ErrExist):
-			first = firstErr(first, fmt.Errorf("remove %s: %w", dir, err))
+			errs = append(errs, err)
 		}
 	}
-	return found, first
+	return found, errors.Join(errs...)
 }
 
 // stagedByStratum reports whether file, in bundled stack name, is one a start
@@ -199,13 +199,6 @@ func startsWith(path, prefix string) bool {
 	head := make([]byte, len(prefix))
 	n, _ := io.ReadFull(f, head)
 	return string(head[:n]) == prefix
-}
-
-func firstErr(first, err error) error {
-	if first != nil {
-		return first
-	}
-	return err
 }
 
 // warnNoStackRecord says what a set without the record leaves to check.
@@ -253,8 +246,14 @@ func rollbackBundledStacks(w io.Writer, ts string, dryRun bool) bool {
 		return false
 	}
 	found, err := removeNewBundledStacks(w, ts, dryRun)
-	if err != nil {
-		fmt.Fprintf(w, "  WARN: %v; remove it by hand, or the restored release's operator applies nothing\n", err)
+	errs := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = j.Unwrap()
+	}
+	for _, err := range errs {
+		if err != nil {
+			fmt.Fprintf(w, "  WARN: %v; remove it by hand, or the restored release's operator applies nothing\n", err)
+		}
 	}
 	return found
 }

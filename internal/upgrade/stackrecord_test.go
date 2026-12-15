@@ -325,8 +325,36 @@ func TestRollbackReportsAStagedFileItCannotRemove(t *testing.T) {
 	if strings.Contains(out.String(), "did not stage") {
 		t.Errorf("a staged file it could not remove was reported as one stratum did not stage:\n%s", out.String())
 	}
+	if err != nil && strings.Count(err.Error(), files[0]) != 1 {
+		t.Errorf("err = %v, want %s named once", err, files[0])
+	}
 	if !exists(files[0]) || !exists(stack) {
 		t.Error("the file or its directory is gone")
+	}
+}
+
+// Every stack directory the rollback cannot clean gets its own warning.
+func TestRollbackWarnsOfEveryStackItCannotClean(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes files from a read-only directory")
+	}
+	dir := stackFixture(t)
+	recordPreUpgradeStacks(io.Discard, resumeTS)
+	var files []string
+	for _, name := range []string{"local-path", addons.RuntimeClassStack} {
+		files = append(files, stageBundled(t, name)[0])
+		stack := filepath.Join(dir, name)
+		if err := os.Chmod(stack, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(stack, 0o755) })
+	}
+	var out strings.Builder
+	rollbackBundledStacks(&out, resumeTS, false)
+	for _, f := range files {
+		if !strings.Contains(out.String(), "WARN: remove "+f) {
+			t.Errorf("no warning names %s:\n%s", f, out.String())
+		}
 	}
 }
 
