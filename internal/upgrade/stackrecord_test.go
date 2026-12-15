@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -128,17 +129,17 @@ func TestRecordPreUpgradeStacks(t *testing.T) {
 	if exists(preUpgradeStacksPath(resumeTS)) {
 		t.Error("a resume, with the stratum backup taken, wrote a record of a tree this build may have staged")
 	}
-	if rec, ok := readPreUpgradeStacks(resumeTS); ok || rec.Before != nil {
-		t.Errorf("read of a missing record = %v, %v; want none", rec.Before, ok)
+	if rec, err := readPreUpgradeStacks(resumeTS); !errors.Is(err, fs.ErrNotExist) || rec.Before != nil {
+		t.Errorf("read of a missing record = %v, %v; want none", rec.Before, err)
 	}
 	writeFile(t, preUpgradeStacksPath("20260101-000000"), `{"before":["x"],"bundled":[]}`, 0o600)
 	recordPreUpgradeStacks(io.Discard, "20260101-000000")
-	if rec, ok := readPreUpgradeStacks("20260101-000000"); !ok || !slices.Equal(rec.Before, []string{"x"}) {
-		t.Errorf("an existing record was rewritten: %v, %v", rec.Before, ok)
+	if rec, err := readPreUpgradeStacks("20260101-000000"); err != nil || !slices.Equal(rec.Before, []string{"x"}) {
+		t.Errorf("an existing record was rewritten: %v, %v", rec.Before, err)
 	}
 	writeFile(t, preUpgradeStacksPath("20260102-000000"), `{"before":`, 0o600)
-	if _, ok := readPreUpgradeStacks("20260102-000000"); ok {
-		t.Error("a malformed record was read as one")
+	if _, err := readPreUpgradeStacks("20260102-000000"); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a malformed record read as %v", err)
 	}
 }
 
@@ -147,8 +148,8 @@ func TestReadPreUpgradeStacksRefusesAnOversizedRecord(t *testing.T) {
 	stackFixture(t)
 	big := `{"before":["x"],"bundled":[],"pad":"` + strings.Repeat("a", 1<<20) + `"}`
 	writeFile(t, preUpgradeStacksPath(resumeTS), big, 0o600)
-	if rec, ok := readPreUpgradeStacks(resumeTS); ok {
-		t.Errorf("an oversized record was read: %v", rec.Before)
+	if rec, err := readPreUpgradeStacks(resumeTS); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("an oversized record read as %v, %v", rec.Before, err)
 	}
 }
 
@@ -171,8 +172,8 @@ func TestUpgradeNodeRecordsTheStackDirectories(t *testing.T) {
 		t.Fatalf("stratum backups = %v, %v; want one", baks, err)
 	}
 	ts := strings.TrimPrefix(baks[0], stratumInstallPath+".bak-")
-	if rec, ok := readPreUpgradeStacks(ts); !ok || !slices.Equal(rec.Before, []string{"coredns"}) || !slices.Contains(rec.Bundled, "coredns") {
-		t.Errorf("set %s records %v, %v, %v; want the tree's coredns and this build's bundled names", ts, rec.Before, rec.Bundled, ok)
+	if rec, err := readPreUpgradeStacks(ts); err != nil || !slices.Equal(rec.Before, []string{"coredns"}) || !slices.Contains(rec.Bundled, "coredns") {
+		t.Errorf("set %s records %v, %v, %v; want the tree's coredns and this build's bundled names", ts, rec.Before, rec.Bundled, err)
 	}
 }
 
@@ -459,7 +460,7 @@ func TestRollbackWithoutStackRecordWarnsAndRemovesNothing(t *testing.T) {
 }
 
 // A record that parses but has no list of the directories before the upgrade
-// is no record: the rollback removes nothing and warns as without one.
+// cannot be used: the rollback removes nothing and warns once, naming it.
 func TestRollbackWithARecordMissingItsBeforeListRemovesNothing(t *testing.T) {
 	for _, rec := range []string{`{"bundled":["coredns"]}`, `{}`, `{"before":null}`} {
 		t.Run(rec, func(t *testing.T) {
@@ -476,10 +477,29 @@ func TestRollbackWithARecordMissingItsBeforeListRemovesNothing(t *testing.T) {
 					t.Errorf("removed %s with a record that has no before list", f)
 				}
 			}
-			if strings.Count(out, "records no list") != 1 {
-				t.Errorf("want the no-record warning once:\n%s", out)
+			if strings.Count(out, "cannot read the stack record "+preUpgradeStacksPath(resumeTS)+": it has no before list") != 1 {
+				t.Errorf("want the unreadable-record warning once:\n%s", out)
 			}
 		})
+	}
+}
+
+// A record that is there but cannot be read is named, with the error, apart
+// from a set that has none.
+func TestRollbackNamesARecordItCannotRead(t *testing.T) {
+	stackFixture(t)
+	writeFile(t, preUpgradeStacksPath(resumeTS), `{"before":`, 0o600)
+	files := stageBundled(t, "runtime-classes")
+	var out strings.Builder
+	if _, err := removeNewBundledStacks(&out, resumeTS, false); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(files[0]) {
+		t.Error("removed a file with a record it cannot read")
+	}
+	want := "WARN: cannot read the stack record " + preUpgradeStacksPath(resumeTS) + ": unexpected end of JSON input"
+	if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "records no list") {
+		t.Errorf("output = %q, want %q and no no-record warning", out.String(), want)
 	}
 }
 

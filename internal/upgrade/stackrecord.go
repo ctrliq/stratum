@@ -91,19 +91,22 @@ func recordPreUpgradeStacks(w io.Writer, ts string) {
 	}
 }
 
-// readPreUpgradeStacks is backup set ts's record; ok is false when the set
-// has none, it cannot be read, or it has no before list, which the writer
-// always writes.
-func readPreUpgradeStacks(ts string) (preUpgradeStacks, bool) {
+// readPreUpgradeStacks is backup set ts's record. The error is fs.ErrNotExist
+// when the set has none. A record with no before list, which the writer
+// always writes, is an error.
+func readPreUpgradeStacks(ts string) (preUpgradeStacks, error) {
 	data, err := boundedfile.Read(context.Background(), preUpgradeStacksPath(ts))
 	if err != nil {
-		return preUpgradeStacks{}, false
+		return preUpgradeStacks{}, err
 	}
 	var rec preUpgradeStacks
-	if err := json.Unmarshal(data, &rec); err != nil || rec.Before == nil {
-		return preUpgradeStacks{}, false
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return preUpgradeStacks{}, err
 	}
-	return rec, true
+	if rec.Before == nil {
+		return preUpgradeStacks{}, errors.New("it has no before list")
+	}
+	return rec, nil
 }
 
 // removeNewBundledStacks removes, from each bundled stack directory that
@@ -114,9 +117,14 @@ func readPreUpgradeStacks(ts string) (preUpgradeStacks, bool) {
 // did not stage stays, with its directory, and a warning. It reports whether
 // it removed, or with dryRun would remove, a staged file.
 func removeNewBundledStacks(w io.Writer, ts string, dryRun bool) (bool, error) {
-	rec, ok := readPreUpgradeStacks(ts)
-	if !ok {
-		warnNoStackRecord(w, ts)
+	rec, err := readPreUpgradeStacks(ts)
+	if err != nil {
+		lead := fmt.Sprintf("backup set %s records no list of the stack directories under %s before the upgrade",
+			ts, version.ManifestsDir)
+		if !errors.Is(err, fs.ErrNotExist) {
+			lead = fmt.Sprintf("cannot read the stack record %s: %v", preUpgradeStacksPath(ts), err)
+		}
+		warnNoStackRecord(w, lead)
 		return false, nil
 	}
 	names := slices.Compact(slices.Sorted(slices.Values(slices.Concat(stackpath.Bundled, rec.Bundled))))
@@ -201,10 +209,11 @@ func startsWith(path, prefix string) bool {
 	return string(head[:n]) == prefix
 }
 
-// warnNoStackRecord says what a set without the record leaves to check.
-// It names only the bundled stacks some restorable release does not stage:
-// removing one that release stages stops its operator the same way.
-func warnNoStackRecord(w io.Writer, ts string) {
+// warnNoStackRecord says, after lead, what a set without a readable record
+// leaves to check. It names only the bundled stacks some restorable release
+// does not stage: removing one that release stages stops its operator the
+// same way.
+func warnNoStackRecord(w io.Writer, lead string) {
 	var cmds []string
 	for _, name := range bundledSinceOldestRollback {
 		dir := filepath.Join(version.ManifestsDir, name)
@@ -212,10 +221,10 @@ func warnNoStackRecord(w io.Writer, ts string) {
 			cmds = append(cmds, "`rm -r "+dir+"`")
 		}
 	}
-	fmt.Fprintf(w, "  WARN: backup set %s records no list of the stack directories under %s before the upgrade, so this "+
-		"rollback removes none. A directory there that the restored release does not stage stops its operator applying "+
+	fmt.Fprintf(w, "  WARN: %s, so this "+
+		"rollback removes no stack directory under %s. A directory there that the restored release does not stage stops its operator applying "+
 		"or pruning any add-on. Of the bundled stacks, only %s is not staged by every release a rollback can restore: "+
-		"remove it only if the restored release does not stage it", ts, version.ManifestsDir,
+		"remove it only if the restored release does not stage it", lead, version.ManifestsDir,
 		strings.Join(bundledSinceOldestRollback, ", "))
 	if len(cmds) > 0 {
 		fmt.Fprintf(w, " (%s)", strings.Join(cmds, ", "))
