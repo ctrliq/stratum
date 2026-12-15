@@ -245,6 +245,18 @@
       groupSlug: "go",
     },
     {
+      description: "alpine_version waits 30 days after a release. build/versions.mk builds \
+        with docker.io/library/golang:<go_version>-alpine<alpine_version>, and the golang \
+        images for a new Alpine minor are published some time after Alpine itself, often \
+        more than a week later, and until then a bump PR fails every build because its \
+        build image does not exist. Renovate cannot check that the combined tag exists, \
+        so the wait gives the golang images time to appear. \
+        internalChecksFilter is the default `strict`: no branch is opened until a release \
+        has aged.",
+      matchDepNames: ["alpine"],
+      minimumReleaseAge: "30 days",
+    },
+    {
       description: "Release branches take patch updates only, and never pre-releases. \
         main is where a pre-release is allowed to break things early.",
       matchBaseBranches: ["!main"],
