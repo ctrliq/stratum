@@ -225,8 +225,11 @@ func (p Profile) Validate() error {
 		if EngineOwnsSysctl(k) {
 			return fmt.Errorf("profile %q: sysctl %q is one the engine sets in 99-stratum.conf; the two files must not set the same key", p.Name, line)
 		}
+		if OddSysctlKey(k) {
+			return fmt.Errorf("profile %q: sysctl %q has a path part that is empty, starts with a dot or holds a backslash, which no kernel sysctl name has", p.Name, line)
+		}
 		if CiliumOwnsSysctl(k) {
-			return fmt.Errorf("profile %q: sysctl %q sets, or can match, a reverse-path filter Cilium sets to 0 in its own drop-in; set net.ipv4.conf.<interface>.rp_filter for the host's own interfaces by name instead", p.Name, line)
+			return fmt.Errorf("profile %q: sysctl %q sets, or can match, a reverse-path filter Cilium sets to 0 in its own drop-in, which a start would take back; set net.ipv4.conf.default.rp_filter in the profile, and a host's own interfaces in the host's sysctl files", p.Name, line)
 		}
 	}
 	return nil
@@ -362,27 +365,43 @@ func EngineOwnsSysctl(key string) bool {
 	return engineSysctls[strings.ReplaceAll(strings.TrimSpace(key), "/", ".")]
 }
 
-// CiliumOwnsSysctl reports whether key can set a reverse-path filter Cilium
-// sets to 0 in its own drop-in: net.ipv4.conf.<iface>.rp_filter for all, an
-// lxc* or cilium_* interface. It reads the key as sysctl and the kernel do:
-// leading "-"s dropped, a dotted key turned into its /proc/sys path, \
-// escapes dropped, empty, "." and ".." parts resolved under /proc/sys/, and
-// each path part a glob pattern (*, ?, [...], POSIX classes). Dropping an
-// escape only turns a literal character into a glob character, so a key is
-// never let through by it. An interface part with any glob character counts,
-// since it can match a Cilium interface. A profile file applied after
-// Cilium's would take that 0 back and break pod networking.
-func CiliumOwnsSysctl(key string) bool {
-	const root = "/proc/sys/"
+// sysctlPath is key as procps reads it, as a path under /proc/sys: leading
+// "-"s dropped, and a dotted key's dots and slashes swapped.
+func sysctlPath(key string) string {
 	key = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(key), "-"))
 	if i := strings.IndexAny(key, "./"); i >= 0 && key[i] == '.' {
 		key = strings.NewReplacer(".", "/", "/", ".").Replace(key)
 	}
-	key, ok := strings.CutPrefix(path.Clean(root+strings.ReplaceAll(key, `\`, "")), root)
-	if !ok {
-		return false
+	return key
+}
+
+// OddSysctlKey reports whether key has a path part that is empty, starts with
+// a dot or holds a backslash. No kernel sysctl name has one, and a glob or
+// escape in such a part can reach a key outside the one it seems to name.
+func OddSysctlKey(key string) bool {
+	for _, part := range strings.Split(sysctlPath(key), "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.Contains(part, `\`) {
+			return true
+		}
 	}
-	parts := strings.Split(key, "/")
+	return false
+}
+
+// CiliumOwnsSysctl reports whether key can set a reverse-path filter Cilium
+// sets to 0 in its own drop-in: net.ipv4.conf.<iface>.rp_filter for all, an
+// lxc* or cilium_* interface. A profile file applied after Cilium's would
+// take that 0 back and break pod networking. Each path part is a glob pattern
+// (*, ?, [...], POSIX classes). The key is read as procps reads it, and as
+// BusyBox does, with every dot a separator. An odd key (OddSysctlKey) counts.
+func CiliumOwnsSysctl(key string) bool {
+	if OddSysctlKey(key) {
+		return true
+	}
+	p := sysctlPath(key)
+	return ciliumRPFilter(strings.Split(p, "/")) || ciliumRPFilter(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '.' }))
+}
+
+func ciliumRPFilter(parts []string) bool {
 	if len(parts) != 5 {
 		return false
 	}
@@ -391,8 +410,26 @@ func CiliumOwnsSysctl(key string) bool {
 			return false
 		}
 	}
-	iface := parts[3]
-	return strings.ContainsAny(iface, `*?[\`) || iface == "all" || strings.HasPrefix(iface, "lxc") || strings.HasPrefix(iface, "cilium_")
+	return ciliumInterface(parts[3])
+}
+
+// ciliumInterface reports whether the glob pattern iface can match all, or
+// an interface named lxc* or cilium_*. A pattern whose literal start is
+// compatible with lxc or cilium_ counts.
+func ciliumInterface(iface string) bool {
+	if globMatches(iface, "all") {
+		return true
+	}
+	lit := iface
+	if i := strings.IndexAny(iface, "*?["); i >= 0 {
+		lit = iface[:i]
+	}
+	for _, prefix := range []string{"lxc", "cilium_"} {
+		if strings.HasPrefix(lit, prefix) || (lit != iface && strings.HasPrefix(prefix, lit)) {
+			return true
+		}
+	}
+	return false
 }
 
 // globMatches reports whether the glob pattern p can match s. A pattern that
