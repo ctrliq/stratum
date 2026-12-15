@@ -644,11 +644,10 @@ because that start otherwise creates a new CA. The commands call Stratum as
     # /usr/local/bin/stratum snapshot rejoin --server https://<replacement-ip>:6443 --yes --force
     ```
 
-    Rejoin discards its old etcd data and copies the replacement's. A rejoin
-    started before etcd runs can leave etcd running without its manifest, and
-    then fails with `static pod etcd still serving on :2379`. Running it again
-    fails the same way. Stop that etcd with `pkill -x etcd`, then run rejoin
-    again. Once it has rejoined, restart its kubelet with `pkill -x kubelet`. When every one
+    Rejoin discards its old etcd data and copies the replacement's. Before it
+    stops etcd, rejoin waits up to two minutes for etcd to start. If rejoin
+    still fails with `static pod etcd still serving on :2379`, stop that etcd
+    with `pkill -x etcd`, then run rejoin again. Once it has rejoined, restart its kubelet with `pkill -x kubelet`. When every one
     has rejoined, do the restarts in step 4 of
     [After a restore](#after-a-restore).
 
