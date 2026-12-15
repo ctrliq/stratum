@@ -134,6 +134,13 @@ func TestCiliumOwnsSysctlLeavesTheHostsOwnInterfaces(t *testing.T) {
 		"net.ipv4.conf.cil*.rp_filter":                               true,
 		"net.ipv4.conf.?xc0.rp_filter":                               true,
 		"net.ipv4.conf.[a-z]ll.rp_filter":                            true,
+		"net.ipv4.conf.[en]*.rp_filter":                              false,
+		"net.ipv4.conf.[^acl]*.rp_filter":                            false,
+		"net.ipv4.conf.[a-z]*.rp_filter":                             true,
+		"net.ipv4.conf.[l]x*.rp_filter":                              true,
+		"net.ipv4.conf.c[i]l*.rp_filter":                             true,
+		"net.ipv4.conf.[!e]*.rp_filter":                              true,
+		"net.ipv4.conf.l[x.rp_filter":                                true,
 		"net/ipv4/conf/all.rp_filter":                                true,
 		"net/ipv4/conf/default/.?/all/rp_filter":                     true,
 		"net/ipv4/conf/default/.[.]/all/rp_filter":                   true,
@@ -198,7 +205,7 @@ func TestCiliumOwnsSysctlLeavesTheHostsOwnInterfaces(t *testing.T) {
 // A profile may set the default reverse-path filter and a glob over host
 // interface names that cannot reach a Cilium one.
 func TestValidateAcceptsAHostInterfaceGlob(t *testing.T) {
-	for _, line := range []string{"net.ipv4.conf.default.rp_filter=1", "net.ipv4.conf.en*.rp_filter=1", "net.ipv4.conf.eth?.rp_filter=1"} {
+	for _, line := range []string{"net.ipv4.conf.default.rp_filter=1", "net.ipv4.conf.en*.rp_filter=1", "net.ipv4.conf.eth?.rp_filter=1", "net.ipv4.conf.[en]*.rp_filter=1"} {
 		p := full()
 		p.Sysctls[0] = line
 		if err := p.Validate(); err != nil {

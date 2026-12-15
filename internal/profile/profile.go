@@ -420,16 +420,65 @@ func ciliumInterface(iface string) bool {
 	if globMatches(iface, "all") {
 		return true
 	}
-	lit := iface
-	if i := strings.IndexAny(iface, "*?["); i >= 0 {
-		lit = iface[:i]
-	}
 	for _, prefix := range []string{"lxc", "cilium_"} {
-		if strings.HasPrefix(lit, prefix) || (lit != iface && strings.HasPrefix(prefix, lit)) {
+		if globReachesPrefix(iface, prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+// globReachesPrefix reports whether the glob pattern p can match some name
+// that starts with prefix. It walks p one element at a time against prefix:
+// a '*' can take the rest of it, and a bracket class is tested against the
+// prefix's character. A class that is not closed counts as a match.
+func globReachesPrefix(p, prefix string) bool {
+	for _, c := range prefix {
+		if p == "" {
+			return false
+		}
+		switch p[0] {
+		case '*':
+			return true
+		case '?':
+			p = p[1:]
+		case '[':
+			end := classEnd(p)
+			if end < 0 {
+				return true
+			}
+			if !globMatches(p[:end], string(c)) {
+				return false
+			}
+			p = p[end:]
+		default:
+			r, size := utf8.DecodeRuneInString(p)
+			if r != c {
+				return false
+			}
+			p = p[size:]
+		}
+	}
+	return true
+}
+
+// classEnd returns the index just past the ']' that closes the bracket class
+// p starts with, as path.Match reads it, or -1 when the class is not closed.
+func classEnd(p string) int {
+	i := 1
+	if i < len(p) && (p[i] == '^' || p[i] == '!') {
+		i++
+	}
+	for first := true; i < len(p); first = false {
+		if p[i] == ']' && !first {
+			return i + 1
+		}
+		if p[i] == '\\' {
+			i++
+		}
+		i++
+	}
+	return -1
 }
 
 // globMatches reports whether the glob pattern p can match s. A pattern that
