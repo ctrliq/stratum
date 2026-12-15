@@ -202,6 +202,8 @@ var (
 	rejoinStartPod    = staticpod.Start
 	rejoinStopPod     = func(name string) error { return staticpod.Stop(name, 90*time.Second) }
 	rejoinEtcdRunning = func() bool { running, err := staticpod.Running("etcd"); return running || err != nil }
+	rejoinPodExists   = staticpod.Exists
+	rejoinPodRunning  = func(name string) bool { running, err := staticpod.Running(name); return running || err != nil }
 	rejoinDataMark    = etcdDataMarkNow
 	rejoinNow         = time.Now
 	rejoinSleep       = time.Sleep
@@ -247,6 +249,9 @@ var (
 	rejoinPollInterval = 2 * time.Second
 	rejoinReportEvery  = 30 * time.Second
 	rejoinPromoteEvery = 10 * time.Second
+	// rejoinPodStartWait bounds the wait for a booting node's static pods, so a
+	// node whose etcd cannot start is still rejoined.
+	rejoinPodStartWait = 2 * time.Minute
 )
 
 // rejoinWipeLocalState is the first destructive step. It exists as a
@@ -256,7 +261,7 @@ var (
 var rejoinWipeLocalState = func(w io.Writer) error {
 	k8sutil.Step(w, "rejoin: stop local apiserver + etcd")
 	for _, name := range []string{"kube-apiserver", "etcd"} {
-		if err := staticpod.Stop(name, 90*time.Second); err != nil {
+		if err := rejoinStopPod(name); err != nil {
 			return fmt.Errorf("rejoin: could not stop %s: %w", name, err)
 		}
 	}
