@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -424,22 +425,29 @@ var (
 
 // verifyEventually is the post-publication readback: verify retries the
 // 404s that a not-yet-converged mount produces, within a budget, so a
-// healthy release is never failed for propagation lag alone. Any other
-// error (transport failure, non-404 status, corrupt or mismatched
-// readback) still fails immediately.
+// healthy release is never failed for propagation lag alone. Each request
+// is itself bounded by the remaining budget -- a stalled response ends
+// the poll, it cannot outlive it -- and any other error (transport
+// failure, non-404 status, corrupt or mismatched readback) fails
+// immediately.
 func (publisher depotPublisher) verifyEventually(ctx context.Context, record fileRecord) error {
 	deadline := time.Now().Add(readbackConvergeBudget)
 	for {
-		exists, err := publisher.verify(ctx, record)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("%s did not become visible on /dlv2 within %s of publication (S3-Files mount convergence)", record.Path, readbackConvergeBudget)
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, remaining)
+		exists, err := publisher.verify(requestCtx, record)
+		cancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				return fmt.Errorf("%s did not become visible on /dlv2 within %s of publication (S3-Files mount convergence)", record.Path, readbackConvergeBudget)
+			}
 			return err
 		}
 		if exists {
 			return nil
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return fmt.Errorf("%s did not become visible on /dlv2 within %s of publication (S3-Files mount convergence)", record.Path, readbackConvergeBudget)
 		}
 		wait := readbackConvergeInterval
 		if remaining < wait {
@@ -453,14 +461,74 @@ func (publisher depotPublisher) verifyEventually(ctx context.Context, record fil
 	}
 }
 
-func (publisher depotPublisher) create(ctx context.Context, record fileRecord, open func() (io.ReadCloser, error)) error {
+// fetchEventually polls the S3-Files mount until path returns 200 and
+// yields the stored bytes -- the read counterpart of verifyEventually,
+// for content the caller has no digest to check against (the manifest
+// reconciliation in publish).
+func (publisher depotPublisher) fetchEventually(ctx context.Context, path string) ([]byte, error) {
+	deadline := time.Now().Add(readbackConvergeBudget)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, fmt.Errorf("%s did not become visible on /dlv2 within %s of upload (S3-Files mount convergence)", path, readbackConvergeBudget)
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, remaining)
+		response, err := publisher.request(requestCtx, http.MethodGet, "/dlv2/stratum-binaries/"+path, nil, fileRecord{})
+		if err == nil {
+			code := response.StatusCode
+			switch code {
+			case http.StatusOK:
+				stored, readErr := io.ReadAll(io.LimitReader(response.Body, 128*1024+1))
+				response.Body.Close()
+				cancel()
+				if readErr != nil {
+					return nil, readErr
+				}
+				return stored, nil
+			case http.StatusNotFound:
+				response.Body.Close()
+			default:
+				response.Body.Close()
+				cancel()
+				return nil, fmt.Errorf("fetch of %s returned HTTP %d", path, code)
+			}
+		}
+		cancel()
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				return nil, fmt.Errorf("%s did not become visible on /dlv2 within %s of upload (S3-Files mount convergence)", path, readbackConvergeBudget)
+			}
+			return nil, err
+		}
+		wait := readbackConvergeInterval
+		if remaining < wait {
+			wait = remaining
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+// create uploads one artifact and reports whether the server already
+// held it (HTTP 409). It deliberately does NOT wait for the S3-Files
+// mount to converge: publish defers every readback until all uploads
+// have been sent, so a release pays the 50-120s convergence window once
+// instead of once per artifact -- serial per-file waits would exhaust
+// the release job's timeout on larger releases.
+func (publisher depotPublisher) create(ctx context.Context, record fileRecord, open func() (io.ReadCloser, error)) (bool, error) {
 	exists, err := publisher.verify(ctx, record)
-	if err != nil || exists {
-		return err
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		return false, nil
 	}
 	body, err := open()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer body.Close()
 	started := time.Now()
@@ -468,7 +536,7 @@ func (publisher depotPublisher) create(ctx context.Context, record fileRecord, o
 	response, err := publisher.request(ctx, http.MethodPost, "/api/v4/upload/stratum-binaries/"+record.Path+"?skip_post_upload=true", body, record)
 	if err != nil {
 		reportTransfer("upload", record.Path, 0, started, 0)
-		return err
+		return false, err
 	}
 	response.Body.Close()
 	var uploaded int64
@@ -477,9 +545,9 @@ func (publisher depotPublisher) create(ctx context.Context, record fileRecord, o
 	}
 	reportTransfer("upload", record.Path, uploaded, started, response.StatusCode)
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusConflict {
-		return fmt.Errorf("create of %s returned HTTP %d", record.Path, response.StatusCode)
+		return false, fmt.Errorf("create of %s returned HTTP %d", record.Path, response.StatusCode)
 	}
-	return publisher.verifyEventually(ctx, record)
+	return response.StatusCode == http.StatusConflict, nil
 }
 
 func (publisher depotPublisher) publish(ctx context.Context, directory string, release *manifest, files []fileRecord) error {
@@ -522,6 +590,14 @@ func (publisher depotPublisher) publish(ctx context.Context, directory string, r
 	if _, err := manifestBytes(*release); err != nil {
 		return err
 	}
+	// Deferred file readbacks: every artifact is uploaded first (no
+	// convergence waits serialized in front of the next upload -- a
+	// 50-120s window per artifact would exhaust the release job's
+	// timeout on larger releases), then each artifact's /dlv2 visibility
+	// is polled, paying the window once collectively. Only after every
+	// artifact is verified does the manifest -- the completion marker --
+	// get written.
+	pending := make([]fileRecord, 0, len(files))
 	for _, record := range files {
 		if response.StatusCode == http.StatusOK {
 			exists, err := publisher.verify(ctx, record)
@@ -533,7 +609,13 @@ func (publisher depotPublisher) publish(ctx context.Context, directory string, r
 			}
 			continue
 		}
-		if err := publisher.create(ctx, record, func() (io.ReadCloser, error) { return os.Open(localFile(directory, record)) }); err != nil {
+		if _, err := publisher.create(ctx, record, func() (io.ReadCloser, error) { return os.Open(localFile(directory, record)) }); err != nil {
+			return err
+		}
+		pending = append(pending, record)
+	}
+	for _, pendingRecord := range pending {
+		if err := publisher.verifyEventually(ctx, pendingRecord); err != nil {
 			return err
 		}
 	}
@@ -546,5 +628,43 @@ func (publisher depotPublisher) publish(ctx context.Context, directory string, r
 	}
 	digest := sha256.Sum256(body)
 	record := fileRecord{Path: manifestPath, Size: int64(len(body)), SHA256: hex.EncodeToString(digest[:])}
-	return publisher.create(ctx, record, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil })
+	conflicted, err := publisher.create(ctx, record, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil })
+	if err != nil {
+		return err
+	}
+	if conflicted {
+		// S3 already holds a manifest at this path while the lookup
+		// above 404'd: a previous attempt uploaded it inside the
+		// S3-Files mount convergence window, so /dlv2 has not shown it
+		// yet and the fresh PublishedAt minted above does not match the
+		// stored bytes. Reconcile against the stored manifest -- adopt
+		// its PublishedAt when it is the same release (identical bytes
+		// once the timestamp is adopted), fail on anything genuinely
+		// different, exactly like the visible-manifest path does.
+		stored, err := publisher.fetchEventually(ctx, manifestPath)
+		if err != nil {
+			return err
+		}
+		var previous manifest
+		decoder := json.NewDecoder(bytes.NewReader(stored))
+		decoder.DisallowUnknownFields()
+		if len(stored) > 128*1024 || decoder.Decode(&previous) != nil {
+			return fmt.Errorf("existing release manifest is invalid")
+		}
+		publishedAt, err := time.Parse(time.RFC3339, previous.PublishedAt)
+		if err != nil || publishedAt.After(time.Now()) {
+			return fmt.Errorf("existing release publication timestamp is invalid")
+		}
+		release.PublishedAt = previous.PublishedAt
+		adopted, err := manifestBytes(*release)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(stored, adopted) {
+			return fmt.Errorf("immutable release manifest conflict at %s", manifestPath)
+		}
+		adoptedDigest := sha256.Sum256(adopted)
+		record = fileRecord{Path: manifestPath, Size: int64(len(adopted)), SHA256: hex.EncodeToString(adoptedDigest[:])}
+	}
+	return publisher.verifyEventually(ctx, record)
 }
