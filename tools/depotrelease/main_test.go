@@ -598,6 +598,205 @@ func TestRetriedPublishWithinConvergenceWindowAdoptsStoredManifest(t *testing.T)
 	}
 }
 
+// slowClient wraps a test server's client with a per-request delay, to
+// stretch a publish's phases across a simulated S3-Files import window.
+func slowClient(server *httptest.Server, delay time.Duration) *http.Client {
+	inner := server.Client()
+	return &http.Client{
+		Timeout:   inner.Timeout,
+		Transport: delayTransport{base: inner.Transport, delay: delay},
+	}
+}
+
+type delayTransport struct {
+	base  http.RoundTripper
+	delay time.Duration
+}
+
+func (t delayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	time.Sleep(t.delay)
+	return t.base.RoundTrip(req)
+}
+
+// Narrower race than the interrupted-retry test: the stored manifest
+// becomes /dlv2-visible AFTER the lookup 404'd but BEFORE the manifest
+// upload runs. A digest-checking preflight on the manifest POST would
+// see the stored bytes, reject the freshly minted PublishedAt as an
+// immutable-content conflict, and fail the retry before the 409 could
+// trigger reconciliation -- so the manifest upload skips the preflight
+// and lets the create-only POST (S3 is the truth) drive reconciliation.
+func TestManifestBecomingVisibleMidPublishIsReconciled(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-midvisible", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 2*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	previous := release
+	previous.PublishedAt = time.Now().Add(-30 * time.Second).UTC().Format(time.RFC3339)
+	storedManifest, err := manifestBytes(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mountImportLag = 60 * time.Millisecond
+	stored := map[string][]byte{}
+	uploadedAt := map[string]time.Time{}
+	var mu sync.Mutex
+	// Artifacts: stored and already visible -- but each request is
+	// slowed so the manifest's import window expires mid-publish (the
+	// manifest becomes visible before the manifest upload runs).
+	for _, record := range manifestFiles(release) {
+		contents, err := os.ReadFile(localFile(directory, record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored[record.Path] = contents
+		uploadedAt[record.Path] = time.Now().Add(-time.Minute)
+	}
+	manifestPath := "releases/dev-midvisible/manifest.json"
+	stored[manifestPath] = storedManifest
+	uploadedAt[manifestPath] = time.Now().Add(-40 * time.Millisecond) // visible ~20ms in, mid-artifact-phase
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			uploaded, exists := stored[key]
+			if !exists || time.Since(uploadedAt[key]) < mountImportLag {
+				writer.WriteHeader(http.StatusNotFound)
+				return
+			}
+			writer.Write(uploaded)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		uploadedAt[key] = time.Now()
+	}))
+	defer server.Close()
+	// Slow every request just enough that the artifact phase outlasts
+	// the manifest's import window (visible at ~20ms) before the
+	// manifest upload runs.
+	publisher := depotPublisher{client: slowClient(server, 8*time.Millisecond), origin: server.URL, username: "test-publisher", token: "test-token"}
+	files := manifestFiles(release)
+	if err := publisher.publish(context.Background(), directory, &release, files); err != nil {
+		t.Fatalf("retry whose stored manifest became visible mid-publish was not reconciled: %v", err)
+	}
+	if release.PublishedAt != previous.PublishedAt {
+		t.Fatalf("stored manifest's PublishedAt was not adopted: got %s, want %s", release.PublishedAt, previous.PublishedAt)
+	}
+}
+
+// The convergence budget bounds waiting for visibility, not reading the
+// artifact back: a visible 200 whose body transfers slower than the
+// budget (a gigabyte-scale archive part on a slow mount) must still
+// verify under the client's transfer timeout, not be killed mid-copy.
+func TestConvergenceBudgetDoesNotBoundTheBodyTransfer(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-slowbody", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 10*time.Millisecond, 100*time.Millisecond
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	const dripPause = 20 * time.Millisecond // ~9 pauses => transfer ~180ms > 100ms budget
+	stored := map[string][]byte{}
+	uploaded := map[string]bool{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+		isUploaded := uploaded[key]
+		body, hasBody := stored[key]
+		mu.Unlock()
+		if req.Method == http.MethodGet && isUploaded && hasBody {
+			// Visible immediately, but drip the body slower than the
+			// convergence budget.
+			chunks := 10
+			chunk := len(body) / chunks
+			if chunk == 0 {
+				chunk = 1
+			}
+			for i := 0; i < len(body); i += chunk {
+				end := i + chunk
+				if end > len(body) {
+					end = len(body)
+				}
+				writer.Write(body[i:end])
+				if flusher, ok := writer.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				time.Sleep(dripPause)
+			}
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			if body, exists := stored[key]; exists {
+				writer.Write(body)
+			} else {
+				writer.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		uploadKey := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[uploadKey]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[uploadKey] = body
+		uploaded[uploadKey] = true
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	started := time.Now()
+	if err := publisher.publish(context.Background(), directory, &release, manifestFiles(release)); err != nil {
+		t.Fatalf("readback of a visible artifact transferring slower than the convergence budget was failed: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 8*dripPause {
+		t.Fatalf("test did not exercise a transfer slower than the budget: publish took only %s", elapsed)
+	}
+}
+
 // A readback request stalled past the convergence budget must be killed by
 // the budget -- the publish fails on schedule, it never waits out a hung
 // response on the client's 20-minute timeout.

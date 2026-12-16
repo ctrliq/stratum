@@ -423,13 +423,13 @@ var (
 	readbackConvergeBudget   = 5 * time.Minute
 )
 
-// verifyEventually is the post-publication readback: verify retries the
-// 404s that a not-yet-converged mount produces, within a budget, so a
-// healthy release is never failed for propagation lag alone. Each request
-// is itself bounded by the remaining budget -- a stalled response ends
-// the poll, it cannot outlive it -- and any other error (transport
-// failure, non-404 status, corrupt or mismatched readback) fails
-// immediately.
+// verifyEventually is the post-publication readback: it polls the
+// S3-Files mount until the artifact is /dlv2-visible, within the
+// convergence budget, then performs the digest-verifying readback
+// under the publisher's client timeout. The budget bounds waiting for
+// visibility, not transferring the bytes -- release archives are
+// gigabytes and a valid readback legitimately takes longer than the
+// convergence window to download and hash.
 func (publisher depotPublisher) verifyEventually(ctx context.Context, record fileRecord) error {
 	deadline := time.Now().Add(readbackConvergeBudget)
 	for {
@@ -438,7 +438,7 @@ func (publisher depotPublisher) verifyEventually(ctx context.Context, record fil
 			return fmt.Errorf("%s did not become visible on /dlv2 within %s of publication (S3-Files mount convergence)", record.Path, readbackConvergeBudget)
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, remaining)
-		exists, err := publisher.verify(requestCtx, record)
+		visible, err := publisher.visible(requestCtx, record)
 		cancel()
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
@@ -446,8 +446,11 @@ func (publisher depotPublisher) verifyEventually(ctx context.Context, record fil
 			}
 			return err
 		}
-		if exists {
-			return nil
+		if visible {
+			// Digest-verifying readback under the client's transfer
+			// timeout, not the convergence budget (see above).
+			_, err := publisher.verify(ctx, record)
+			return err
 		}
 		wait := readbackConvergeInterval
 		if remaining < wait {
@@ -458,6 +461,26 @@ func (publisher depotPublisher) verifyEventually(ctx context.Context, record fil
 			return ctx.Err()
 		case <-time.After(wait):
 		}
+	}
+}
+
+// visible reports whether the artifact is readable on /dlv2 without
+// reading or verifying its contents -- the cheap probe the
+// convergence poll is bounded by. A 200 only says the mount shows the
+// object; the digest check happens in the full verify afterwards.
+func (publisher depotPublisher) visible(ctx context.Context, record fileRecord) (bool, error) {
+	response, err := publisher.request(ctx, http.MethodGet, "/dlv2/stratum-binaries/"+record.Path, nil, fileRecord{})
+	if err != nil {
+		return false, err
+	}
+	response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	default:
+		return false, fmt.Errorf("visibility probe of %s returned HTTP %d", record.Path, response.StatusCode)
 	}
 }
 
@@ -526,6 +549,41 @@ func (publisher depotPublisher) create(ctx context.Context, record fileRecord, o
 	if exists {
 		return false, nil
 	}
+	body, err := open()
+	if err != nil {
+		return false, err
+	}
+	defer body.Close()
+	started := time.Now()
+	fmt.Printf("upload %s: size_bytes=%d starting\n", record.Path, record.Size)
+	response, err := publisher.request(ctx, http.MethodPost, "/api/v4/upload/stratum-binaries/"+record.Path+"?skip_post_upload=true", body, record)
+	if err != nil {
+		reportTransfer("upload", record.Path, 0, started, 0)
+		return false, err
+	}
+	response.Body.Close()
+	var uploaded int64
+	if response.StatusCode == http.StatusOK {
+		uploaded = record.Size
+	}
+	reportTransfer("upload", record.Path, uploaded, started, response.StatusCode)
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusConflict {
+		return false, fmt.Errorf("create of %s returned HTTP %d", record.Path, response.StatusCode)
+	}
+	return response.StatusCode == http.StatusConflict, nil
+}
+
+// createManifest uploads the completion manifest. Unlike create it
+// skips the digest-checking preflight: an interrupted attempt's
+// manifest can become /dlv2-visible between publish's lookup and this
+// call, and a preflight digest check would reject the fresh
+// PublishedAt as an immutable-content conflict before the POST's 409
+// can trigger timestamp reconciliation in publish. The POST is
+// create-only, so S3 holds the truth: 200 is a fresh write, 409 means
+// a stored object the caller must reconcile against. Artifacts keep
+// the strict preflight -- for them a stored byte difference is genuine
+// immutable-content corruption, not a minted timestamp.
+func (publisher depotPublisher) createManifest(ctx context.Context, record fileRecord, open func() (io.ReadCloser, error)) (bool, error) {
 	body, err := open()
 	if err != nil {
 		return false, err
@@ -628,7 +686,7 @@ func (publisher depotPublisher) publish(ctx context.Context, directory string, r
 	}
 	digest := sha256.Sum256(body)
 	record := fileRecord{Path: manifestPath, Size: int64(len(body)), SHA256: hex.EncodeToString(digest[:])}
-	conflicted, err := publisher.create(ctx, record, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil })
+	conflicted, err := publisher.createManifest(ctx, record, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil })
 	if err != nil {
 		return err
 	}
