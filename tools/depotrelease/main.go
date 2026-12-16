@@ -421,7 +421,7 @@ func (publisher depotPublisher) create(ctx context.Context, record fileRecord, o
 	defer body.Close()
 	started := time.Now()
 	fmt.Printf("upload %s: size_bytes=%d starting\n", record.Path, record.Size)
-	response, err := publisher.request(ctx, http.MethodPost, "/api/v1/upload/stratum/stratum-binaries/"+record.Path+"?skip_post_upload=true", body, record)
+	response, err := publisher.request(ctx, http.MethodPost, "/api/v4/upload/stratum-binaries/"+record.Path+"?skip_post_upload=true", body, record)
 	if err != nil {
 		reportTransfer("upload", record.Path, 0, started, 0)
 		return err

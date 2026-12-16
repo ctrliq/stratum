@@ -357,12 +357,12 @@ func TestPublicationIsCreateOnlyManifestLastAndRetrySafe(t *testing.T) {
 			}
 			return
 		}
-		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v1/upload/stratum/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
 			t.Errorf("unexpected write %s %s", req.Method, req.URL)
 			writer.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		key := strings.TrimPrefix(req.URL.Path, "/api/v1/upload/stratum/stratum-binaries/")
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
 		if _, exists := stored[key]; exists {
 			writer.WriteHeader(http.StatusConflict)
 			return
@@ -532,7 +532,7 @@ func TestFailedPublicationDoesNotCreateManifest(t *testing.T) {
 					writer.WriteHeader(http.StatusInternalServerError)
 					return
 				}
-				stored[strings.TrimPrefix(req.URL.Path, "/api/v1/upload/stratum/stratum-binaries/")] = []byte("corrupt-readback")
+				stored[strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")] = []byte("corrupt-readback")
 			}))
 			defer server.Close()
 			client := server.Client()
@@ -589,7 +589,7 @@ func TestDepotWorkflowConfigurationLint(t *testing.T) {
 			t.Fatal("Depot job timeout must remain 60 minutes pending real throughput measurements")
 		}
 		expectedSecret := "${{ secrets.DEPOT_DEV_TOKEN }}"
-		expectedHostname := "${{ vars.DEPOT_DEV_HOSTNAME }}"
+		expectedHostname := "admin.depot.ciq.dev"
 		expectedDestination := "--environment dev"
 		if name == "dev-release" {
 			for _, job := range []string{"meta", "release", "build", "images"} {
@@ -605,7 +605,7 @@ func TestDepotWorkflowConfigurationLint(t *testing.T) {
 			}
 		} else {
 			expectedSecret = "${{ secrets[matrix.token] }}"
-			expectedHostname = "${{ vars[matrix.hostname] }}"
+			expectedHostname = "${{ matrix.hostname }}"
 			expectedDestination = `--environment "$DEPOT_ENVIRONMENT"`
 			var include []map[string]string
 			if err := json.Unmarshal(depot.Strategy.Matrix.Include, &include); err != nil {
@@ -615,7 +615,7 @@ func TestDepotWorkflowConfigurationLint(t *testing.T) {
 			for _, leg := range include {
 				legs[leg["environment"]] = [2]string{leg["token"], leg["hostname"]}
 			}
-			if len(legs) != 2 || legs["prod"] != [2]string{"DEPOT_PROD_TOKEN", "DEPOT_PROD_HOSTNAME"} || legs["dev"] != [2]string{"DEPOT_DEV_TOKEN", "DEPOT_DEV_HOSTNAME"} {
+			if len(legs) != 2 || legs["prod"] != [2]string{"DEPOT_PROD_TOKEN", "admin.depot.ciq.com"} || legs["dev"] != [2]string{"DEPOT_DEV_TOKEN", "admin.depot.ciq.dev"} {
 				t.Fatalf("release Depot legs are not prod and dev bound to their own token and hostname variable: %v", legs)
 			}
 			if depot.Strategy.FailFast == nil || *depot.Strategy.FailFast {
