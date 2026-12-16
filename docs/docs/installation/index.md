@@ -34,7 +34,7 @@ unpacks the payload without starting anything.
 | Architecture | amd64 or arm64, both built natively |
 | Network | none required for install; node IP autodetection needs a default route or a single global IPv4 address, see [Node IP](configuration.md#node-ip) |
 | Firewall | firewalld may be running; see [Host firewall](#host-firewall) |
-| Packages | on an SELinux host, the SELinux policy packages; for `stratum uninstall`, `tc`, `iptables` and `bpftool`; see [Required packages](#required-packages) |
+| Packages | on an SELinux host, the SELinux policy packages; on Rocky Linux 10 and RHEL 10, `kernel-modules-extra` for the running kernel; for `stratum uninstall`, `tc`, `iptables` and `bpftool`; see [Required packages](#required-packages) |
 | Hostname | a valid Kubernetes node name once lowercased; see [Hostname](#hostname) |
 
 ### Required packages
@@ -59,6 +59,33 @@ before, `stratum up` prints a warning and continues. Stratum applies the labels
 on the first start after you install the packages. To apply them straight
 away, run `sudo systemctl restart stratum`. Stratum was tested with
 `container-selinux` 2.245 on Rocky Linux 9.8.
+
+Cilium installs iptables rules on every node, and the kernel must be able to
+load the modules those rules use: `xt_mark`, `xt_comment`, `xt_CT`,
+`xt_TPROXY`, `xt_addrtype`, and `nft_compat` or `ip_tables`. Rocky Linux 9 and
+RHEL 9 ship them with the kernel. Rocky Linux 10 and RHEL 10 ship them in
+`kernel-modules-extra`, which a cloud image does not include. Install the
+package for the kernel that is running:
+
+```console
+# dnf install kernel-modules-extra-$(uname -r)
+```
+
+`dnf install kernel-modules-extra` without the kernel release installs the
+modules of the newest kernel, and so does a package that pulls it in, such as
+`iptables`. The node cannot load those until it boots that kernel.
+
+`stratum up` refuses a new node whose kernel cannot load the modules, and names
+the ones that are missing. On a node that was brought up before, it prints a
+warning and continues.
+
+Without the modules, Cilium cannot install its rules and treats the kubelet's
+probes as traffic from outside the cluster. A network policy that admits the
+node, such as the
+[default deny](../networking-storage/index.md#deny-traffic-between-namespaces),
+then drops the probes. The pods it covers never become Ready. Cilium installs
+its rules as soon as the kernel can load the modules, and the node needs no
+restart. Stratum was tested with `kernel-modules-extra` on Rocky Linux 10.3.
 
 `stratum uninstall` needs three more tools to remove Cilium's datapath:
 
@@ -147,6 +174,8 @@ not follow a link.
 
 * It loads the `overlay` and `br_netfilter` modules, and lists them in
   `/etc/modules-load.d/k8s.conf` so they load again after a reboot.
+* It loads the modules Cilium's iptables rules use; see
+  [Required packages](#required-packages).
 * It turns swap off.
 * It writes `/etc/sysctl.d/99-stratum.conf` with the settings pod networking
   needs (`ip_forward` and `bridge-nf-call-iptables`). A profile that declares
@@ -845,6 +874,42 @@ Stratum operator approves the request only when no other node holds that node
 name. A name stays claimed after its Node or certificate signing request (CSR)
 is deleted, so a token cannot obtain a second certificate for a name that was
 already used.
+
+While the request waits, the joining worker prints the request's name, the
+node name, the operator's reason and the fix for that reason. A first join
+prints it in the terminal that runs `stratum up`; after a reboot the worker runs
+as the `stratum` unit, so read it with `journalctl -u stratum`.
+
+When another host already uses the node name, for example two machines left at
+an image's default hostname:
+
+1. On the joining host, set a unique hostname:
+
+    ```console
+    # hostnamectl set-hostname <new-name>
+    ```
+
+2. On the joining host, uninstall Stratum:
+
+    ```console
+    # /usr/local/bin/stratum uninstall --yes
+    ```
+
+    Uninstall then prints a `kubectl delete node` command with the shared name.
+    Do not run it: that Node belongs to the other host.
+
+3. On the joining host, join again with its `stratum up --worker` command. If
+   the join token has expired, run `stratum token create` on a control plane to
+   print a new command.
+
+4. On a control plane, delete the pending request made under the old name:
+
+    ```console
+    # /usr/local/bin/stratum kubectl delete csr <csr>
+    ```
+
+Approve a pending request by hand only when it comes from the same machine
+re-provisioned, never to let a different host take a name already in use.
 
 A request the operator does not approve stays pending, and the operator writes
 the reason on it. List the pending requests, then read one's reason, the node
