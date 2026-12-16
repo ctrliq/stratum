@@ -1,0 +1,368 @@
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	certv1 "k8s.io/api/certificates/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/ctrliq/stratum/internal/k8sutil"
+	"github.com/ctrliq/stratum/internal/version"
+)
+
+const statusDocs = `"If a worker's certificate request stays pending"`
+
+func kubeletCSR(t *testing.T, name, user, node string, ann map[string]string, conds ...certv1.CertificateSigningRequestCondition) *certv1.CertificateSigningRequest {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "system:node:" + node, Organization: []string{"system:nodes"}},
+	}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &certv1.CertificateSigningRequest{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: ann},
+		Spec: certv1.CertificateSigningRequestSpec{
+			SignerName: certv1.KubeAPIServerClientKubeletSignerName,
+			Username:   user,
+			Request:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}),
+		},
+		Status: certv1.CertificateSigningRequestStatus{Conditions: conds},
+	}
+}
+
+func pendingAnn(reason, code string) map[string]string {
+	ann := map[string]string{k8sutil.NodeClientPendingAnnotation: reason, k8sutil.NodeClientRequestedAnnotation: "ubuntu"}
+	if code != "" {
+		ann[k8sutil.NodeClientPendingCodeAnnotation] = code
+	}
+	return ann
+}
+
+const registeredReason = "node ubuntu is already registered; a join token cannot take over its identity"
+
+// runBootstrapStatus runs the status task for polls polls against a fake
+// clientset holding objs and returns what it printed.
+func runBootstrapStatus(t *testing.T, polls int, setup func(*fake.Clientset), objs ...runtime.Object) string {
+	t.Helper()
+	cs := fake.NewSimpleClientset(objs...)
+	var out bytes.Buffer
+	oldClient, oldMissing, oldOut := bootstrapClient, kubeletClientCertMissing, bootstrapStatusOut
+	oldInterval, oldGrace := bootstrapStatusInterval, bootstrapStatusGrace
+	t.Cleanup(func() {
+		bootstrapClient, kubeletClientCertMissing, bootstrapStatusOut = oldClient, oldMissing, oldOut
+		bootstrapStatusInterval, bootstrapStatusGrace = oldInterval, oldGrace
+	})
+	bootstrapClient = func() (kubernetes.Interface, string, error) { return cs, "abcdef", nil }
+	// Each poll checks for the certificate before and after its list.
+	left := 2 * polls
+	kubeletClientCertMissing = func() bool { left--; return left >= 0 }
+	bootstrapStatusOut = &out
+	bootstrapStatusInterval, bootstrapStatusGrace = time.Millisecond, 0
+	if setup != nil {
+		setup(cs)
+	}
+	done := make(chan struct{})
+	go func() { reportBootstrapCSR(context.Background(), "ubuntu"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the status task did not stop once the certificate appeared")
+	}
+	return out.String()
+}
+
+func wantAll(t *testing.T, out string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q:\n%s", w, out)
+		}
+	}
+}
+
+func wantNone(t *testing.T, out string, unwanted ...string) {
+	t.Helper()
+	for _, w := range unwanted {
+		if strings.Contains(out, w) {
+			t.Errorf("output has %q:\n%s", w, out)
+		}
+	}
+}
+
+func TestBootstrapStatusPrintsTheOperatorsPendingReason(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantAll(t, out, "csr-1", "node ubuntu", registeredReason)
+}
+
+func TestBootstrapStatusNamesTheHostnameFix(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantAll(t, out, "hostnamectl set-hostname", "stratum uninstall --yes", "stratum kubectl delete csr csr-1",
+		"only if it comes from this machine being re-provisioned", statusDocs)
+}
+
+func TestBootstrapStatusReportsADeniedRequest(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateDenied, Status: "True", Message: "join token abcdef has expired"}))
+	wantAll(t, out, "csr-1", "denied", "join token abcdef has expired", "new token")
+}
+
+func TestBootstrapStatusReportsAFailedSigningApartFromADenial(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"},
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateFailed, Status: "True", Message: "signer \x1b[2Jbroke\nhere"}))
+	wantAll(t, out, "csr-1", "node ubuntu", "approved but the signer could not issue it", "signer  [2Jbroke here",
+		"kube-controller-manager", "cluster signing CA")
+	wantNone(t, out, "denied", "new token", "\x1b")
+	if strings.Count(out, "\n") != 1 {
+		t.Errorf("the failure message broke the status into several lines:\n%q", out)
+	}
+}
+
+func TestBootstrapStatusIgnoresARequestWhoseNameIsNotADNSName(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "csr-x\x1b[2J\n; id", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantNone(t, out, "csr-x", "; id", "\x1b", registeredReason)
+}
+
+func TestBootstrapStatusReportsAKubeletNamedRequest(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "node-csr-abc", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantAll(t, out, "node-csr-abc", registeredReason, "stratum kubectl delete csr node-csr-abc")
+}
+
+// kubelet's non-rotating bootstrap names its request node-csr-<base64url digest>.
+func TestBootstrapStatusReportsADigestNamedRequest(t *testing.T) {
+	const name = "node-csr-Xy9_aB-cD3EfGhIjKlMnOpQrStUvWxYz012345_6789"
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, name, "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantAll(t, out, name, registeredReason, "stratum kubectl delete csr "+name)
+}
+
+func TestBootstrapStatusIgnoresARequestNamedLikeAFlag(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "-A", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	wantNone(t, out, registeredReason)
+}
+
+func TestBootstrapStatusIgnoresOtherTokensAndNodes(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "other-token", "system:bootstrap:zzzzzz", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)),
+		kubeletCSR(t, "other-node", "system:bootstrap:abcdef", "worker2", pendingAnn("node worker2 is already registered", k8sutil.NodeClientPendingRegistered)))
+	wantNone(t, out, "other-token", "other-node", "worker2", "waiting")
+}
+
+func TestBootstrapStatusReportsAFailedListAndKeepsPolling(t *testing.T) {
+	fails := 2
+	out := runBootstrapStatus(t, 3, func(cs *fake.Clientset) {
+		cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if fails > 0 {
+				fails--
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "certificatesigningrequests"}, "", nil)
+			}
+			return false, nil, nil
+		})
+	}, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	if n := strings.Count(out, "forbidden"); n != 1 {
+		t.Errorf("list error printed %d times, want once:\n%s", n, out)
+	}
+	wantAll(t, out, registeredReason)
+	wantNone(t, out, "no certificate request")
+}
+
+func TestBootstrapStatusSaysTheListWasCutOff(t *testing.T) {
+	out := runBootstrapStatus(t, 1, func(cs *fake.Clientset) {
+		cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, &certv1.CertificateSigningRequestList{ListMeta: metav1.ListMeta{Continue: "more"}}, nil
+		})
+	})
+	wantAll(t, out, "cut off")
+	wantNone(t, out, "no certificate request")
+}
+
+func TestBootstrapStatusStopsWhenTheCertificateAppears(t *testing.T) {
+	out := runBootstrapStatus(t, 2, nil)
+	wantNone(t, out, "panic")
+}
+
+func TestBootstrapStatusPrintsNothingWhenTheCertificateAppearsDuringTheList(t *testing.T) {
+	out := runBootstrapStatus(t, 1, func(cs *fake.Clientset) {
+		appeared := false
+		kubeletClientCertMissing = func() bool { return !appeared }
+		cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+			appeared = true
+			return false, nil, nil
+		})
+	}, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"}))
+	if out != "" {
+		t.Errorf("printed a status after the certificate appeared:\n%s", out)
+	}
+}
+
+func TestWorkerStartsNoStatusTaskWhenTheCertificateExists(t *testing.T) {
+	old := kubeletClientCertMissing
+	t.Cleanup(func() { kubeletClientCertMissing = old })
+	for _, missing := range []bool{false, true} {
+		kubeletClientCertMissing = func() bool { return missing }
+		ctx, cancel := context.WithCancel(context.Background())
+		g := newRunGroup(ctx)
+		addBootstrapStatus(g, "ubuntu")
+		cancel()
+		g.wg.Wait()
+		if started := len(g.names) == 1 && g.names[0] == "TLS bootstrap status"; started != missing {
+			t.Errorf("certificate missing %v: tasks %v", missing, g.names)
+		}
+	}
+}
+
+func TestBootstrapStatusPrintsOnlyOnChange(t *testing.T) {
+	out := runBootstrapStatus(t, 5, nil,
+		kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
+	if n := strings.Count(out, registeredReason); n != 1 {
+		t.Errorf("an unchanged reason was printed %d times, want once:\n%s", n, out)
+	}
+}
+
+func TestBootstrapStatusCapsAndStripsTheReason(t *testing.T) {
+	reason := "\x1b[31mred\x1b[0m\nsecond line " + strings.Repeat("x", 4096)
+	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(reason, "")))
+	wantNone(t, out, "\x1b", strings.Repeat("x", maxStatusTextLen+1))
+	if strings.Count(out, "\n") != 1 {
+		t.Errorf("the reason broke the status into several lines:\n%q", out)
+	}
+	wantAll(t, out, "red", "second line")
+}
+
+func TestBootstrapStatusReportsEveryWaitingRequestOfItsTokenAndName(t *testing.T) {
+	const reason = "another bootstrap CSR claims node ubuntu"
+	out := runBootstrapStatus(t, 1, nil,
+		kubeletCSR(t, "csr-a", "system:bootstrap:abcdef", "ubuntu", pendingAnn(reason, k8sutil.NodeClientPendingClaimedByRequest)),
+		kubeletCSR(t, "csr-b", "system:bootstrap:abcdef", "ubuntu", pendingAnn(reason, k8sutil.NodeClientPendingClaimedByRequest)))
+	wantAll(t, out, "2 requests for node ubuntu", "csr-a", "csr-b")
+}
+
+func TestBootstrapStatusSaysAnApprovedRequestMayBeAnotherHosts(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"}))
+	wantAll(t, out, "csr-1", "approved", "this host has no certificate", "another host may hold the name ubuntu")
+}
+
+func TestBootstrapStatusWaitsBeforeCallingAnApprovalSuspect(t *testing.T) {
+	cs := kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"})
+	out := runBootstrapStatus(t, 1, func(*fake.Clientset) { bootstrapStatusGrace = time.Hour }, cs)
+	if out != "" {
+		t.Errorf("a fresh approval, which the kubelet has yet to collect, was reported:\n%s", out)
+	}
+}
+
+func TestBootstrapStatusSaysTheJoinTokenIsNoLongerValid(t *testing.T) {
+	out := runBootstrapStatus(t, 1, func(cs *fake.Clientset) {
+		cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewUnauthorized("Unauthorized")
+		})
+	})
+	wantAll(t, out, "join token is no longer valid", "join again with a new token")
+}
+
+func TestBootstrapStatusSaysTheOperatorHasNotActed(t *testing.T) {
+	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil))
+	wantAll(t, out, "csr-1", "operator has not acted", statusDocs)
+}
+
+func TestBootstrapStatusTailorsTheFixToTheReasonCode(t *testing.T) {
+	cases := []struct {
+		code       string
+		want, none []string
+	}{
+		{k8sutil.NodeClientPendingRegistered, []string{"hostnamectl set-hostname", "re-provisioned"}, []string{"right now"}},
+		{k8sutil.NodeClientPendingClaimedByRequest, []string{"Another certificate request claims the name ubuntu",
+			"this machine's earlier join", "hostnamectl set-hostname", "stratum uninstall --yes", "follow the operator's reason",
+			"only for this same machine, never to let a different host take the name ubuntu"}, []string{"right now"}},
+		{k8sutil.NodeClientPendingHeldByClaim, []string{"old credential is unusable", "re-provisioned"}, []string{"right now"}},
+		{k8sutil.NodeClientPendingTokenLookup, []string{"temporary"}, []string{"hostnamectl"}},
+		{"", nil, []string{"hostnamectl", "right now", "temporary"}},
+	}
+	for _, c := range cases {
+		t.Run("code="+c.code, func(t *testing.T) {
+			out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("operator text", c.code)))
+			wantAll(t, out, append([]string{"operator text", statusDocs}, c.want...)...)
+			wantNone(t, out, c.none...)
+		})
+	}
+}
+
+func TestBootstrapStatusWarnsNotToDeleteTheOtherHostsNode(t *testing.T) {
+	const warning = "uninstall then prints kubectl delete node ubuntu: do not run it, that Node belongs to the other host"
+	approved := certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"}
+	cases := map[string]*certv1.CertificateSigningRequest{
+		"registered": kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("x", k8sutil.NodeClientPendingRegistered)),
+		"claimed":    kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("x", k8sutil.NodeClientPendingClaimedByRequest)),
+		"held":       kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("x", k8sutil.NodeClientPendingHeldByClaim)),
+		"approved":   kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil, approved),
+	}
+	for name, csr := range cases {
+		t.Run(name, func(t *testing.T) {
+			out := runBootstrapStatus(t, 1, nil, csr)
+			if strings.Count(out, "stratum uninstall --yes") != strings.Count(out, warning) || !strings.Contains(out, warning) {
+				t.Errorf("each uninstall step needs the warning %q:\n%s", warning, out)
+			}
+		})
+	}
+}
+
+func TestRestampReportsUnfinishedBootstrap(t *testing.T) {
+	oldDir, oldWait, oldAfter := version.KubeconfigDir, waitOwnNodeRegistered, ownNodeRegistrationWarnAfter
+	t.Cleanup(func() {
+		version.KubeconfigDir, waitOwnNodeRegistered, ownNodeRegistrationWarnAfter = oldDir, oldWait, oldAfter
+	})
+	version.KubeconfigDir = t.TempDir()
+	ownNodeRegistrationWarnAfter = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	waitOwnNodeRegistered = func(node string, timeout time.Duration) error {
+		if calls++; calls == 2 {
+			cancel()
+		}
+		return k8sutil.WaitOwnNodeRegistered(node, timeout)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origErr := os.Stderr
+	os.Stderr = w
+	restampOwnNodeWhenRegistered(ctx, "ubuntu")
+	os.Stderr = origErr
+	w.Close()
+	out, _ := io.ReadAll(r)
+	r.Close()
+	if !strings.Contains(string(out), "TLS bootstrap has not finished") {
+		t.Errorf("registration wait said:\n%s", out)
+	}
+}

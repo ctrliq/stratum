@@ -125,7 +125,7 @@ func TestNodeClientCSRVerdict(t *testing.T) {
 			if c.claims != nil {
 				p.claims = c.claims
 			}
-			got, reason := p.verdict(ctx, c.csr)
+			got, reason, _ := p.verdict(ctx, c.csr)
 			if got != c.want {
 				t.Fatalf("verdict = %v (%s), want %v", got, reason, c.want)
 			}
@@ -326,12 +326,61 @@ func TestNodeClientPendingReasonIsRecordedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if csr.Annotations[nodeClientRequestedAnnotation] != "cp1" || !strings.Contains(csr.Annotations[nodeClientPendingAnnotation], "claims node cp1") {
+	if csr.Annotations[k8sutil.NodeClientRequestedAnnotation] != "cp1" || !strings.Contains(csr.Annotations[k8sutil.NodeClientPendingAnnotation], "claims node cp1") {
 		t.Fatalf("pending CSR annotations = %v", csr.Annotations)
 	}
 	updates := count("update", "certificatesigningrequests")
 	reconcileNodeClientCSRs(ctx, cs, now.Add(time.Minute))
 	if got := count("update", "certificatesigningrequests"); got != updates {
 		t.Errorf("an unchanged pending reason was rewritten (%d updates, then %d)", updates, got)
+	}
+}
+
+func TestNodeClientPendingRecordsItsReasonCode(t *testing.T) {
+	const tok = "system:bootstrap:abc123"
+	nodes := []string{"system:nodes"}
+	ctx := context.Background()
+	now := time.Now()
+	cases := []struct {
+		name  string
+		setup func(*fake.Clientset)
+		csrs  []string
+		want  string
+	}{
+		{"registered", nil, []string{"system:node:cp1"}, k8sutil.NodeClientPendingRegistered},
+		{"claimed by another request", nil, []string{"system:node:w1", "system:node:w1"}, k8sutil.NodeClientPendingClaimedByRequest},
+		{"held by an earlier certificate", func(cs *fake.Clientset) {
+			if _, err := reserveNodeClaim(ctx, cs, "w8", "csr-earlier", "earlier"); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"system:node:w8"}, k8sutil.NodeClientPendingHeldByClaim},
+		{"token lookup failed", func(cs *fake.Clientset) {
+			cs.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewServiceUnavailable("apiserver busy")
+			})
+		}, []string{"system:node:w2"}, k8sutil.NodeClientPendingTokenLookup},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			objs := []runtime.Object{makeNode("cp1", "10.0.0.1", "cp1"), joinToken("abc123", now.Add(time.Hour))}
+			for i, cn := range c.csrs {
+				objs = append(objs, bootstrapCSR("r"+string(rune('0'+i)), tok, nodeClientUsages, nodeClientPEM(t, cn, nodes, nil)))
+			}
+			cs := fake.NewSimpleClientset(objs...)
+			if c.setup != nil {
+				c.setup(cs)
+			}
+			reconcileNodeClientCSRs(ctx, cs, now)
+			csr, err := cs.CertificatesV1().CertificateSigningRequests().Get(ctx, "r0", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := csr.Annotations[k8sutil.NodeClientPendingCodeAnnotation]; got != c.want {
+				t.Fatalf("reason code = %q, want %q (annotations %v)", got, c.want, csr.Annotations)
+			}
+			if csr.Annotations[k8sutil.NodeClientPendingAnnotation] == "" {
+				t.Fatalf("free-text reason missing beside the code: %v", csr.Annotations)
+			}
+		})
 	}
 }
