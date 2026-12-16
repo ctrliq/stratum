@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "outcome": "stopped",
+  "dir": "/var/backups/etcd",
+  "snapshot": {
+    "path": "/var/backups/etcd/x.db",
+    "name": "x.db"
+  },
+  "uploads": [
+    {
+      "artifact": "snapshot",
+      "bucket": "b",
+      "prefix": "snaps",
+      "key": "snaps/x.db",
+      "result": "succeeded"
+    }
+  ],
+  "nodeState": {
+    "result": "stopped"
+  },
+  "failure": null,
+  "pruneWarnings": 0
+}

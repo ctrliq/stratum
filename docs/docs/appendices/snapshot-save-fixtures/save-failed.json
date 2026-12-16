@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "outcome": "failed",
+  "dir": "/var/backups/etcd",
+  "snapshot": null,
+  "uploads": [],
+  "nodeState": {
+    "result": "not-attempted"
+  },
+  "failure": {
+    "condition": "etcd-save-failed",
+    "reason": "the etcd snapshot was not taken"
+  },
+  "pruneWarnings": 0
+}

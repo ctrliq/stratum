@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "outcome": "incomplete",
+  "dir": "/var/backups/etcd",
+  "snapshot": {
+    "path": "/var/backups/etcd/x.db",
+    "name": "x.db"
+  },
+  "uploads": [],
+  "nodeState": {
+    "result": "failed",
+    "condition": "recipients-unreadable",
+    "reason": "no bundle was taken: the cluster config could not be read for its recipients"
+  },
+  "failure": null,
+  "pruneWarnings": 0
+}

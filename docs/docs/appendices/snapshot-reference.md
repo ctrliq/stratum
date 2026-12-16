@@ -172,6 +172,83 @@ invocation.
   the path. `snapshot restore s3://…` does not; see
   [Downloading an s3:// snapshot](#downloading-an-s3-snapshot).
 
+## Machine-readable save output
+
+`snapshot save -o json` (or `--output json`) writes one JSON document to
+stdout and nothing else. Everything the text output prints on stdout — the
+etcdctl progress, `node state saved: …`, prune `WARN` lines,
+`snapshot saved: …`, the `uploaded to s3 bucket …` lines and the stop line —
+goes to stderr instead. An error still prints on stderr as `stratum: <error>`,
+exactly as in text mode. Any other `-o` value is refused before the snapshot
+config is read, and nothing is saved.
+
+```console
+# /usr/local/bin/stratum snapshot save -o json
+```
+
+| Key | Holds |
+|---|---|
+| `schemaVersion` | `1` |
+| `outcome` | `saved`, `incomplete`, `failed` or `stopped` |
+| `dir` | the snapshot directory in effect |
+| `snapshot` | `path` and `name` of the snapshot; `null` when none was taken |
+| `uploads` | one entry per S3 upload: `artifact` (`snapshot` or `node-state`), `bucket`, `prefix`, `key`, `result` (`succeeded` or `failed`), and for a failure a `condition` (`denied`, `timeout`, `cancelled` or `failed`) and a fixed `reason`. `[]` when no S3 target is in force |
+| `nodeState` | the node-state bundle: `result` (`saved`, `failed`, `stopped`, `skipped` for `--no-node-state`, `not-configured` when `spec.snapshots.nodeState` names no recipient, or `not-attempted`), its `path` when one was written, and for a failure a `condition` (`save-failed`, `upload-failed` or `recipients-unreadable`) and a fixed `reason` |
+| `failure` | for `outcome` `failed` only: a `condition` (`config-unreadable` or `etcd-save-failed`) and a fixed `reason`; otherwise `null` |
+| `pruneWarnings` | how many prunes failed; each is still a `WARN` line on stderr |
+
+`denied` is an HTTP 403 from the store. Lists are never `null`. No field holds
+a raw error message: a condition names what failed, and the raw error is on
+stderr only.
+
+Every path, with the same exit code as in text mode. The one exception is a
+document that cannot be written to stdout: the command then exits 1, even
+when the save succeeded or was stopped, and stderr carries
+`write the snapshot save document: <error>`, after the save's own error when
+it had one.
+
+| Path | `outcome` | `snapshot` | `uploads` | `nodeState.result` | Exit |
+|---|---|---|---|---|---|
+| unknown `-o` value | no document | | | | 1 |
+| snapshot config unreadable | `failed` | `null` | `[]` | `not-attempted` | 1 |
+| etcd snapshot failed | `failed` | `null` | `[]` | `not-attempted` | 1 |
+| stopped by a signal before the snapshot | `stopped` | `null` | `[]` | `not-attempted` | 0 |
+| stopped by a signal after the snapshot, bundle asked for | `stopped` | set | as each upload ended (`cancelled` if cut) | `stopped` | 0 |
+| stopped by a signal during the snapshot upload, no bundle asked for | `stopped` | set | snapshot `failed`, `cancelled` | `skipped` or `not-configured` | 0 |
+| a signal after the snapshot, no bundle asked for and no upload running | `saved` | set | as the upload ended, or `[]` | `skipped` or `not-configured` | 0 |
+| saved, no S3 target | `saved` | set | `[]` | `saved`, `skipped` or `not-configured` | 0 |
+| saved and uploaded | `saved` | set | all `succeeded` | `saved`, `skipped` or `not-configured` | 0 |
+| saved, snapshot upload failed | `incomplete` | set | snapshot `failed` | its own result | 1 |
+| saved, node-state bundle failed | `incomplete` | set | `[]` with no S3 target; else snapshot `succeeded`, and node-state `failed` if its upload failed | `failed` | 1 |
+| saved, snapshot upload and bundle both failed | `incomplete` | set | snapshot `failed` | `failed` | 1 |
+
+A signal makes the outcome `stopped` only when the stop is the save's only
+failure. If an upload or the bundle had already failed for another reason, or
+the recipients could not be read, the save reports `incomplete` and exits 1.
+`nodeState.result` is then `stopped` when the stop cut the bundle short, and
+`failed` when the recipients could not be read.
+
+`schemaVersion` changes only for a removed or renamed field or a changed
+meaning. New fields keep the number, and so do new values of an enum field
+such as `outcome`, `nodeState.result` or an upload's `result` or `condition`:
+treat a value you do not know as unknown rather than fail. A signal that
+arrives once the save has nothing left to stop changes nothing, so the save
+reports `saved` and exits 0, as text mode does.
+
+Documents for these paths, for prune warnings and for each node-state
+condition are shipped under `docs/docs/appendices/snapshot-save-fixtures/`,
+and the tests check each against the binary's output
+(pkg/cli/snapshot_save_json_test.go).
+
+`snapshot list -o json` prints the [backup evidence](../cluster-admin/backup-evidence.md),
+with `schemaVersion` `1`. It is not the text table in another format:
+
+- it lists `.db` snapshots only, with no node-state bundles and no other
+  objects under the S3 prefix;
+- times are RFC 3339 to the second, where the table shows minutes;
+- the read stops after 20 seconds and reports `complete: false`; the table
+  has no time bound.
+
 ## Credentials
 
 `stratum snapshot schedule` never writes credentials from your environment to

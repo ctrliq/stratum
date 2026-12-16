@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 1,
   "policy": {
     "state": "unreadable",
     "intervalSeconds": 43200,
