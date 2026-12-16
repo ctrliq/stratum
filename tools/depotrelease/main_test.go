@@ -797,6 +797,84 @@ func TestConvergenceBudgetDoesNotBoundTheBodyTransfer(t *testing.T) {
 	}
 }
 
+// A retry of an interrupted publish (manifest missing, artifacts already
+// stored and visible) must not repeat the full readback of artifacts the
+// preflight already verified: create's verify IS the readback, so
+// enqueuing verified artifacts into the deferred poll would download and
+// hash every gigabyte-scale artifact a second time.
+func TestRetryDoesNotRepeatVerifiedReadbacks(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-redigest", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 2*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	// Artifacts stored and visible; manifest absent (interrupted before
+	// the manifest write) so the retry path is taken.
+	stored := map[string][]byte{}
+	uploadedAt := map[string]time.Time{}
+	gets := map[string]int{}
+	var mu sync.Mutex
+	for _, record := range manifestFiles(release) {
+		contents, err := os.ReadFile(localFile(directory, record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored[record.Path] = contents
+		uploadedAt[record.Path] = time.Now().Add(-time.Minute)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			gets[key]++
+			if contents, exists := stored[key]; exists {
+				writer.Write(contents)
+			} else {
+				writer.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		uploadedAt[key] = time.Now()
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	if err := publisher.publish(context.Background(), directory, &release, manifestFiles(release)); err != nil {
+		t.Fatalf("retry publish failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, record := range manifestFiles(release) {
+		if gets[record.Path] != 1 {
+			t.Fatalf("artifact %s was read back %d times (want exactly 1: the create preflight)", record.Path, gets[record.Path])
+		}
+	}
+}
+
 // A visibility probe that returns 200 followed by a digest readback that
 // 404s (the mount flapped, or the probe raced ahead of the import) is
 // NOT a verified publication: the poll must keep going and ultimately

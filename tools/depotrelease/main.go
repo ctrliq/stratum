@@ -544,18 +544,24 @@ func (publisher depotPublisher) fetchEventually(ctx context.Context, path string
 	}
 }
 
-// create uploads one artifact and reports whether the server already
-// held it (HTTP 409). It deliberately does NOT wait for the S3-Files
-// mount to converge: publish defers every readback until all uploads
-// have been sent, so a release pays the 50-120s convergence window once
-// instead of once per artifact -- serial per-file waits would exhaust
-// the release job's timeout on larger releases.
+// create uploads one artifact and reports whether its deferred /dlv2
+// readback is still needed: false when the preflight verify already
+// confirmed the stored bytes (a retry of an interrupted publish --
+// re-verifying would repeat a full gigabyte-scale download), true when
+// the POST ran (fresh 200, or 409 against an object the preflight could
+// not see). It deliberately does NOT wait for the S3-Files mount to
+// converge: publish defers every readback until all uploads have been
+// sent, so a release pays the 50-120s convergence window once instead of
+// once per artifact -- serial per-file waits would exhaust the release
+// job's timeout on larger releases.
 func (publisher depotPublisher) create(ctx context.Context, record fileRecord, open func() (io.ReadCloser, error)) (bool, error) {
 	exists, err := publisher.verify(ctx, record)
 	if err != nil {
 		return false, err
 	}
 	if exists {
+		// Already uploaded AND already digest-verified by the
+		// preflight -- no deferred readback needed.
 		return false, nil
 	}
 	body, err := open()
@@ -579,7 +585,10 @@ func (publisher depotPublisher) create(ctx context.Context, record fileRecord, o
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusConflict {
 		return false, fmt.Errorf("create of %s returned HTTP %d", record.Path, response.StatusCode)
 	}
-	return response.StatusCode == http.StatusConflict, nil
+	// The POST ran (200 fresh write, or 409 against an object the
+	// preflight could not see): the deferred readback must still
+	// confirm the stored bytes.
+	return true, nil
 }
 
 // createManifest uploads the completion manifest. Unlike create it
@@ -676,10 +685,13 @@ func (publisher depotPublisher) publish(ctx context.Context, directory string, r
 			}
 			continue
 		}
-		if _, err := publisher.create(ctx, record, func() (io.ReadCloser, error) { return os.Open(localFile(directory, record)) }); err != nil {
+		needsReadback, err := publisher.create(ctx, record, func() (io.ReadCloser, error) { return os.Open(localFile(directory, record)) })
+		if err != nil {
 			return err
 		}
-		pending = append(pending, record)
+		if needsReadback {
+			pending = append(pending, record)
+		}
 	}
 	for _, pendingRecord := range pending {
 		if err := publisher.verifyEventually(ctx, pendingRecord); err != nil {
