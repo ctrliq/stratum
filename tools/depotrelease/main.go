@@ -448,9 +448,18 @@ func (publisher depotPublisher) verifyEventually(ctx context.Context, record fil
 		}
 		if visible {
 			// Digest-verifying readback under the client's transfer
-			// timeout, not the convergence budget (see above).
-			_, err := publisher.verify(ctx, record)
-			return err
+			// timeout, not the convergence budget (see above). The
+			// result must be honored: a readback that 404s after a
+			// 200 probe (the mount flapped) is NOT success -- fall
+			// back into the poll rather than publishing an
+			// unverified artifact.
+			verified, err := publisher.verify(ctx, record)
+			if err != nil {
+				return err
+			}
+			if verified {
+				return nil
+			}
 		}
 		wait := readbackConvergeInterval
 		if remaining < wait {

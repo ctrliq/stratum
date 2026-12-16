@@ -797,6 +797,73 @@ func TestConvergenceBudgetDoesNotBoundTheBodyTransfer(t *testing.T) {
 	}
 }
 
+// A visibility probe that returns 200 followed by a digest readback that
+// 404s (the mount flapped, or the probe raced ahead of the import) is
+// NOT a verified publication: the poll must keep going and ultimately
+// fail within the budget -- never report success for an unverified
+// artifact.
+func TestProbeVisibleButReadbackMissingFailsPublication(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-flap", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 5*time.Millisecond, 150*time.Millisecond
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	stored := map[string][]byte{}
+	getCount := map[string]int{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			getCount[key]++
+			// The first GET after upload serves 200 (the probe
+			// succeeds); every later GET 404s (the readback and all
+			// further probes see nothing -- the mount flapped away).
+			if contents, exists := stored[key]; exists && getCount[key] == 1 {
+				writer.Write(contents)
+				return
+			}
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		getCount[key] = 0 // the flap window starts at the upload
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	err = publisher.publish(context.Background(), directory, &release, manifestFiles(release))
+	if err == nil {
+		t.Fatal("probe-200-then-readback-404 was reported as a successful publication")
+	}
+	if !strings.Contains(err.Error(), "did not become visible on /dlv2 within") {
+		t.Fatalf("flapping readback did not fail as a convergence error: %v", err)
+	}
+}
+
 // A readback request stalled past the convergence budget must be killed by
 // the budget -- the publish fails on schedule, it never waits out a hung
 // response on the client's 20-minute timeout.
