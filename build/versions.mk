@@ -54,8 +54,8 @@ pnpm_version = 12.26.0
 # --- kubernetes --------------------------------------------------------------
 
 # renovate: datasource=github-tags depName=kubernetes/kubernetes
-kubernetes_version = 1.35.11
-kubernetes_revision = 42b327bab2956b1f7dc113805ac73065e6a7866e
+kubernetes_version = 1.35.12
+kubernetes_revision = 5648fbb1c7169bc349a9a355d8d8421a8c5f5d6c
 kubernetes_buildimage = $(default_buildimage)
 kubernetes_build_go_tags = providerless
 kubernetes_build_go_cgo_enabled = 0
