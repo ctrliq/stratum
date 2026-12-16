@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -415,6 +416,76 @@ func TestPublicationIsCreateOnlyManifestLastAndRetrySafe(t *testing.T) {
 	}
 	if len(created) != len(files)+1 {
 		t.Fatal("conflicting manifest caused writes")
+	}
+}
+
+// The admin tier's v4 upload writes S3 directly while /dlv2 reads an
+// S3-Files mount, so a readback immediately after publication can 404
+// until the mount imports the object (50-120+ seconds in production,
+// handler_v4_upload.go). The publisher must poll through that window
+// instead of failing the release.
+func TestPublicationReadbackWaitsForS3FilesMountConvergence(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-converge", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 2*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	const mountImportLag = 60 * time.Millisecond
+	stored := map[string][]byte{}
+	uploadedAt := map[string]time.Time{}
+	var mu sync.Mutex
+	readbacks := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			readbacks[key]++
+			uploaded, exists := stored[key]
+			if !exists || time.Since(uploadedAt[key]) < mountImportLag {
+				writer.WriteHeader(http.StatusNotFound)
+				return
+			}
+			writer.Write(uploaded)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		uploadedAt[key] = time.Now()
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	files := manifestFiles(release)
+	if err := publisher.publish(context.Background(), directory, &release, files); err != nil {
+		t.Fatalf("publication failed while the mount was still converging: %v", err)
+	}
+	manifestPath := "releases/dev-converge/manifest.json"
+	for _, record := range append(append([]fileRecord(nil), files...), fileRecord{Path: manifestPath}) {
+		if readbacks[record.Path] < 2 {
+			t.Fatalf("readback of %s never observed the convergence window (attempts=%d)", record.Path, readbacks[record.Path])
+		}
 	}
 }
 

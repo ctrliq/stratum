@@ -409,6 +409,50 @@ func (publisher depotPublisher) verify(ctx context.Context, record fileRecord) (
 	return true, nil
 }
 
+// The admin tier's /dlv2 reads through an S3-Files mount while its v4 upload
+// API writes S3 directly, so a freshly uploaded artifact becomes
+// /dlv2-visible only once the mount imports it -- depot measures that at
+// 50-120+ seconds against real S3 Files import latency
+// (cmd/depot-server/handler_v4_upload.go). stratum-binaries carries no
+// PostUpload script, so no server-side request ever waits for that
+// convergence; the publisher polls for it here instead. The droplet's v1 API
+// wrote local disk, which is why the readback used to be instant.
+var (
+	readbackConvergeInterval = 10 * time.Second
+	readbackConvergeBudget   = 5 * time.Minute
+)
+
+// verifyEventually is the post-publication readback: verify retries the
+// 404s that a not-yet-converged mount produces, within a budget, so a
+// healthy release is never failed for propagation lag alone. Any other
+// error (transport failure, non-404 status, corrupt or mismatched
+// readback) still fails immediately.
+func (publisher depotPublisher) verifyEventually(ctx context.Context, record fileRecord) error {
+	deadline := time.Now().Add(readbackConvergeBudget)
+	for {
+		exists, err := publisher.verify(ctx, record)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("%s did not become visible on /dlv2 within %s of publication (S3-Files mount convergence)", record.Path, readbackConvergeBudget)
+		}
+		wait := readbackConvergeInterval
+		if remaining < wait {
+			wait = remaining
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
 func (publisher depotPublisher) create(ctx context.Context, record fileRecord, open func() (io.ReadCloser, error)) error {
 	exists, err := publisher.verify(ctx, record)
 	if err != nil || exists {
@@ -435,14 +479,7 @@ func (publisher depotPublisher) create(ctx context.Context, record fileRecord, o
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusConflict {
 		return fmt.Errorf("create of %s returned HTTP %d", record.Path, response.StatusCode)
 	}
-	exists, err = publisher.verify(ctx, record)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return fmt.Errorf("%s is missing after publication", record.Path)
-	}
-	return nil
+	return publisher.verifyEventually(ctx, record)
 }
 
 func (publisher depotPublisher) publish(ctx context.Context, directory string, release *manifest, files []fileRecord) error {
