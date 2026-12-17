@@ -56,4 +56,4 @@ docker.io/rancher/local-path-provisioner:v0.0.38@sha256:fda898fc822433e0e6372c66
 # rotation and cluster upgrade run (internal/version.NsenterImage). Those Jobs
 # run on airgapped clusters, so the image has to be in this payload, not pulled.
 # renovate: datasource=docker depName=library/busybox
-docker.io/library/busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+docker.io/library/busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
