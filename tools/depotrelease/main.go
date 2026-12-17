@@ -35,7 +35,7 @@ func main() {
 	arches := flag.String("arches", "amd64,arm64", "comma-separated architectures")
 	environment := flag.String("environment", "", "Depot destination: dev or prod")
 	source := flag.String("source", "", "expected build source commit")
-	publish := flag.Bool("publish", false, "publish over HTTPS using DEPOT_HOSTNAME, DEPOT_USERNAME and DEPOT_TOKEN from the environment")
+	publish := flag.Bool("publish", false, "publish over HTTPS using DEPOT_HOSTNAME, DEPOT_USERNAME and DEPOT_TOKEN from the environment; reads use DEPOT_READ_HOSTNAME when set (CDN tier)")
 	flag.Parse()
 	if err := run(*directory, *releaseID, *channel, strings.Split(*arches, ","), *environment, *source, *publish); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -93,8 +93,16 @@ func run(directory, releaseID, channel string, arches []string, environment, sou
 		if err != nil || origin.Host != hostname || origin.Hostname() == "" {
 			return fmt.Errorf("DEPOT_HOSTNAME must be a bare host name without a scheme, credentials, path, query or fragment")
 		}
+		readHostname := os.Getenv("DEPOT_READ_HOSTNAME")
+		if readHostname == "" {
+			readHostname = hostname
+		}
+		readOrigin, err := url.Parse("https://" + readHostname)
+		if err != nil || readOrigin.Host != readHostname || readOrigin.Hostname() == "" {
+			return fmt.Errorf("DEPOT_READ_HOSTNAME must be a bare host name without a scheme, credentials, path, query or fragment")
+		}
 		client := newDepotHTTPClient()
-		publisher := depotPublisher{client: client, origin: origin.String(), username: username, token: token}
+		publisher := depotPublisher{client: client, origin: origin.String(), readOrigin: readOrigin.String(), username: username, token: token}
 		if err := publisher.publish(context.Background(), directory, &release, files); err != nil {
 			return err
 		}
@@ -352,10 +360,20 @@ func localFile(directory string, record fileRecord) string {
 }
 
 type depotPublisher struct {
-	client   *http.Client
-	origin   string
-	username string
-	token    string
+	client     *http.Client
+	origin     string // write tier (admin.depot.ciq.*): the v4 upload API
+	readOrigin string // read tier (cdn.depot.ciq.*): /dlv2; empty = origin
+	username   string
+	token      string
+}
+
+// readBase is where every /dlv2 GET goes: the CDN read tier once
+// DEPOT_READ_HOSTNAME is set, the write tier otherwise (back-compat).
+func (publisher depotPublisher) readBase() string {
+	if publisher.readOrigin != "" {
+		return publisher.readOrigin
+	}
+	return publisher.origin
 }
 
 func newDepotHTTPClient() *http.Client {
@@ -367,8 +385,19 @@ func reportTransfer(operation, path string, size int64, started time.Time, statu
 	fmt.Printf("%s %s: bytes=%d elapsed=%s throughput=%.2f MB/s HTTP=%d\n", operation, path, size, elapsed.Round(time.Millisecond), float64(size)/elapsed.Seconds()/1e6, statusCode)
 }
 
+// read sends a GET to the read tier (the CDN once DEPOT_READ_HOSTNAME is
+// set, the write tier otherwise): every /dlv2 visibility probe, digest
+// readback, preflight verify and manifest lookup.
+func (publisher depotPublisher) read(ctx context.Context, endpoint string) (*http.Response, error) {
+	return publisher.requestFrom(ctx, http.MethodGet, publisher.readBase(), endpoint, nil, fileRecord{})
+}
+
 func (publisher depotPublisher) request(ctx context.Context, method, endpoint string, body io.Reader, record fileRecord) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, publisher.origin+endpoint, body)
+	return publisher.requestFrom(ctx, method, publisher.origin, endpoint, body, record)
+}
+
+func (publisher depotPublisher) requestFrom(ctx context.Context, method, base, endpoint string, body io.Reader, record fileRecord) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, base+endpoint, body)
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +416,7 @@ func (publisher depotPublisher) verify(ctx context.Context, record fileRecord) (
 	statusCode := 0
 	fmt.Printf("readback %s: expected_bytes=%d starting\n", record.Path, record.Size)
 	defer func() { reportTransfer("readback", record.Path, size, started, statusCode) }()
-	response, err := publisher.request(ctx, http.MethodGet, "/dlv2/stratum-binaries/"+record.Path, nil, fileRecord{})
+	response, err := publisher.read(ctx, "/dlv2/stratum-binaries/"+record.Path)
 	if err != nil {
 		return false, err
 	}
@@ -478,7 +507,7 @@ func (publisher depotPublisher) verifyEventually(ctx context.Context, record fil
 // convergence poll is bounded by. A 200 only says the mount shows the
 // object; the digest check happens in the full verify afterwards.
 func (publisher depotPublisher) visible(ctx context.Context, record fileRecord) (bool, error) {
-	response, err := publisher.request(ctx, http.MethodGet, "/dlv2/stratum-binaries/"+record.Path, nil, fileRecord{})
+	response, err := publisher.read(ctx, "/dlv2/stratum-binaries/"+record.Path)
 	if err != nil {
 		return false, err
 	}
@@ -505,7 +534,7 @@ func (publisher depotPublisher) fetchEventually(ctx context.Context, path string
 			return nil, fmt.Errorf("%s did not become visible on /dlv2 within %s of upload (S3-Files mount convergence)", path, readbackConvergeBudget)
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, remaining)
-		response, err := publisher.request(requestCtx, http.MethodGet, "/dlv2/stratum-binaries/"+path, nil, fileRecord{})
+		response, err := publisher.read(requestCtx, "/dlv2/stratum-binaries/"+path)
 		if err == nil {
 			code := response.StatusCode
 			switch code {
@@ -630,7 +659,7 @@ func (publisher depotPublisher) publish(ctx context.Context, directory string, r
 	manifestPath := "releases/" + release.ReleaseID + "/manifest.json"
 	started := time.Now()
 	fmt.Printf("manifest lookup %s: starting\n", manifestPath)
-	response, err := publisher.request(ctx, http.MethodGet, "/dlv2/stratum-binaries/"+manifestPath, nil, fileRecord{})
+	response, err := publisher.read(ctx, "/dlv2/stratum-binaries/"+manifestPath)
 	if err != nil {
 		reportTransfer("manifest lookup", manifestPath, 0, started, 0)
 		return err

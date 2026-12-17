@@ -875,6 +875,79 @@ func TestRetryDoesNotRepeatVerifiedReadbacks(t *testing.T) {
 	}
 }
 
+// Reads (/dlv2 GETs: manifest lookup, visibility probe, digest readback,
+// preflight verify) go to the CDN read tier; writes (v4 upload POSTs) go
+// to the admin tier. Two fake servers prove the split: the read server
+// must see every GET and the write server every POST -- any read landing
+// on the write tier (or write on the read tier) fails the test.
+func TestReadsUseTheCDNTierWhileWritesUseTheAdminTier(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-tiersplit", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 2*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	stored := map[string][]byte{}
+	uploadedAt := map[string]time.Time{}
+	var mu sync.Mutex
+	readTier := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if req.Method != http.MethodGet {
+			t.Errorf("write-tier request landed on the read tier: %s %s", req.Method, req.URL.Path)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+		uploaded, exists := stored[key]
+		if !exists || time.Since(uploadedAt[key]) < 40*time.Millisecond {
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		writer.Write(uploaded)
+	}))
+	defer readTier.Close()
+	writeTier := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if req.Method == http.MethodGet {
+			t.Errorf("read-tier request landed on the write tier: %s %s", req.Method, req.URL.Path)
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		uploadedAt[key] = time.Now()
+	}))
+	defer writeTier.Close()
+	publisher := depotPublisher{client: readTier.Client(), origin: writeTier.URL, readOrigin: readTier.URL, username: "test-publisher", token: "test-token"}
+	if err := publisher.publish(context.Background(), directory, &release, manifestFiles(release)); err != nil {
+		t.Fatalf("tier-split publication failed: %v", err)
+	}
+}
+
 // A visibility probe that returns 200 followed by a digest readback that
 // 404s (the mount flapped, or the probe raced ahead of the import) is
 // NOT a verified publication: the poll must keep going and ultimately
@@ -1190,6 +1263,7 @@ func TestDepotWorkflowConfigurationLint(t *testing.T) {
 		}
 		expectedSecret := "${{ secrets.DEPOT_DEV_TOKEN }}"
 		expectedHostname := "admin.depot.ciq.dev"
+		expectedReadHostname := "cdn.depot.ciq.dev"
 		expectedDestination := "--environment dev"
 		if name == "dev-release" {
 			for _, job := range []string{"meta", "release", "build", "images"} {
@@ -1206,17 +1280,18 @@ func TestDepotWorkflowConfigurationLint(t *testing.T) {
 		} else {
 			expectedSecret = "${{ secrets[matrix.token] }}"
 			expectedHostname = "${{ matrix.hostname }}"
+			expectedReadHostname = "${{ matrix.read_hostname }}"
 			expectedDestination = `--environment "$DEPOT_ENVIRONMENT"`
 			var include []map[string]string
 			if err := json.Unmarshal(depot.Strategy.Matrix.Include, &include); err != nil {
 				t.Fatal(err)
 			}
-			legs := map[string][2]string{}
+			legs := map[string][3]string{}
 			for _, leg := range include {
-				legs[leg["environment"]] = [2]string{leg["token"], leg["hostname"]}
+				legs[leg["environment"]] = [3]string{leg["token"], leg["hostname"], leg["read_hostname"]}
 			}
-			if len(legs) != 2 || legs["prod"] != [2]string{"DEPOT_PROD_TOKEN", "admin.depot.ciq.com"} || legs["dev"] != [2]string{"DEPOT_DEV_TOKEN", "admin.depot.ciq.dev"} {
-				t.Fatalf("release Depot legs are not prod and dev bound to their own token and hostname variable: %v", legs)
+			if len(legs) != 2 || legs["prod"] != [3]string{"DEPOT_PROD_TOKEN", "admin.depot.ciq.com", "cdn.depot.ciq.com"} || legs["dev"] != [3]string{"DEPOT_DEV_TOKEN", "admin.depot.ciq.dev", "cdn.depot.ciq.dev"} {
+				t.Fatalf("release Depot legs are not prod and dev bound to their own token, admin write tier and CDN read tier: %v", legs)
 			}
 			if depot.Strategy.FailFast == nil || *depot.Strategy.FailFast {
 				t.Fatal("a failing Depot leg would cancel the other")
@@ -1245,7 +1320,7 @@ func TestDepotWorkflowConfigurationLint(t *testing.T) {
 		}
 		found := false
 		for _, step := range depot.Steps {
-			if strings.Contains(step.Run, expectedDestination) && step.Env["DEPOT_TOKEN"] == expectedSecret && step.Env["DEPOT_HOSTNAME"] == expectedHostname && step.Env["DEPOT_USERNAME"] == "${{ secrets.DEPOT_USERNAME }}" {
+			if strings.Contains(step.Run, expectedDestination) && step.Env["DEPOT_TOKEN"] == expectedSecret && step.Env["DEPOT_HOSTNAME"] == expectedHostname && step.Env["DEPOT_READ_HOSTNAME"] == expectedReadHostname && step.Env["DEPOT_USERNAME"] == "${{ secrets.DEPOT_USERNAME }}" {
 				if name == "release-publish" && step.Env["DEPOT_ENVIRONMENT"] != "${{ matrix.environment }}" {
 					t.Fatal("release Depot leg does not publish to its own environment")
 				}
