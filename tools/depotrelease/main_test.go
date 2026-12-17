@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -357,12 +358,12 @@ func TestPublicationIsCreateOnlyManifestLastAndRetrySafe(t *testing.T) {
 			}
 			return
 		}
-		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v1/upload/stratum/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
 			t.Errorf("unexpected write %s %s", req.Method, req.URL)
 			writer.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		key := strings.TrimPrefix(req.URL.Path, "/api/v1/upload/stratum/stratum-binaries/")
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
 		if _, exists := stored[key]; exists {
 			writer.WriteHeader(http.StatusConflict)
 			return
@@ -415,6 +416,891 @@ func TestPublicationIsCreateOnlyManifestLastAndRetrySafe(t *testing.T) {
 	}
 	if len(created) != len(files)+1 {
 		t.Fatal("conflicting manifest caused writes")
+	}
+}
+
+// The admin tier's v4 upload writes S3 directly while /dlv2 reads an
+// S3-Files mount, so a readback immediately after publication can 404
+// until the mount imports the object (50-120+ seconds in production,
+// handler_v4_upload.go). The publisher must poll through that window
+// instead of failing the release.
+func TestPublicationReadbackWaitsForS3FilesMountConvergence(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-converge", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 2*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	// The S3-Files mount is deterministic here: NOTHING is visible until
+	// every artifact has been POSTed (the manifest is written after the
+	// file readbacks, so it is excluded from the gate). A publisher that
+	// serialised artifact uploads behind convergence waits would block
+	// forever -- the second upload would never happen while the first
+	// artifact's readback waited for a visibility the gate withholds
+	// until all uploads arrive. A publisher that defers readbacks
+	// uploads everything, then converges in one window and succeeds.
+	files := manifestFiles(release)
+	stored := map[string][]byte{}
+	artifactUploads := 0
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			if artifactUploads < len(files) {
+				// The mount has not imported the batch yet.
+				writer.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if contents, exists := stored[key]; exists {
+				writer.Write(contents)
+				return
+			}
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		if !strings.HasSuffix(key, "/manifest.json") {
+			artifactUploads++
+		}
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	if err := publisher.publish(context.Background(), directory, &release, files); err != nil {
+		t.Fatalf("publication failed while the mount was still converging: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if artifactUploads != len(files) {
+		t.Fatalf("artifact uploads: got %d, want %d", artifactUploads, len(files))
+	}
+}
+
+// A publish run that uploaded the manifest but exited before the S3-Files
+// mount showed it leaves the next retry (inside the convergence window)
+// unable to see it: the manifest lookup 404s, a fresh PublishedAt is
+// minted, and the manifest upload then 409s against the stored object. The
+// publisher must reconcile -- adopt the stored manifest's PublishedAt when
+// it is the same release, not fail on the timestamp-only digest difference.
+func TestRetriedPublishWithinConvergenceWindowAdoptsStoredManifest(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-interrupted", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 2*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	// The manifest a previous attempt uploaded moments ago -- not yet
+	// /dlv2-visible (uploadedAt = now), while its artifacts are.
+	previous := release
+	previous.PublishedAt = time.Now().Add(-30 * time.Second).UTC().Format(time.RFC3339)
+	storedManifest, err := manifestBytes(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mountImportLag = 60 * time.Millisecond
+	stored := map[string][]byte{}
+	uploadedAt := map[string]time.Time{}
+	var mu sync.Mutex
+	for _, record := range manifestFiles(release) {
+		contents, err := os.ReadFile(localFile(directory, record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored[record.Path] = contents
+		uploadedAt[record.Path] = time.Now().Add(-time.Minute)
+	}
+	manifestPath := "releases/dev-interrupted/manifest.json"
+	stored[manifestPath] = storedManifest
+	uploadedAt[manifestPath] = time.Now()
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			uploaded, exists := stored[key]
+			if !exists || time.Since(uploadedAt[key]) < mountImportLag {
+				writer.WriteHeader(http.StatusNotFound)
+				return
+			}
+			writer.Write(uploaded)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		uploadedAt[key] = time.Now()
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	files := manifestFiles(release)
+	if err := publisher.publish(context.Background(), directory, &release, files); err != nil {
+		t.Fatalf("retry inside the convergence window did not adopt the stored manifest: %v", err)
+	}
+	if release.PublishedAt != previous.PublishedAt {
+		t.Fatalf("stored manifest's PublishedAt was not adopted: got %s, want %s", release.PublishedAt, previous.PublishedAt)
+	}
+}
+
+// slowClient wraps a test server's client with a per-request delay, to
+// stretch a publish's phases across a simulated S3-Files import window.
+func slowClient(server *httptest.Server, delay time.Duration) *http.Client {
+	inner := server.Client()
+	return &http.Client{
+		Timeout:   inner.Timeout,
+		Transport: delayTransport{base: inner.Transport, delay: delay},
+	}
+}
+
+type delayTransport struct {
+	base  http.RoundTripper
+	delay time.Duration
+}
+
+func (t delayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	time.Sleep(t.delay)
+	return t.base.RoundTrip(req)
+}
+
+// Narrower race than the interrupted-retry test: the stored manifest
+// becomes /dlv2-visible AFTER the lookup 404'd but BEFORE the manifest
+// upload runs. A digest-checking preflight on the manifest POST would
+// see the stored bytes, reject the freshly minted PublishedAt as an
+// immutable-content conflict, and fail the retry before the 409 could
+// trigger reconciliation -- so the manifest upload skips the preflight
+// and lets the create-only POST (S3 is the truth) drive reconciliation.
+func TestManifestBecomingVisibleMidPublishIsReconciled(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-midvisible", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 2*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	previous := release
+	previous.PublishedAt = time.Now().Add(-30 * time.Second).UTC().Format(time.RFC3339)
+	storedManifest, err := manifestBytes(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mountImportLag = 60 * time.Millisecond
+	stored := map[string][]byte{}
+	uploadedAt := map[string]time.Time{}
+	var mu sync.Mutex
+	// Artifacts: stored and already visible -- but each request is
+	// slowed so the manifest's import window expires mid-publish (the
+	// manifest becomes visible before the manifest upload runs).
+	for _, record := range manifestFiles(release) {
+		contents, err := os.ReadFile(localFile(directory, record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored[record.Path] = contents
+		uploadedAt[record.Path] = time.Now().Add(-time.Minute)
+	}
+	manifestPath := "releases/dev-midvisible/manifest.json"
+	stored[manifestPath] = storedManifest
+	uploadedAt[manifestPath] = time.Now().Add(-40 * time.Millisecond) // visible ~20ms in, mid-artifact-phase
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			uploaded, exists := stored[key]
+			if !exists || time.Since(uploadedAt[key]) < mountImportLag {
+				writer.WriteHeader(http.StatusNotFound)
+				return
+			}
+			writer.Write(uploaded)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		uploadedAt[key] = time.Now()
+	}))
+	defer server.Close()
+	// Slow every request just enough that the artifact phase outlasts
+	// the manifest's import window (visible at ~20ms) before the
+	// manifest upload runs.
+	publisher := depotPublisher{client: slowClient(server, 8*time.Millisecond), origin: server.URL, username: "test-publisher", token: "test-token"}
+	files := manifestFiles(release)
+	if err := publisher.publish(context.Background(), directory, &release, files); err != nil {
+		t.Fatalf("retry whose stored manifest became visible mid-publish was not reconciled: %v", err)
+	}
+	if release.PublishedAt != previous.PublishedAt {
+		t.Fatalf("stored manifest's PublishedAt was not adopted: got %s, want %s", release.PublishedAt, previous.PublishedAt)
+	}
+}
+
+// The convergence budget bounds waiting for visibility, not reading the
+// artifact back: a visible 200 whose body transfers slower than the
+// budget (a gigabyte-scale archive part on a slow mount) must still
+// verify under the client's transfer timeout, not be killed mid-copy.
+func TestConvergenceBudgetDoesNotBoundTheBodyTransfer(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-slowbody", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 10*time.Millisecond, 100*time.Millisecond
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	const dripPause = 20 * time.Millisecond // ~9 pauses => transfer ~180ms > 100ms budget
+	stored := map[string][]byte{}
+	uploaded := map[string]bool{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+		isUploaded := uploaded[key]
+		body, hasBody := stored[key]
+		mu.Unlock()
+		if req.Method == http.MethodGet && isUploaded && hasBody {
+			// Visible immediately, but drip the body slower than the
+			// convergence budget.
+			chunks := 10
+			chunk := len(body) / chunks
+			if chunk == 0 {
+				chunk = 1
+			}
+			for i := 0; i < len(body); i += chunk {
+				end := i + chunk
+				if end > len(body) {
+					end = len(body)
+				}
+				writer.Write(body[i:end])
+				if flusher, ok := writer.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				time.Sleep(dripPause)
+			}
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			if body, exists := stored[key]; exists {
+				writer.Write(body)
+			} else {
+				writer.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		uploadKey := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[uploadKey]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[uploadKey] = body
+		uploaded[uploadKey] = true
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	started := time.Now()
+	if err := publisher.publish(context.Background(), directory, &release, manifestFiles(release)); err != nil {
+		t.Fatalf("readback of a visible artifact transferring slower than the convergence budget was failed: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 8*dripPause {
+		t.Fatalf("test did not exercise a transfer slower than the budget: publish took only %s", elapsed)
+	}
+}
+
+// An exact retry of a fully published release (manifest visible and
+// byte-validated by the lookup, every artifact verified) must not POST
+// anything: the retry succeeds against a write tier that is entirely
+// unavailable (503 on every upload), because a completed release has
+// no admin-tier dependency left.
+func TestCompletedReleaseRetryNeedsNoWrites(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-done", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release.PublishedAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	storedManifest, err := manifestBytes(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stored := map[string][]byte{}
+	var mu sync.Mutex
+	for _, record := range manifestFiles(release) {
+		contents, err := os.ReadFile(localFile(directory, record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored[record.Path] = contents
+	}
+	manifestPath := "releases/dev-done/manifest.json"
+	stored[manifestPath] = storedManifest
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			if contents, exists := stored[key]; exists {
+				writer.Write(contents)
+			} else {
+				writer.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		// The write tier is down: every upload 503s.
+		writer.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	if err := publisher.publish(context.Background(), directory, &release, manifestFiles(release)); err != nil {
+		t.Fatalf("retry of a completed release failed although nothing needed writing: %v", err)
+	}
+}
+
+// A readback whose HEADERS arrive in time but whose BODY transfer
+// exceeds the client's own timeout is a transfer failure, not a
+// convergence failure: the error must carry the Client.Timeout cause
+// (operators diagnose transfer failures from it), never the
+// "did not become visible" convergence message for an artifact that
+// IS visible.
+func TestBodyTransferTimeoutIsNotAMisreportedConvergenceFailure(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-slowtransfer", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 5*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	const transferStall = 2 * time.Second
+	stored := map[string][]byte{}
+	gets := map[string]int{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+		count := gets[key]
+		gets[key] = count + 1
+		contents, exists := stored[key]
+		mu.Unlock()
+		if req.Method == http.MethodGet && exists {
+			if count <= 1 {
+				// Preflight and probe: headers AND body arrive in time.
+				writer.Write(contents)
+				return
+			}
+			// The digest readback: headers 200 immediately, then the
+			// body stalls past the client's transfer timeout.
+			writer.WriteHeader(http.StatusOK)
+			if flusher, ok := writer.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			time.Sleep(transferStall)
+			writer.Write(contents)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		uploadKey := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[uploadKey]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[uploadKey] = body
+	}))
+	defer server.Close()
+	// The client's transfer timeout is far below the stall and far
+	// below the 3s convergence budget, so the budget can be blamed only
+	// by misclassification.
+	client := server.Client()
+	client.Timeout = 150 * time.Millisecond
+	publisher := depotPublisher{client: client, origin: server.URL, username: "test-publisher", token: "test-token"}
+	err = publisher.publish(context.Background(), directory, &release, manifestFiles(release))
+	if err == nil {
+		t.Fatal("a readback exceeding the transfer timeout was reported as a success")
+	}
+	if strings.Contains(err.Error(), "did not become visible on /dlv2") {
+		t.Fatalf("a transfer timeout was misreported as a convergence failure: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Client.Timeout") {
+		t.Fatalf("the transfer failure's Client.Timeout cause was lost: %v", err)
+	}
+}
+
+// A readback whose response HEADERS stall past the convergence budget
+// must be killed by the budget -- the publish fails on schedule, it
+// never waits out the 20-minute client timeout. The visibility probe
+// succeeds (200); the subsequent digest GET hangs before writing
+// anything. Copilot regression case.
+func TestStalledReadbackHeadersAreBoundedByTheConvergenceBudget(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-stallhdr", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 10*time.Millisecond, 150*time.Millisecond
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	const stall = 2 * time.Second // >> the 150ms budget; a header-stalled response
+	stored := map[string][]byte{}
+	gets := map[string]int{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+		count := gets[key]
+		gets[key] = count + 1
+		contents, exists := stored[key]
+		mu.Unlock()
+		if req.Method == http.MethodGet && exists {
+			// GET sequence per artifact: preflight (pre-upload, 404 via
+			// the not-exists branch), visibility probe, digest readback.
+			// The probe answers promptly; the DIGEST readback (count>=2)
+			// stalls before writing a single header byte.
+			if count <= 1 {
+				writer.Write(contents)
+				return
+			}
+			time.Sleep(stall)
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		uploadKey := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[uploadKey]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[uploadKey] = body
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	started := time.Now()
+	err = publisher.publish(context.Background(), directory, &release, manifestFiles(release))
+	elapsed := time.Since(started)
+	if err == nil {
+		t.Fatal("stalled readback headers were not reported as a failure")
+	}
+	if !strings.Contains(err.Error(), "did not become visible on /dlv2 within") {
+		t.Fatalf("stalled readback did not fail as a convergence-budget error: %v", err)
+	}
+	if elapsed >= stall {
+		t.Fatalf("convergence budget did not bound the stalled readback headers: publish took %s (stall is %s, budget 150ms)", elapsed, stall)
+	}
+}
+
+// A retry of an interrupted publish (manifest missing, artifacts already
+// stored and visible) must not repeat the full readback of artifacts the
+// preflight already verified: create's verify IS the readback, so
+// enqueuing verified artifacts into the deferred poll would download and
+// hash every gigabyte-scale artifact a second time.
+func TestRetryDoesNotRepeatVerifiedReadbacks(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-redigest", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 2*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	// Artifacts stored and visible; manifest absent (interrupted before
+	// the manifest write) so the retry path is taken.
+	stored := map[string][]byte{}
+	uploadedAt := map[string]time.Time{}
+	gets := map[string]int{}
+	var mu sync.Mutex
+	for _, record := range manifestFiles(release) {
+		contents, err := os.ReadFile(localFile(directory, record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored[record.Path] = contents
+		uploadedAt[record.Path] = time.Now().Add(-time.Minute)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			gets[key]++
+			if contents, exists := stored[key]; exists {
+				writer.Write(contents)
+			} else {
+				writer.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		uploadedAt[key] = time.Now()
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	if err := publisher.publish(context.Background(), directory, &release, manifestFiles(release)); err != nil {
+		t.Fatalf("retry publish failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, record := range manifestFiles(release) {
+		if gets[record.Path] != 1 {
+			t.Fatalf("artifact %s was read back %d times (want exactly 1: the create preflight)", record.Path, gets[record.Path])
+		}
+	}
+}
+
+// Reads (/dlv2 GETs: manifest lookup, visibility probe, digest readback,
+// preflight verify) go to the CDN read tier; writes (v4 upload POSTs) go
+// to the admin tier. Two fake servers prove the split: the read server
+// must see every GET and the write server every POST -- any read landing
+// on the write tier (or write on the read tier) fails the test.
+func TestReadsUseTheCDNTierWhileWritesUseTheAdminTier(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-tiersplit", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 2*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	stored := map[string][]byte{}
+	uploadedAt := map[string]time.Time{}
+	var mu sync.Mutex
+	readTier := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if req.Method != http.MethodGet {
+			t.Errorf("write-tier request landed on the read tier: %s %s", req.Method, req.URL.Path)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+		uploaded, exists := stored[key]
+		if !exists || time.Since(uploadedAt[key]) < 40*time.Millisecond {
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		writer.Write(uploaded)
+	}))
+	defer readTier.Close()
+	writeTier := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if req.Method == http.MethodGet {
+			t.Errorf("read-tier request landed on the write tier: %s %s", req.Method, req.URL.Path)
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		uploadedAt[key] = time.Now()
+	}))
+	defer writeTier.Close()
+	publisher := depotPublisher{client: readTier.Client(), origin: writeTier.URL, readOrigin: readTier.URL, username: "test-publisher", token: "test-token"}
+	if err := publisher.publish(context.Background(), directory, &release, manifestFiles(release)); err != nil {
+		t.Fatalf("tier-split publication failed: %v", err)
+	}
+}
+
+// A visibility probe that returns 200 followed by a digest readback that
+// 404s (the mount flapped, or the probe raced ahead of the import) is
+// NOT a verified publication: the poll must keep going and ultimately
+// fail within the budget -- never report success for an unverified
+// artifact.
+func TestProbeVisibleButReadbackMissingFailsPublication(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-flap", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 5*time.Millisecond, 150*time.Millisecond
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	stored := map[string][]byte{}
+	getCount := map[string]int{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			getCount[key]++
+			// The first GET after upload serves 200 (the probe
+			// succeeds); every later GET 404s (the readback and all
+			// further probes see nothing -- the mount flapped away).
+			if contents, exists := stored[key]; exists && getCount[key] == 1 {
+				writer.Write(contents)
+				return
+			}
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[key]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[key] = contents
+		getCount[key] = 0 // the flap window starts at the upload
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	err = publisher.publish(context.Background(), directory, &release, manifestFiles(release))
+	if err == nil {
+		t.Fatal("probe-200-then-readback-404 was reported as a successful publication")
+	}
+	if !strings.Contains(err.Error(), "did not become visible on /dlv2 within") {
+		t.Fatalf("flapping readback did not fail as a convergence error: %v", err)
+	}
+}
+
+// A readback request stalled past the convergence budget must be killed by
+// the budget -- the publish fails on schedule, it never waits out a hung
+// response on the client's 20-minute timeout.
+func TestReadbackBudgetBoundsStalledRequests(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-stalled", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 10*time.Millisecond, 100*time.Millisecond
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	const stall = 150 * time.Millisecond // > the 100ms budget
+	stored := map[string][]byte{}
+	uploaded := map[string]bool{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+		wasUploaded := uploaded[key]
+		mu.Unlock()
+		if req.Method == http.MethodGet && wasUploaded {
+			time.Sleep(stall) // a stalled response outliving the budget
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			if contents, exists := stored[key]; exists {
+				writer.Write(contents)
+			} else {
+				writer.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		uploadKey := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[uploadKey]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		contents, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[uploadKey] = contents
+		uploaded[uploadKey] = true
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	files := manifestFiles(release)
+	started := time.Now()
+	err = publisher.publish(context.Background(), directory, &release, files)
+	elapsed := time.Since(started)
+	if err == nil {
+		t.Fatal("stalled readback was not reported as a failure")
+	}
+	if !strings.Contains(err.Error(), "did not become visible on /dlv2 within") {
+		t.Fatalf("stalled readback did not fail as a convergence-budget error: %v", err)
+	}
+	if elapsed >= stall {
+		t.Fatalf("budget did not bound the stalled request: publish took %s (stall is %s, budget 100ms)", elapsed, stall)
 	}
 }
 
@@ -532,7 +1418,7 @@ func TestFailedPublicationDoesNotCreateManifest(t *testing.T) {
 					writer.WriteHeader(http.StatusInternalServerError)
 					return
 				}
-				stored[strings.TrimPrefix(req.URL.Path, "/api/v1/upload/stratum/stratum-binaries/")] = []byte("corrupt-readback")
+				stored[strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")] = []byte("corrupt-readback")
 			}))
 			defer server.Close()
 			client := server.Client()
@@ -589,7 +1475,8 @@ func TestDepotWorkflowConfigurationLint(t *testing.T) {
 			t.Fatal("Depot job timeout must remain 60 minutes pending real throughput measurements")
 		}
 		expectedSecret := "${{ secrets.DEPOT_DEV_TOKEN }}"
-		expectedHostname := "${{ vars.DEPOT_DEV_HOSTNAME }}"
+		expectedHostname := "admin.depot.ciq.dev"
+		expectedReadHostname := "cdn.depot.ciq.dev"
 		expectedDestination := "--environment dev"
 		if name == "dev-release" {
 			for _, job := range []string{"meta", "release", "build", "images"} {
@@ -605,18 +1492,19 @@ func TestDepotWorkflowConfigurationLint(t *testing.T) {
 			}
 		} else {
 			expectedSecret = "${{ secrets[matrix.token] }}"
-			expectedHostname = "${{ vars[matrix.hostname] }}"
+			expectedHostname = "${{ matrix.hostname }}"
+			expectedReadHostname = "${{ matrix.read_hostname }}"
 			expectedDestination = `--environment "$DEPOT_ENVIRONMENT"`
 			var include []map[string]string
 			if err := json.Unmarshal(depot.Strategy.Matrix.Include, &include); err != nil {
 				t.Fatal(err)
 			}
-			legs := map[string][2]string{}
+			legs := map[string][3]string{}
 			for _, leg := range include {
-				legs[leg["environment"]] = [2]string{leg["token"], leg["hostname"]}
+				legs[leg["environment"]] = [3]string{leg["token"], leg["hostname"], leg["read_hostname"]}
 			}
-			if len(legs) != 2 || legs["prod"] != [2]string{"DEPOT_PROD_TOKEN", "DEPOT_PROD_HOSTNAME"} || legs["dev"] != [2]string{"DEPOT_DEV_TOKEN", "DEPOT_DEV_HOSTNAME"} {
-				t.Fatalf("release Depot legs are not prod and dev bound to their own token and hostname variable: %v", legs)
+			if len(legs) != 2 || legs["prod"] != [3]string{"DEPOT_PROD_TOKEN", "admin.depot.ciq.com", "cdn.depot.ciq.com"} || legs["dev"] != [3]string{"DEPOT_DEV_TOKEN", "admin.depot.ciq.dev", "cdn.depot.ciq.dev"} {
+				t.Fatalf("release Depot legs are not prod and dev bound to their own token, admin write tier and CDN read tier: %v", legs)
 			}
 			if depot.Strategy.FailFast == nil || *depot.Strategy.FailFast {
 				t.Fatal("a failing Depot leg would cancel the other")
@@ -645,7 +1533,7 @@ func TestDepotWorkflowConfigurationLint(t *testing.T) {
 		}
 		found := false
 		for _, step := range depot.Steps {
-			if strings.Contains(step.Run, expectedDestination) && step.Env["DEPOT_TOKEN"] == expectedSecret && step.Env["DEPOT_HOSTNAME"] == expectedHostname && step.Env["DEPOT_USERNAME"] == "${{ secrets.DEPOT_USERNAME }}" {
+			if strings.Contains(step.Run, expectedDestination) && step.Env["DEPOT_TOKEN"] == expectedSecret && step.Env["DEPOT_HOSTNAME"] == expectedHostname && step.Env["DEPOT_READ_HOSTNAME"] == expectedReadHostname && step.Env["DEPOT_USERNAME"] == "${{ secrets.DEPOT_USERNAME }}" {
 				if name == "release-publish" && step.Env["DEPOT_ENVIRONMENT"] != "${{ matrix.environment }}" {
 					t.Fatal("release Depot leg does not publish to its own environment")
 				}
