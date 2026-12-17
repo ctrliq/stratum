@@ -455,15 +455,37 @@ func (publisher depotPublisher) verifyBoundedHeaders(ctx context.Context, record
 	return bounded.verify(ctx, record)
 }
 
+// errHeaderBudgetElapsed is returned by headerBoundedTransport when a
+// request's response headers did not arrive within the convergence
+// budget. It is deliberately NOT context.DeadlineExceeded: the client's
+// own body-transfer timeout (Client.Timeout) also surfaces as
+// context.DeadlineExceeded, and conflating the two would misreport an
+// already-visible artifact's slow transfer as a convergence failure.
+var errHeaderBudgetElapsed = errors.New("response headers exceeded the convergence budget")
+
 // headerBoundedTransport bounds how long one request may wait for its
-// response headers. Past the bound it returns context.DeadlineExceeded
-// and abandons the in-flight response (drained and closed in the
-// background so its connection is not leaked). A response whose
-// headers arrived in time is NOT bounded by the wait -- its body
-// transfers under the http.Client's own timeout.
+// response headers. Past the bound it returns errHeaderBudgetElapsed
+// and abandons the in-flight request outright (the server sees the
+// client go away). A response whose headers arrived in time is NOT
+// bounded by the wait -- its body transfers under the http.Client's
+// own timeout.
 type headerBoundedTransport struct {
 	base http.RoundTripper
 	wait time.Duration
+}
+
+// cancelOnCloseBody runs cancel when the response body is closed, so a
+// request context created by headerBoundedTransport is always cleaned
+// up without ever killing a body the caller is still reading.
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
 
 func (t headerBoundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -471,28 +493,42 @@ func (t headerBoundedTransport) RoundTrip(req *http.Request) (*http.Response, er
 	if base == nil {
 		base = http.DefaultTransport
 	}
+	abortCtx, cancel := context.WithCancel(req.Context())
 	type outcome struct {
 		response *http.Response
 		err      error
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		response, err := base.RoundTrip(req)
+		response, err := base.RoundTrip(req.WithContext(abortCtx))
 		done <- outcome{response, err}
 	}()
 	timer := time.NewTimer(t.wait)
 	defer timer.Stop()
 	select {
 	case result := <-done:
+		if result.response == nil || result.response.Body == nil {
+			cancel()
+			return result.response, result.err
+		}
+		// The response's lifetime now belongs to the caller: cancel
+		// when they close the body, so the context tree is always
+		// cleaned up but a valid body is never killed mid-read.
+		result.response.Body = cancelOnCloseBody{ReadCloser: result.response.Body, cancel: cancel}
 		return result.response, result.err
 	case <-timer.C:
+		// Abort the in-flight request outright: the server sees the
+		// client go away immediately instead of holding the
+		// connection open for a response that would only be drained
+		// and discarded.
+		cancel()
 		go func() {
 			if result := <-done; result.response != nil {
 				io.Copy(io.Discard, io.LimitReader(result.response.Body, 64<<10))
 				result.response.Body.Close()
 			}
 		}()
-		return nil, context.DeadlineExceeded
+		return nil, errHeaderBudgetElapsed
 	}
 }
 
@@ -542,7 +578,13 @@ func (publisher depotPublisher) verifyEventually(ctx context.Context, record fil
 			// client's transfer timeout (see verifyBoundedHeaders).
 			verified, err := publisher.verifyBoundedHeaders(ctx, record, remaining)
 			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				// Only the header-budget expiry (or an outer
+				// cancellation) is a convergence failure. A
+				// body-transfer timeout is a transfer failure and
+				// propagates raw -- operators must see the real
+				// 20-minute Client.Timeout, not a five-minute
+				// visibility error for an artifact that IS visible.
+				if errors.Is(err, errHeaderBudgetElapsed) || ctx.Err() != nil {
 					return fmt.Errorf("%s did not become visible on /dlv2 within %s of publication (S3-Files mount convergence)", record.Path, readbackConvergeBudget)
 				}
 				return err

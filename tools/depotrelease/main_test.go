@@ -839,6 +839,95 @@ func TestCompletedReleaseRetryNeedsNoWrites(t *testing.T) {
 	}
 }
 
+// A readback whose HEADERS arrive in time but whose BODY transfer
+// exceeds the client's own timeout is a transfer failure, not a
+// convergence failure: the error must carry the Client.Timeout cause
+// (operators diagnose transfer failures from it), never the
+// "did not become visible" convergence message for an artifact that
+// IS visible.
+func TestBodyTransferTimeoutIsNotAMisreportedConvergenceFailure(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-slowtransfer", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldBudget := readbackConvergeInterval, readbackConvergeBudget
+	readbackConvergeInterval, readbackConvergeBudget = 5*time.Millisecond, 3*time.Second
+	defer func() { readbackConvergeInterval, readbackConvergeBudget = oldInterval, oldBudget }()
+
+	const transferStall = 2 * time.Second
+	stored := map[string][]byte{}
+	gets := map[string]int{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+		count := gets[key]
+		gets[key] = count + 1
+		contents, exists := stored[key]
+		mu.Unlock()
+		if req.Method == http.MethodGet && exists {
+			if count <= 1 {
+				// Preflight and probe: headers AND body arrive in time.
+				writer.Write(contents)
+				return
+			}
+			// The digest readback: headers 200 immediately, then the
+			// body stalls past the client's transfer timeout.
+			writer.WriteHeader(http.StatusOK)
+			if flusher, ok := writer.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			time.Sleep(transferStall)
+			writer.Write(contents)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if req.Method != http.MethodPost || !strings.HasPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/") || req.URL.Query().Get("skip_post_upload") != "true" {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		uploadKey := strings.TrimPrefix(req.URL.Path, "/api/v4/upload/stratum-binaries/")
+		if _, exists := stored[uploadKey]; exists {
+			writer.WriteHeader(http.StatusConflict)
+			return
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored[uploadKey] = body
+	}))
+	defer server.Close()
+	// The client's transfer timeout is far below the stall and far
+	// below the 3s convergence budget, so the budget can be blamed only
+	// by misclassification.
+	client := server.Client()
+	client.Timeout = 150 * time.Millisecond
+	publisher := depotPublisher{client: client, origin: server.URL, username: "test-publisher", token: "test-token"}
+	err = publisher.publish(context.Background(), directory, &release, manifestFiles(release))
+	if err == nil {
+		t.Fatal("a readback exceeding the transfer timeout was reported as a success")
+	}
+	if strings.Contains(err.Error(), "did not become visible on /dlv2") {
+		t.Fatalf("a transfer timeout was misreported as a convergence failure: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Client.Timeout") {
+		t.Fatalf("the transfer failure's Client.Timeout cause was lost: %v", err)
+	}
+}
+
 // A readback whose response HEADERS stall past the convergence budget
 // must be killed by the budget -- the publish fails on schedule, it
 // never waits out the 20-minute client timeout. The visibility probe
