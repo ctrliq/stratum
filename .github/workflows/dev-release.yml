@@ -312,7 +312,8 @@ jobs:
         env:
           DEPOT_USERNAME: ${{ secrets.DEPOT_USERNAME }}
           DEPOT_TOKEN: ${{ secrets.DEPOT_DEV_TOKEN }}
-          DEPOT_HOSTNAME: ${{ vars.DEPOT_DEV_HOSTNAME }}
+          DEPOT_HOSTNAME: admin.depot.ciq.dev
+          DEPOT_READ_HOSTNAME: cdn.depot.ciq.dev
         run: |
           go run ./tools/depotrelease --assets dist --release "$DEPOT_RELEASE_ID" \
             --channel dev --arches "$ARCHES" --source "$SOURCE_COMMIT" \
