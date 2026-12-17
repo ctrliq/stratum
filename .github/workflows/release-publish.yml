@@ -85,8 +85,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { environment: prod, token: DEPOT_PROD_TOKEN, hostname: DEPOT_PROD_HOSTNAME }
-          - { environment: dev, token: DEPOT_DEV_TOKEN, hostname: DEPOT_DEV_HOSTNAME }
+          - { environment: prod, token: DEPOT_PROD_TOKEN, hostname: admin.depot.ciq.com, read_hostname: cdn.depot.ciq.com }
+          - { environment: dev, token: DEPOT_DEV_TOKEN, hostname: admin.depot.ciq.dev, read_hostname: cdn.depot.ciq.dev }
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -135,7 +135,8 @@ jobs:
         env:
           DEPOT_USERNAME: ${{ secrets.DEPOT_USERNAME }}
           DEPOT_TOKEN: ${{ secrets[matrix.token] }}
-          DEPOT_HOSTNAME: ${{ vars[matrix.hostname] }}
+          DEPOT_HOSTNAME: ${{ matrix.hostname }}
+          DEPOT_READ_HOSTNAME: ${{ matrix.read_hostname }}
           DEPOT_ENVIRONMENT: ${{ matrix.environment }}
         run: |
           go run ./tools/depotrelease --assets dist --release "$TAG" \
