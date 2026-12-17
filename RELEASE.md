@@ -195,16 +195,23 @@ additional target, not a replacement for the GitHub release assets or ghcr.io,
 and a failed Depot delivery holds back neither of them. Draft releases are never
 delivered.
 
-The delivery workflows read bare hostnames from the GitHub Actions variables
-`DEPOT_DEV_HOSTNAME` and `DEPOT_PROD_HOSTNAME`. They pass the selected value to
-the publisher as `DEPOT_HOSTNAME`, which always uses HTTPS. Hostnames must not
-include a protocol or path. Publication credentials remain Actions secrets.
+The delivery workflows bind the admin tier hostnames directly —
+`admin.depot.ciq.dev` for the dev leg, `admin.depot.ciq.com` for prod — as
+literals in the release matrix, and pass the selected value to the publisher
+as `DEPOT_HOSTNAME`, which always uses HTTPS. The former
+`DEPOT_DEV_HOSTNAME` / `DEPOT_PROD_HOSTNAME` GitHub Actions variables are no
+longer read by anything; if they still exist on the repo they are dead and
+may be deleted. Publication credentials remain Actions secrets.
 
 A Depot release carries the same executables, build-info, signatures,
 certificates, SBOMs and SBOM signatures as the GitHub release, plus a checksum
 per executable and a `manifest.json`. Before anything is uploaded, the delivery
 verifies the signed checksum index, the executables and the SBOMs against the
-release workflow's identity at that exact tag.
+release workflow's identity at that exact tag. Uploads go through the admin
+tier's `/api/v4/upload` — a direct S3 write; the post-publish readback polls
+until the S3-Files mount that serves `/dlv2` imports each write (depot
+measures 50-120+ seconds), so a release publish legitimately spends its first
+minute or so in that convergence window.
 
 ### Cut the final
 
