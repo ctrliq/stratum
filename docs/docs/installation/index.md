@@ -986,8 +986,8 @@ Before that line, it can print nothing for a while and still be working.
   later run, etcd snapshot logs may print to the terminal as JSON lines.
 - **A warning that SELinux packages are missing** means the node is running
   without its SELinux labels. Install the
-  [required packages](#required-packages), then run
-  `sudo systemctl restart stratum`.
+  [required packages](#required-packages), stop `stratum up` with Ctrl-C,
+  then run `sudo systemctl start stratum`.
 - **Ctrl-C stops the node** and everything running on it. To get your
   terminal back and keep the node running, press Ctrl-C, then run
   `sudo systemctl start stratum`.

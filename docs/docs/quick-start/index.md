@@ -24,7 +24,7 @@ to it. For a production or multi-node install, see
   labels. See [Required packages](../installation/index.md#required-packages).
 
     ```console
-    $ sudo dnf install selinux-policy-targeted container-selinux policycoreutils-python-utils libselinux-utils iproute-tc iptables bpftool
+    # dnf install selinux-policy-targeted container-selinux policycoreutils-python-utils libselinux-utils iproute-tc iptables bpftool
     ```
 
 - On a host where firewalld is running, as it is by default on RLC, RHEL and
@@ -62,14 +62,15 @@ It prints `stratum-linux-amd64: OK`.
 Install the binary as `/usr/local/bin/stratum`, then check that it runs:
 
 ```console
-$ sudo install -m 0755 stratum-linux-amd64 /usr/local/bin/stratum
+# install -m 0755 stratum-linux-amd64 /usr/local/bin/stratum
 
-$ sudo /usr/local/bin/stratum version
+$ stratum version
 ```
 
-Stratum runs as root, so this page runs it with `sudo` and by its full path,
-`/usr/local/bin/stratum`. Type the full path even where `stratum` alone works
-for you: `sudo` may not search `/usr/local/bin`. On stock Rocky Linux, for
+A command shown after a `#` prompt runs as root, in a root shell or with
+`sudo`. These docs call `stratum` by its full path, `/usr/local/bin/stratum`,
+even where `stratum` alone works for you, because `sudo` may not search
+`/usr/local/bin`. On stock Rocky Linux, for
 example, sudo's `secure_path` leaves it out, so `sudo stratum` fails with
 `command not found`. If you installed the binary somewhere else, use that path
 in each command on this page.
@@ -77,7 +78,7 @@ in each command on this page.
 ## 3. Start a node
 
 ```console
-$ sudo /usr/local/bin/stratum up
+# /usr/local/bin/stratum up
 ```
 
 `stratum up` unpacks the payload, creates the cluster's certificates, imports
@@ -110,9 +111,9 @@ again after a reboot. See
 ## 4. Use the cluster
 
 ```console
-$ sudo /usr/local/bin/stratum kubectl get nodes
+# /usr/local/bin/stratum kubectl get nodes
 
-$ sudo /usr/local/bin/stratum kubectl get pods -A
+# /usr/local/bin/stratum kubectl get pods -A
 ```
 
 `stratum kubectl` is the bundled kubectl. On a controller it uses
@@ -130,7 +131,7 @@ sign-in token, on lines that begin `stratum: dashboard`. Print the token, then
 open `https://<node address>:30443` and paste it:
 
 ```console
-$ sudo /usr/local/bin/stratum kubectl -n stratum-dashboard get secret stratum-dashboard-admin-token \
+# /usr/local/bin/stratum kubectl -n stratum-dashboard get secret stratum-dashboard-admin-token \
   -o jsonpath='{.data.token}' | base64 -d; echo
 ```
 
@@ -144,7 +145,7 @@ for that, the firewall port, and the other ways to connect.
 1. On the controller, mint a join token:
 
     ```console
-    $ sudo /usr/local/bin/stratum token create
+    # /usr/local/bin/stratum token create
     ```
 
     It prints a complete join command, including the CA pin: the hash that lets
@@ -154,7 +155,7 @@ for that, the firewall port, and the other ways to connect.
    then run the printed command. It has this form:
 
     ```console
-    $ sudo /usr/local/bin/stratum up --worker --server https://<controller>:6443 \
+    # /usr/local/bin/stratum up --worker --server https://<controller>:6443 \
       --token <token> \
       --discovery-token-ca-cert-hash sha256:<pin>
     ```
@@ -166,7 +167,7 @@ for that, the firewall port, and the other ways to connect.
 3. On the controller, check that the worker reaches `Ready`:
 
     ```console
-    $ sudo /usr/local/bin/stratum kubectl get nodes
+    # /usr/local/bin/stratum kubectl get nodes
     ```
 
 If the join fails with `connect: no route to host` for `<controller>:6443`,
