@@ -784,6 +784,61 @@ func TestConvergenceBudgetDoesNotBoundTheBodyTransfer(t *testing.T) {
 	}
 }
 
+// An exact retry of a fully published release (manifest visible and
+// byte-validated by the lookup, every artifact verified) must not POST
+// anything: the retry succeeds against a write tier that is entirely
+// unavailable (503 on every upload), because a completed release has
+// no admin-tier dependency left.
+func TestCompletedReleaseRetryNeedsNoWrites(t *testing.T) {
+	directory := testAssets(t, "amd64")
+	release, err := buildManifest(directory, "dev-done", "dev", []string{"amd64"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release.PublishedAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	storedManifest, err := manifestBytes(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stored := map[string][]byte{}
+	var mu sync.Mutex
+	for _, record := range manifestFiles(release) {
+		contents, err := os.ReadFile(localFile(directory, record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored[record.Path] = contents
+	}
+	manifestPath := "releases/dev-done/manifest.json"
+	stored[manifestPath] = storedManifest
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		username, token, ok := req.BasicAuth()
+		if !ok || username != "test-publisher" || token != "test-token" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet {
+			key := strings.TrimPrefix(req.URL.Path, "/dlv2/stratum-binaries/")
+			if contents, exists := stored[key]; exists {
+				writer.Write(contents)
+			} else {
+				writer.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		// The write tier is down: every upload 503s.
+		writer.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	publisher := depotPublisher{client: server.Client(), origin: server.URL, username: "test-publisher", token: "test-token"}
+	if err := publisher.publish(context.Background(), directory, &release, manifestFiles(release)); err != nil {
+		t.Fatalf("retry of a completed release failed although nothing needed writing: %v", err)
+	}
+}
+
 // A readback whose response HEADERS stall past the convergence budget
 // must be killed by the budget -- the publish fails on schedule, it
 // never waits out the 20-minute client timeout. The visibility probe

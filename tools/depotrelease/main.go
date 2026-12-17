@@ -799,6 +799,15 @@ func (publisher depotPublisher) publish(ctx context.Context, directory string, r
 	}
 	digest := sha256.Sum256(body)
 	record := fileRecord{Path: manifestPath, Size: int64(len(body)), SHA256: hex.EncodeToString(digest[:])}
+	if response.StatusCode == http.StatusOK {
+		// The manifest was already visible and the lookup above
+		// byte-validated it against this release: an exact retry needs
+		// no upload and no re-read. POSTing anyway would add an
+		// admin-tier dependency a completed release does not have
+		// (a 503 on the pointless POST would fail an otherwise-done
+		// retry).
+		return nil
+	}
 	conflicted, err := publisher.createManifest(ctx, record, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil })
 	if err != nil {
 		return err
