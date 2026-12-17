@@ -496,3 +496,37 @@ func TestRejoinHoldLeavesAHoldPlacedWhileItWasHolding(t *testing.T) {
 		t.Errorf("claim records %q, want the approval recorded as handled", got)
 	}
 }
+
+// A node held when the step read it and released before the step would write
+// stays released: the approval is recorded as handled and the release, with
+// its verified record, is left as it was made.
+func TestRejoinHoldLeavesANodeReleasedAfterItWasReadHeld(t *testing.T) {
+	now := time.Now()
+	cs := rejoinCluster(t, now)
+	released := nodeCreatedAt("w1", now.Add(-24*time.Hour))
+	released.Annotations = map[string]string{k8sutil.VerifiedAnnotation: "alice@now"}
+	if err := cs.Tracker().Update(corev1.SchemeGroupVersion.WithResource("nodes"), released, ""); err != nil {
+		t.Fatal(err)
+	}
+	read := false
+	cs.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if read {
+			return false, nil, nil
+		}
+		read = true
+		held := released.DeepCopy()
+		held.Spec.Taints = []corev1.Taint{{Key: k8sutil.UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}}
+		held.Annotations = map[string]string{k8sutil.HeldAnnotation: "alice@then", k8sutil.HeldReasonAnnotation: "replacing a failed GPU"}
+		return true, held, nil
+	})
+
+	reconcileRejoinHolds(context.Background(), cs, now)
+
+	held, n := heldNode(t, cs, "w1")
+	if held || n.Annotations[k8sutil.VerifiedAnnotation] != "alice@now" || n.Annotations[k8sutil.HeldAnnotation] != "" {
+		t.Errorf("held %t with annotations %v, want alice's release left as it was", held, n.Annotations)
+	}
+	if got := rejoinRecord(t, cs, "w1"); got != "uid-rejoin" {
+		t.Errorf("claim records %q, want the approval recorded as handled", got)
+	}
+}

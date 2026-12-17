@@ -14,6 +14,7 @@ import (
 	"time"
 
 	certv1 "k8s.io/api/certificates/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -108,7 +109,9 @@ func rejoinHolds(ctx context.Context, cs kubernetes.Interface) (map[string][]str
 // The hold is pinned to the UID of the Node read here, so a Node registered
 // under the name since is not held in its place. A node that already carries
 // the hold is left as it is, with the reason its holder gave, whether a
-// person placed it or an earlier CSR for the same name did.
+// person placed it or an earlier CSR for the same name did. That holds for a
+// hold seen on this read and for one placed before the write: a node held on
+// this read and released since is not held again.
 // A hold placed but not recorded, by a pass that was stopped or could not
 // write, is recorded by the next pass, this leader's or another's, while the
 // node is still held; only if the node was released before that pass is it
@@ -134,8 +137,12 @@ func holdRejoined(ctx context.Context, cs kubernetes.Interface, csr *certv1.Cert
 			return false
 		}
 	}
-	reason := "rejoined under a registered node name: bootstrap CSR " + csr.Name + " was approved by hand"
-	placed, err := k8sutil.HoldNodeUnlessHeld(ctx, cs, name, n.UID, rejoinHoldActor, reason, now)
+	hold := corev1.Taint{Key: k8sutil.UnverifiedTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}
+	placed := false
+	if !slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool { return hold.MatchTaint(&t) && t.Value == hold.Value }) {
+		reason := "rejoined under a registered node name: bootstrap CSR " + csr.Name + " was approved by hand"
+		placed, err = k8sutil.HoldNodeUnlessHeld(ctx, cs, name, n.UID, rejoinHoldActor, reason, now)
+	}
 	switch {
 	case err != nil:
 		log.Printf("stratum-operator: hold rejoined node %s (CSR %s): %v", name, csr.Name, err)
