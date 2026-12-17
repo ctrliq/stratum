@@ -439,6 +439,63 @@ func (publisher depotPublisher) verify(ctx context.Context, record fileRecord) (
 	return true, nil
 }
 
+// verifyBoundedHeaders runs the digest-verifying readback with its
+// response-HEADER wait bounded by the remaining convergence budget: a
+// stalled or delayed readback fails within the budget instead of holding
+// publication for the client's 20-minute timeout, while a readback
+// whose headers arrived in time transfers its body under the client
+// timeout (large artifacts legitimately outlive the convergence window).
+func (publisher depotPublisher) verifyBoundedHeaders(ctx context.Context, record fileRecord, headerWait time.Duration) (bool, error) {
+	bounded := publisher
+	bounded.client = &http.Client{
+		Timeout:       publisher.client.Timeout,
+		Transport:     headerBoundedTransport{base: publisher.client.Transport, wait: headerWait},
+		CheckRedirect: publisher.client.CheckRedirect,
+	}
+	return bounded.verify(ctx, record)
+}
+
+// headerBoundedTransport bounds how long one request may wait for its
+// response headers. Past the bound it returns context.DeadlineExceeded
+// and abandons the in-flight response (drained and closed in the
+// background so its connection is not leaked). A response whose
+// headers arrived in time is NOT bounded by the wait -- its body
+// transfers under the http.Client's own timeout.
+type headerBoundedTransport struct {
+	base http.RoundTripper
+	wait time.Duration
+}
+
+func (t headerBoundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	type outcome struct {
+		response *http.Response
+		err      error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		response, err := base.RoundTrip(req)
+		done <- outcome{response, err}
+	}()
+	timer := time.NewTimer(t.wait)
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		return result.response, result.err
+	case <-timer.C:
+		go func() {
+			if result := <-done; result.response != nil {
+				io.Copy(io.Discard, io.LimitReader(result.response.Body, 64<<10))
+				result.response.Body.Close()
+			}
+		}()
+		return nil, context.DeadlineExceeded
+	}
+}
+
 // The admin tier's /dlv2 reads through an S3-Files mount while its v4 upload
 // API writes S3 directly, so a freshly uploaded artifact becomes
 // /dlv2-visible only once the mount imports it -- depot measures that at
@@ -476,19 +533,25 @@ func (publisher depotPublisher) verifyEventually(ctx context.Context, record fil
 			return err
 		}
 		if visible {
-			// Digest-verifying readback under the client's transfer
-			// timeout, not the convergence budget (see above). The
-			// result must be honored: a readback that 404s after a
-			// 200 probe (the mount flapped) is NOT success -- fall
-			// back into the poll rather than publishing an
-			// unverified artifact.
-			verified, err := publisher.verify(ctx, record)
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return fmt.Errorf("%s did not become visible on /dlv2 within %s of publication (S3-Files mount convergence)", record.Path, readbackConvergeBudget)
+			}
+			// Digest-verifying readback: header wait bounded by the
+			// remaining convergence budget, body transfer under the
+			// client's transfer timeout (see verifyBoundedHeaders).
+			verified, err := publisher.verifyBoundedHeaders(ctx, record, remaining)
 			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+					return fmt.Errorf("%s did not become visible on /dlv2 within %s of publication (S3-Files mount convergence)", record.Path, readbackConvergeBudget)
+				}
 				return err
 			}
 			if verified {
 				return nil
 			}
+			// Visible probe but missing readback (the mount flapped):
+			// fall back into the poll, never report success unverified.
 		}
 		wait := readbackConvergeInterval
 		if remaining < wait {
