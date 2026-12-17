@@ -310,6 +310,40 @@ func TestClusterStackAppliesItsOtherFilesWhenOneFails(t *testing.T) {
 	}
 }
 
+// A stack that must land one object before another puts both in one file,
+// the first ahead: the network-policy stack's default deny follows the
+// allows it must never be without.
+func TestClusterStackFileStopsAtTheDocumentThatFails(t *testing.T) {
+	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+	r.failNextPatchOf = "g2"
+	var got ClusterStackOutcome
+	withClusterStack(r, ClusterStack{
+		Name: "gpu",
+		Render: renderOf(map[string]string{
+			"gpu/one.yaml": configMap("g1", "kube-system") + "---\n" + configMap("g2", "kube-system") + "---\n" + configMap("g3", "kube-system"),
+		}, nil),
+		Observe: func(_ context.Context, _ *rest.Config, o ClusterStackOutcome) { got = o },
+	})
+	ctx := context.Background()
+
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+
+	assertApplied(t, r, "g1")
+	if slices.Contains(r.patchNames(), "g3") {
+		t.Fatalf("patches %v: g3 was applied though g2, ahead of it in the file, was refused", r.patchNames())
+	}
+	if !got.Held || got.Err == nil || !strings.Contains(got.Err.Error(), "gpu/one.yaml") {
+		t.Fatalf("outcome %+v, want held by gpu/one.yaml", got)
+	}
+
+	r.reset()
+	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+	if names := r.patchNames(); !slices.Contains(names, "g2") || !slices.Contains(names, "g3") || slices.Index(names, "g2") > slices.Index(names, "g3") {
+		t.Fatalf("patches %v on the next pass, want g2 and then g3", names)
+	}
+}
+
 func TestClusterStackOutcomeNamesNoDocumentBody(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
 	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
@@ -415,13 +449,18 @@ func TestCheckClusterStacksRefusesBadRegistrations(t *testing.T) {
 		"bundled":     {{Name: "cilium", Render: render}},
 		"no Render":   {{Name: "gpu"}},
 		"twice":       {{Name: "gpu", Render: render}, {Name: "gpu", Render: render}},
+		// The engine's own stack name is reserved from an importer, and the
+		// engine mark does not make any other name the engine's.
+		"engine name, importer":     {{Name: "network-policy", Render: render}},
+		"engine mark, other name":   {{Engine: true, Name: "gpu", Render: render}},
+		"engine mark, bundled name": {{Engine: true, Name: "cilium", Render: render}},
 	}
 	for name, stacks := range cases {
 		if err := CheckClusterStacks(stacks); err == nil {
 			t.Errorf("%s: accepted %+v", name, stacks)
 		}
 	}
-	if err := CheckClusterStacks([]ClusterStack{{Name: "gpu", Render: render}}); err != nil {
+	if err := CheckClusterStacks([]ClusterStack{{Engine: true, Name: "network-policy", Render: render}, {Name: "gpu", Render: render}}); err != nil {
 		t.Errorf("a valid stack refused: %v", err)
 	}
 }

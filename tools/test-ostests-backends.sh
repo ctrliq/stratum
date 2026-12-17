@@ -91,11 +91,49 @@ called "pulumi config set image rocky-linux-cloud/rocky-linux-9-optimized-gcp-ar
 called "pulumi config set sshUser stratum" || fail "gcp: ssh user"
 called "pulumi config set sshPublicKey $(cat "$TEST_TMP/key.pub")" || fail "gcp: public key not passed"
 called "gcloud compute machine-types describe t2a-standard-4 --project proj --zone us-central1-f" || fail "gcp: no machine-type preflight"
+called "pulumi config set worker1MachineType t2a-standard-4" || fail "gcp arm64: worker 1 is not on ARCH's machine type"
+called "pulumi config set worker1Image rocky-linux-cloud/rocky-linux-9-optimized-gcp-arm64" || fail "gcp arm64: worker 1 is not on ARCH's image"
 config_before_up gcp
 
 BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 OS_IMAGE=rocky-linux-cloud/rocky-linux-10
 called "pulumi config set machineType e2-standard-4" || fail "gcp amd64: wrong machine type"
 called "pulumi config set image rocky-linux-cloud/rocky-linux-10" || fail "gcp: OS_IMAGE was ignored — the OS matrix would be inert"
+called "pulumi config set worker1Image rocky-linux-cloud/rocky-linux-10" || fail "gcp: OS_IMAGE did not reach worker 1 of a single-arch run"
+
+# --- WORKER1_ARCH: one worker on the other architecture --------------------------
+
+# Worker 1 takes its own architecture's machine type and image, and every other
+# node keeps ARCH's. OS_IMAGE and GCP_MACHINE_TYPE are ARCH's: an amd64 image on
+# a T2A instance fails to boot, late.
+BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 \
+  OS_IMAGE=rocky-linux-cloud/rocky-linux-10 GCP_MACHINE_TYPE=n2-standard-4 WORKER1_ARCH=arm64
+[[ $rc -eq 0 ]] || fail "gcp mixed backend_up exited $rc:"$'\n'"$err"
+called "pulumi config set machineType n2-standard-4" || fail "gcp mixed: GCP_MACHINE_TYPE did not reach the ARCH nodes"
+called "pulumi config set image rocky-linux-cloud/rocky-linux-10" || fail "gcp mixed: OS_IMAGE did not reach the ARCH nodes"
+called "pulumi config set worker1MachineType t2a-standard-4" || fail "gcp mixed: worker 1 is not on the arm64 machine type"
+called "pulumi config set worker1Image rocky-linux-cloud/rocky-linux-9-optimized-gcp-arm64" || fail "gcp mixed: worker 1 is not on the arm64 image"
+called "gcloud compute machine-types describe n2-standard-4 --project proj --zone us-central1-a" || fail "gcp mixed: ARCH's machine type not preflighted"
+called "gcloud compute machine-types describe t2a-standard-4 --project proj --zone us-central1-a" || fail "gcp mixed: worker 1's machine type not preflighted"
+config_before_up gcp-mixed
+
+BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 WORKER1_ARCH=arm64 WORKER1_OS_IMAGE=proj/arm-image
+called "pulumi config set worker1Image proj/arm-image" || fail "gcp mixed: WORKER1_OS_IMAGE was ignored"
+called "pulumi config set image rocky-linux-cloud/rocky-linux-9" || fail "gcp mixed: WORKER1_OS_IMAGE reached the ARCH nodes"
+
+# WORKER1_OS_IMAGE is worker 1's alone, also when WORKER1_ARCH equals ARCH.
+BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 WORKER1_ARCH=amd64 WORKER1_OS_IMAGE=proj/w1-image
+[[ $rc -eq 0 ]] || fail "gcp same-arch backend_up exited $rc:"$'\n'"$err"
+called "pulumi config set image rocky-linux-cloud/rocky-linux-9" || fail "gcp same-arch: WORKER1_OS_IMAGE reached the ARCH nodes"
+called "pulumi config set worker1Image proj/w1-image" || fail "gcp same-arch: WORKER1_OS_IMAGE was ignored"
+BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 WORKER1_ARCH=amd64 WORKER1_OS_IMAGE=proj/w1-image \
+  OS_IMAGE=proj/all-image
+[[ $rc -eq 0 ]] || fail "gcp same-arch backend_up exited $rc:"$'\n'"$err"
+called "pulumi config set image proj/all-image" || fail "gcp same-arch: OS_IMAGE did not reach the ARCH nodes"
+called "pulumi config set worker1Image proj/w1-image" || fail "gcp same-arch: OS_IMAGE overrode WORKER1_OS_IMAGE"
+
+BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 WORKER1_ARCH=riscv64
+[[ $rc -ne 0 && $err == *"WORKER1_ARCH"* ]] || fail "gcp: an unknown WORKER1_ARCH was not refused:"$'\n'"$err"
+! called "pulumi up --yes --non-interactive" || fail "gcp: up ran with an unknown WORKER1_ARCH"
 
 # --- the state-backend rule: in CI, the one scheme the credentials reach ---------
 

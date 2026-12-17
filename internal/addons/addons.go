@@ -13,6 +13,7 @@ import (
 	"bytes"
 	_ "embed"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,34 @@ var localPathYAML []byte
 //
 //go:embed manifests/cilium-kpr-true.yaml
 var ciliumKPRTrueYAML []byte
+
+// envoyImageTag matches the tag of the cilium-envoy image in the Cilium manifest.
+var envoyImageTag = regexp.MustCompile(`/cilium-envoy:([^@"\s]+)`)
+
+// envoyTagVersion matches the Envoy version a cilium-envoy tag starts with.
+var envoyTagVersion = regexp.MustCompile(`^v?(\d+\.\d+\.\d+)`)
+
+// EnvoyVersion returns the Envoy version of the cilium-envoy image the
+// embedded Cilium manifest pulls, or "unknown". The Cilium chart pins Envoy,
+// so the manifest is the only place this binary carries that pin.
+func EnvoyVersion() string {
+	m := envoyImageTag.FindSubmatch(ciliumKPRTrueYAML)
+	if m == nil {
+		return "unknown"
+	}
+	return envoyVersionOf(string(m[1]))
+}
+
+// envoyVersionOf returns the version a cilium-envoy tag carries. The chart's
+// tag follows the version with a build number and a commit, which name the
+// image build, not the Envoy release.
+func envoyVersionOf(tag string) string {
+	m := envoyTagVersion.FindStringSubmatch(tag)
+	if m == nil {
+		return "unknown"
+	}
+	return m[1]
+}
 
 const (
 	apiserverHostSentinel = "__STRATUM_APISERVER_HOST__"

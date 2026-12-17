@@ -111,5 +111,28 @@ untag "dev-main-20260904-abc1234"
 untag "dev-release-1.36-20260904-def5678"
 untag "dev-feat-x-20260904.9999999"
 
+echo "=== --release: only a clean build of a tagged commit is the release"
+# The stamp of an untagged commit is the release it would become, which every
+# commit before that release shares, so it does not identify the build.
+git add -A
+git -c user.email=t@t -c user.name=t commit -q -m tree
+check "an untagged commit is not a release build" "no" "$(tools/version.sh --release)"
+tag "dev-main-20260904-abc1234"
+tag "v9.9.8"
+check "a dev or foreign tag does not make one"    "no" "$(tools/version.sh --release)"
+tag "$BASE.7-rc.1"
+check "a release candidate's commit is one"       "yes" "$(tools/version.sh --release)"
+tag "$BASE.7"
+check "a release's commit is one"                 "yes" "$(tools/version.sh --release)"
+echo "# changed" >> build/versions.mk
+check "a changed tracked file is not the release" "no" "$(tools/version.sh --release)"
+git checkout -q -- build/versions.mk
+: > extra.go
+check "an untracked file is not the release"      "no" "$(tools/version.sh --release)"
+rm extra.go
+check "the clean tagged commit is one again"      "yes" "$(tools/version.sh --release)"
+git -c user.email=t@t -c user.name=t commit -q --allow-empty -m after
+check "the commit after the release is not"       "no" "$(tools/version.sh --release)"
+
 [[ $fail -eq 0 ]] || { echo "test-version: FAILED" >&2; exit 1; }
 echo "test-version: ok"

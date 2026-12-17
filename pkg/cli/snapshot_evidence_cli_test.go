@@ -56,7 +56,8 @@ const (
 // independent statement of the machine-readable contract, field for field,
 // so a change to the wire format fails this decode or the assertions below.
 type snapshotListJSON struct {
-	Policy struct {
+	SchemaVersion int `json:"schemaVersion"`
+	Policy        struct {
 		State           string   `json:"state"`
 		IntervalSeconds int64    `json:"intervalSeconds"`
 		IntervalFrom    string   `json:"intervalFrom"`
@@ -144,6 +145,9 @@ func TestSnapshotListJSONEmitsTheEvidenceRows(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("the JSON output does not parse: %v\n%s", err, out)
 	}
+	if got.SchemaVersion != 1 {
+		t.Errorf("schemaVersion = %d, want 1", got.SchemaVersion)
+	}
 
 	if p := got.Policy; p.State != "configured" || p.IntervalSeconds != 86400 || p.IntervalFrom != "cluster-config" ||
 		p.Retain != 3 || p.RetainFrom != "snapshot-conf" ||
@@ -229,6 +233,25 @@ func TestSnapshotListJSONRefusesAnUnknownOutput(t *testing.T) {
 	_, err := runSnapshotList(t, nil, "-o", "yaml")
 	if err == nil || !strings.Contains(err.Error(), "json") {
 		t.Fatalf("err = %v, want a refusal naming json as the only machine-readable format", err)
+	}
+}
+
+func TestSnapshotListJSONNamesTheDocumentWhenItCannotBeWritten(t *testing.T) {
+	useBackupEvidenceRead(t, func(context.Context, backupevidence.EvidenceOptions) backupevidence.EvidenceResult {
+		return engineEvidence()
+	})
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cmd := newSnapshotListCommand()
+	cmd.SetOut(f)
+	cmd.SetContext(context.Background())
+	cmd.SetArgs([]string{"-o", "json"})
+	err = cmd.Execute()
+	if err == nil || !strings.HasPrefix(err.Error(), "write the snapshot list document: ") {
+		t.Errorf("err = %v, want the write error named as the snapshot list document's", err)
 	}
 }
 
@@ -331,5 +354,12 @@ func TestSnapshotListJSONBacksTheMCPToolWithTheSameSurface(t *testing.T) {
 	want := backupevidence.EvidenceOptions{MaxEntries: 7, MaxBytes: 2048, MaxTime: 5 * time.Second}
 	if gotOpts != want {
 		t.Errorf("the engine read got %+v, want %+v: the tool's caps must reach the read unchanged", gotOpts, want)
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "schemaVersion") {
+		t.Errorf("the tool's output carries schemaVersion; only the CLI document does:\n%s", b)
 	}
 }

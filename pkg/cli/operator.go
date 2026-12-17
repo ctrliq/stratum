@@ -26,7 +26,8 @@ func newOperatorCommand(cfg rootConfig) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			o.ClusterStacks = operatorClusterStacks(cfg.clusterStacks)
+			// The engine's own stack first, then the importers'.
+			o.ClusterStacks = append([]operator.ClusterStack{networkPolicyStack()}, operatorClusterStacks(cfg.clusterStacks)...)
 			ctx, stop := interrupt.DerivedContext(cmd.Context())
 			defer stop()
 			err = runOperatorFn(ctx, o)

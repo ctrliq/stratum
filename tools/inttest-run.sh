@@ -101,6 +101,8 @@ if [[ $TOPOLOGY == ha3 ]]; then
       docker rm -f "$HA_PREFIX-$n" >/dev/null 2>&1 || true
       docker volume rm -f "$HA_PREFIX-$n" >/dev/null 2>&1 || true
     done
+    # A check's extra container, such as check-vip-bgp-failover.sh's BGP router.
+    docker rm -f "$HA_PREFIX-peer" >/dev/null 2>&1 || true
     docker network rm "$HA_PREFIX" >/dev/null 2>&1 || true
   }
   ha_cleanup
@@ -132,7 +134,7 @@ if [[ $TOPOLOGY == ha3 ]]; then
     export "HA_IP_$n=$HA_SUBNET.$i"
     i=$((i + 1))
   done
-  export HA_PREFIX HA_NODES HA_VIP="$HA_SUBNET.10"
+  export HA_PREFIX HA_NODES HA_VIP="$HA_SUBNET.10" HA_SUBNET HA_IMAGE="$IMAGE" HA_ARCH="$ARCH"
   echo "=== $NAME (topology=ha3, network=$HA_PREFIX $HA_SUBNET.0/24, vip=$HA_VIP, arch=$ARCH)"
   bash "$SCRIPT"
   exit $?

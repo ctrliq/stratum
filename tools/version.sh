@@ -14,6 +14,9 @@
 #   tools/version.sh --check    HEAD's tag must equal --current; else fail
 #   tools/version.sh --stamp    what to stamp into a binary built from HEAD:
 #                                 HEAD's release tag if it has one, else --next
+#   tools/version.sh --release  "yes" when --stamp is HEAD's own release tag and
+#                                 the tree is unchanged, else "no": whether the
+#                                 stamp identifies the build
 #
 # Release candidates carry the -rc.M suffix LAST: v<k8s>-<name>.<N>-rc.<M>. The
 # suffix goes after the counter, not between the upstream version and the name,
@@ -66,6 +69,12 @@ case "${1:---next}" in
     # release is retagged, and the artifact should claim the release.
     [[ -n $head_tag ]] || head_tag=$(git tag --points-at HEAD | grep -E "$rc_re" | sort -V | tail -1 || true)
     if [[ -n $head_tag ]]; then echo "$head_tag"; else echo "${base}.$(( ${highest:--1} + 1 ))"; fi ;;
+  --release)
+    # The stamp of an untagged commit is the release it would become, shared
+    # with every commit before that release, and a changed tree is not the
+    # tagged source. Only a clean build of a tagged commit is the release.
+    head_tags=$(git tag --points-at HEAD 2>/dev/null | grep -E "$final_re|$rc_re" || true)
+    if [[ -n $head_tags && -z $(git status --porcelain 2>/dev/null) ]]; then echo yes; else echo no; fi ;;
   --check)
     head_tags=$(git tag --points-at HEAD | grep -E "$final_re|$rc_re" || true)
     [[ -n $head_tags ]] || { echo "version: HEAD carries no ${name} release tag" >&2; exit 1; }
@@ -85,5 +94,5 @@ case "${1:---next}" in
       echo "         Either the pin was bumped without retagging, or the tag is a typo." >&2
       exit 1
     fi ;;
-  *) echo "usage: $0 [--next|--next-rc|--current|--base|--stamp|--check]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--next|--next-rc|--current|--base|--stamp|--release|--check]" >&2; exit 2 ;;
 esac

@@ -18,8 +18,11 @@ cluster-admin access.
 | `sudo /usr/local/bin/stratum certs rotate-ca --cluster --yes` | Rotates the cluster CAs on every node |
 | `sudo /usr/local/bin/stratum certs migrate-etcd-ca --cluster --yes` | Moves a cluster built before the etcd CA onto it |
 | `sudo /usr/local/bin/stratum certs migrate-kubelet-client-ca --cluster --yes` | Moves a cluster built before the kubelet client CA onto it |
+| `sudo /usr/local/bin/stratum certs issue-user --name <name> --ttl <duration> --out <path>` | Issues a person a client certificate and kubeconfig; see [User certificates](#user-certificates) |
+| `sudo /usr/local/bin/stratum certs list-users` | Lists the client certificates issued to people |
 
-Every command except `certs check` and `rotate-ca --check` needs `--yes`.
+Every command except `certs check`, `certs issue-user`, `certs list-users` and
+`rotate-ca --check` needs `--yes`.
 Without it, the command refuses and says what it would disrupt.
 
 `rotate-ca`, `migrate-etcd-ca` and `migrate-kubelet-client-ca` also need an
@@ -69,6 +72,37 @@ so it still needs the lease.
 
 `certs check` also lists the root CAs, which are valid for 10 years. Stratum
 never renews a CA automatically. To replace one, run `rotate-ca`.
+
+## User certificate lifetime
+
+A person's client certificate comes from a CertificateSigningRequest for the
+`kubernetes.io/kube-apiserver-client` signer. Stratum signs it for at most the
+cluster maximum, 30 days by default. A request that asks for no lifetime, or
+for a longer one, is shortened to the maximum when it is created. A shorter
+request keeps its lifetime. Requests for other signers, such as kubelet
+certificates, are not changed. A certificate issued before the upgrade that
+added the maximum keeps its lifetime.
+
+The maximum is `maxExpirationSeconds` in the ConfigMap
+`kube-system/stratum-user-certificates`, in whole seconds, from 600 to
+2147483647. To change it to 7 days:
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system patch configmap stratum-user-certificates --type merge -p '{"data":{"maxExpirationSeconds":"604800"}}'
+```
+
+Each control plane copies the value into the admission policy
+`stratum-user-cert-lifetime` once a minute, so a change applies within a
+minute. A value it cannot use, or a ConfigMap without the key, leaves the
+previous maximum in place, and each control plane's log prints a `WARN` line
+naming the value. If the ConfigMap is deleted, a control plane recreates it with
+the 30-day default within a minute. Each control plane also restores the policy
+and its binding within a minute if they are edited or deleted; until then,
+requests are not shortened.
+
+On a cluster whose etcd still trusts the cluster root CA, any certificate this
+signer issues can also reach etcd directly. Do not approve user requests there
+until you [migrate etcd to its own CA](#migrating-an-existing-cluster-onto-the-etcd-ca).
 
 ## The shared certificate key
 
@@ -159,6 +193,139 @@ and cleanup runs. Follow the printed recovery guidance before you resume a
 stopped run. A second signal forces termination. When a shell or `nohup` set
 the signal to be ignored, Stratum uses SIGKILL for that forced stop.
 
+## User certificates
+
+Give each person who uses the cluster their own client certificate, so you can
+remove one person's access without touching anyone else's. Do not hand people
+`admin.conf` or `super-admin.conf`, and do not use the dashboard's stored
+tokens as personal sign-ins: each is shared, and removing it removes everyone
+who holds it.
+
+### Issuing a certificate
+
+Run on a control plane:
+
+```console
+# /usr/local/bin/stratum certs issue-user --name alice --ttl 720h --out /root/alice.kubeconfig
+```
+
+- `--name` becomes the certificate's common name, which the API server reads as
+  the user name. `--group`, repeated, adds groups. Names and groups that start
+  with `system:` or `stratum:`, the names of Stratum's own certificates (such
+  as `admin`), and commas are refused.
+- `--ttl` is required. It must be at least `10m` and at most the cluster
+  maximum: 30 days, unless `maxExpirationSeconds` in the ConfigMap
+  `kube-system/stratum-user-certificates` sets another number of seconds (see
+  [User certificate lifetime](#user-certificate-lifetime)). While that value is
+  one Stratum cannot use, `issue-user` refuses to run and names it.
+- `--out` is an absolute path to a file that does not exist yet. The command
+  creates it with mode 0600. Use a directory only root can write to, such as
+  `/root`.
+- The kubeconfig points at the cluster's virtual IP (VIP). Without a VIP, it
+  points at this node's address. Use `--server https://<address>:6443` to
+  name another address. The API server certificate on the node where you run
+  the command must include that host name or address. In a high-availability
+  cluster without a VIP, the kubeconfig reaches only the control plane it
+  names.
+- A group that another person's unexpired certificate carries is refused,
+  because removing that group's rights would remove both people's.
+  `--allow-shared-group` issues it anyway and prints a warning.
+
+The command requests the certificate through the Kubernetes certificate API,
+approves the request, checks the signed certificate, records it, and only then
+writes the kubeconfig.
+
+If the command fails, or one interrupt stops it, after it has made the
+request, it deletes the request and the record it wrote. There is one
+exception. If it wrote the kubeconfig and cannot confirm the file is gone, it
+keeps the record so `list-users` still shows the certificate, and prints the
+command to delete the record once no copy of the key is left.
+
+A pending request would block the `finalize` phase of `rotate-ca`. A second
+interrupt stops the command at once with no cleanup. Then find the request,
+whose name starts with `stratum-issue-user-`, and delete it:
+
+```console
+# /usr/local/bin/stratum kubectl get csr
+# /usr/local/bin/stratum kubectl delete csr <name>
+```
+
+It refuses to run:
+
+- on a worker;
+- while another run holds the cluster maintenance lease
+  `kube-system/stratum-cluster-maintenance`, such as `rotate-ca --cluster`,
+  an upgrade or another `issue-user`. The error names the holder. The command
+  holds the lease itself until it ends, so no CA rotation starts while it
+  runs;
+- while this node is partway through a CA rotation, or a
+  `rotate-ca --cluster` run has not finished;
+- while etcd on any control plane accepts client certificates the cluster root
+  signs. The root signs user certificates too, so one would read and write etcd
+  directly, and removing its rights in Kubernetes would not stop that. Run
+  `sudo /usr/local/bin/stratum certs migrate-etcd-ca --cluster --yes` first;
+  see
+  [Migrating an existing cluster onto the etcd CA](#migrating-an-existing-cluster-onto-the-etcd-ca).
+  A certificate request someone approves by hand with `kubectl certificate
+  approve` gets the same etcd access on such a cluster.
+
+Copy the file to the person over a channel only they can read, such as `scp`
+to their own account, then delete your copy.
+
+### Granting rights
+
+The certificate carries no rights of its own. Bind roles to the user name:
+
+```console
+# /usr/local/bin/stratum kubectl create clusterrolebinding alice-view --clusterrole view --user alice
+```
+
+Bind to groups only when every member should lose the rights together.
+
+### Listing certificates
+
+```console
+# /usr/local/bin/stratum certs list-users
+NAME   GROUPS  EXPIRES               STATE  RECORD                              ISSUED BY
+alice  -       2027-01-01T12:00:00Z  valid  stratum-user-cert-3f9a1c0d2b4e5f60  ops
+```
+
+Each issued certificate is recorded in a `kube-system` ConfigMap named
+`stratum-user-cert-<hash>`. `--all` also shows expired certificates. The
+states are:
+
+| State | Meaning |
+|---|---|
+| `valid` | Unexpired and signed by a CA the cluster trusts |
+| `expired` | Past its expiry |
+| `not-yet-valid` | Its start time is ahead of this node's clock; check the clocks on the control planes |
+| `untrusted` | Signed by a CA the cluster no longer trusts, as after `rotate-ca` |
+| `unrecorded` | A signed `kubernetes.io/kube-apiserver-client` request with no record, such as one approved by hand. Kubernetes deletes signed requests after about an hour, so older ones are not listed |
+| `unreadable` | The record holds no certificate, or one whose hash does not match the record's name; the group check ignores it |
+
+`issue-user` deletes records more than 30 days past expiry. Restoring an etcd
+snapshot drops the records of certificates issued after the snapshot was
+taken; those certificates still work until they expire.
+
+### Renewing and removing access
+
+To renew, issue a new certificate before the old one expires and hand over the
+new kubeconfig. The old one keeps working until it expires.
+
+To remove a person's access:
+
+1. Delete every RoleBinding and ClusterRoleBinding that names their user name.
+   Their certificate stays valid and keeps the rights bound to its groups and
+   to every signed-in user (`system:authenticated`).
+2. Let the certificate expire.
+3. Only if the certificate must stop working at once, rotate the cluster CAs
+   with `sudo /usr/local/bin/stratum certs rotate-ca --cluster --yes`. That
+   invalidates every certificate the old CA signed, so reissue everyone else's.
+
+Without a profile, the API server writes no audit log. The CIS profile turns it
+on, and each entry names the user name of the certificate that made the
+request.
+
 ## Rotating the cluster CAs
 
 `certs rotate-ca` replaces the cluster root CA, the front-proxy CA, the
@@ -245,6 +412,15 @@ needs its restart, for `x509`. Two cases still get `401` after `finalize`:
     ```console
     $ kubectl get secrets -A --field-selector type=kubernetes.io/service-account-token
     ```
+
+- Kubeconfigs from `stratum certs issue-user` trust only the old CA and hold a
+  certificate it signed. From `sign-new` they fail with
+  `x509: certificate signed by unknown authority`, because the API server
+  presents a certificate from the new CA. After `finalize` the API server also
+  refuses their certificate, and `stratum certs list-users` shows them as
+  `untrusted`. `issue-user` refuses while a rotation is in progress, so issue
+  each person a new one once it completes; see
+  [User certificates](#user-certificates).
 
 `rotate-ca` prints a warning before it starts. `rotate-ca --cluster` prints:
 

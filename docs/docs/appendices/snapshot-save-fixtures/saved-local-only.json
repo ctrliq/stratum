@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "outcome": "saved",
+  "dir": "/var/backups/etcd",
+  "snapshot": {
+    "path": "/var/backups/etcd/x.db",
+    "name": "x.db"
+  },
+  "uploads": [],
+  "nodeState": {
+    "result": "saved",
+    "path": "/var/backups/etcd/node-state/node-state-cp1--x.bundle"
+  },
+  "failure": null,
+  "pruneWarnings": 0
+}

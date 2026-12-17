@@ -352,6 +352,11 @@ func TestPromoteLearnerWarnsOnceWhenALearnerKeepsWaiting(t *testing.T) {
 	if !strings.Contains(out, "connection refused") || !strings.Contains(out, "no other control plane can join") {
 		t.Errorf("the warning lacks etcd's reason or what it blocks:\n%s", out)
 	}
+	for _, want := range []string{"https://10.0.0.2:2380", "2379-2380/tcp", "catches up on its own"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the warning lacks %q, so it names etcd's reason but not the usual cause or its fix:\n%s", want, out)
+		}
+	}
 }
 
 // TestPromoteLearnerWarnsWhenNodeStateCannotBeRead: a node state the task

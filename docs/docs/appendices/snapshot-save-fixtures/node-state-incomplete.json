@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "outcome": "incomplete",
+  "dir": "/var/backups/etcd",
+  "snapshot": {
+    "path": "/var/backups/etcd/x.db",
+    "name": "x.db"
+  },
+  "uploads": [
+    {
+      "artifact": "snapshot",
+      "bucket": "b",
+      "prefix": "snaps",
+      "key": "snaps/x.db",
+      "result": "succeeded"
+    }
+  ],
+  "nodeState": {
+    "result": "failed",
+    "condition": "save-failed",
+    "reason": "the node-state bundle was not saved"
+  },
+  "failure": null,
+  "pruneWarnings": 0
+}

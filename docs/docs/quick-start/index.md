@@ -132,11 +132,13 @@ for that, the firewall port, and the other ways to connect.
     # /usr/local/bin/stratum kubectl get nodes
     ```
 
-If the join fails with a message that ends in `connect: no route to host` for
-`<controller>:6443`, a firewall is rejecting the connection. The network route
-is usually fine: firewalld rejects a connection it does not allow with an ICMP
-"administratively prohibited" reply, and Linux reports that reply as
-`no route to host`. Open the
+If the join fails with `connect: no route to host` for `<controller>:6443`,
+and the message says `a firewall on the control plane or between the nodes may
+be blocking 6443/tcp`, a firewall is rejecting the connection. The network
+route is usually fine: firewalld rejects a connection it does not allow with an
+ICMP "administratively prohibited" reply, and Linux reports that reply as
+`no route to host`. `stratum up` on the controller prints a
+`WARN: firewalld:` line naming the ports its firewall does not admit. Open the
 [ports between nodes](../installation/index.md#ports-between-nodes) on both
 nodes, and in any network firewall between them, then run the join command
 again. Do not stop firewalld to get past it; see

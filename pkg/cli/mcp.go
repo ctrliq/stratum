@@ -21,6 +21,7 @@ func newMCPCommand(cfg rootConfig) *cobra.Command {
 	var (
 		allowWrite       bool
 		allowDestructive bool
+		allowPVPaths     []string
 		transport        string
 		addr             string
 		insecureListen   bool
@@ -63,8 +64,21 @@ func newMCPCommand(cfg rootConfig) *cobra.Command {
 			// instead of refusing to boot.
 			conn, nodeConn := newConnectors(kubeconfig, kubeContext, requestTimeout, log)
 
+			// Refused before anything is served: a value the guard would read
+			// differently from the operator must stop the start, not widen or
+			// silently drop the list.
+			pvPaths, err := mcpsrv.ParsePVPaths(allowPVPaths)
+			if err != nil {
+				return err
+			}
+			if len(pvPaths) > 0 {
+				log.Info("static node-path PersistentVolumes under these directories may back a claim a pod mounts",
+					"paths", pvPaths)
+			}
+
 			srv := mcpsrv.NewServer(opts)
 			reg := newRegistrar(srv, allowWrite, allowDestructive)
+			reg.pvPaths = pvPaths
 			if err := registerAll(reg, cfg, conn, nodeConn); err != nil {
 				return err
 			}
@@ -105,6 +119,9 @@ func newMCPCommand(cfg rootConfig) *cobra.Command {
 		"register tools that mutate recoverably (snapshots, tokens, registry config)")
 	f.BoolVar(&allowDestructive, "allow-destructive", false,
 		"register tools that can take a cluster down or lose data")
+	f.StringArrayVar(&allowPVPaths, "allow-pv-path", nil,
+		"node directory under which a static hostPath or local PersistentVolume may back a claim "+
+			"that resource_apply lets a pod mount; repeatable, absolute, and none by default")
 	f.StringVar(&transport, "transport", "stdio", "stdio or http")
 	f.StringVar(&addr, "addr", mcpsrv.DefaultAddr,
 		"listen address for --transport=http; must be loopback unless --insecure-listen")
@@ -168,7 +185,7 @@ func newConnectors(kubeconfig, kubeContext string, requestTimeout time.Duration,
 func registerAll(r *Registrar, cfg rootConfig, conn, nodeConn *kube.Connector) error {
 	r.nodeConn = nodeConn
 	// Derived from the Registrar rather than passed in beside it.
-	policy := mcpsrv.WritePolicy{AllowDestructive: r.Allows(TierDestructive)}
+	policy := mcpsrv.WritePolicy{AllowDestructive: r.Allows(TierDestructive), PVPaths: r.pvPaths}
 	for _, d := range mcpsrv.Catalog(cfg.displayVersion, conn, nodeConn, policy) {
 		r.addCatalogTool(d)
 	}

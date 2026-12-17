@@ -133,7 +133,9 @@ check.
   a release that set only the first gets the second at its next start. The
   role label is not a taint: a control plane still runs workloads unless you
   [taint it](../installation/index.md#topologies). A
-  worker cannot give itself either label through `spec.node.labels`. If no
+  worker cannot give itself either label, through `spec.node.labels` or with
+  its own credential; see
+  [Control-plane labels](../cluster-admin/hardening.md#control-plane-labels). If no
   Node has `stratum.ciq.com/control-plane=true`, the upgrade reads the etcd
   member list to tell control planes from workers, and refuses if it cannot
   read it.
@@ -521,6 +523,7 @@ supervisor.
 | `/usr/local/bin/stratum.bak-<stamp>` | the previous `stratum` binary |
 | `/var/lib/stratum/bin/*.bak-<stamp>` | the previous host binaries |
 | `/var/lib/stratum/upgrade/manifests-bak-<stamp>` | the previous control-plane manifests |
+| `/var/lib/stratum/upgrade/build-bak-<stamp>` | the release of the previous `stratum` binary, which `stratum rollback` checks the config against; absent when that binary predates the record |
 | `/var/lib/stratum/upgrade/in-progress.json` | the running upgrade's backup stamp and target, from its first change until the health gate passes |
 | `/var/backups/etcd/pre-upgrade-<stamp>.db` | the etcd snapshot a control plane takes before it changes anything, unless `--skip-snapshot` is set |
 

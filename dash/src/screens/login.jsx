@@ -82,7 +82,7 @@ export function Login({ config, onSignedIn }) {
       <aside className="login-split-visual" aria-hidden="true">
         <div className="login-split-caption">
           <p>Stratum</p>
-          <span>Your cluster, at a glance.</span>
+          <span>Kubernetes streamlined</span>
         </div>
       </aside>
     </main>

@@ -58,6 +58,10 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 			if err := checkClusterStacks(cfg.clusterStacks); err != nil {
 				return err
 			}
+			if err := checkDefaultJoinTaints(cfg.defaultJoinTaints); err != nil {
+				return err
+			}
+			o.defaultJoinTaints = cfg.defaultJoinTaints
 			// Before any host write: an unstamped build renders unpullable
 			// :unknown images (refuseUnstampedBuild has the full why).
 			if err := refuseUnstampedBuild("stratum up"); err != nil {
@@ -93,6 +97,7 @@ func newUpCommand(cfg rootConfig) *cobra.Command {
 	fs.StringArrayVar(&o.nodeLabels, "node-label", nil, "--worker: a label for this node's Node object, key=value (repeatable); on a join it adds to spec.node.labels, on a restart the labels given replace the saved ones")
 	fs.BoolVar(&o.clearNodeLabels, "clear-node-labels", false, "--worker restart: remove every label this worker saved, and take them off its Node")
 	fs.StringArrayVar(&o.nodeTaints, "node-taint", nil, "--worker: a taint this node registers with, key[=value]:Effect (repeatable); on a join it adds to spec.node.taints; a node registers its taints only at its join, so a restart refuses a different set")
+	fs.BoolVar(&o.noDefaultTaints, "no-default-taints", false, "--worker join: register without the taints this build gives a join that names none")
 	fs.StringArrayVar(&o.runtimeHandlers, "runtime-handler", nil, "--worker: an extra containerd runtime handler, name=/absolute/path/to/runtime (repeatable); on a join it adds to spec.node.runtimeHandlers, on a restart the handlers given replace the saved ones")
 	return cmd
 }
@@ -120,6 +125,10 @@ type runUpOptions struct {
 	nodeTaints      []string
 	runtimeHandlers []string
 	clearNodeLabels bool
+	// noDefaultTaints is --no-default-taints; defaultJoinTaints are the
+	// build's, from WithDefaultJoinTaints.
+	noDefaultTaints   bool
+	defaultJoinTaints []string
 	// confirmEtcdQuorumLost lifts the refusal to start a recorded etcd member on
 	// an empty data dir.
 	confirmEtcdQuorumLost bool
@@ -363,7 +372,7 @@ func runUp(parent context.Context, o runUpOptions) error {
 			Server: o.server, Token: token, CAHash: o.caHash, NodeIP: o.nodeIP, ConfigNodeIP: wcfg.NodeIP,
 			ServiceCIDR: o.serviceCIDR, PodCIDR: o.podCIDR, ClusterDomain: o.clusterDomain,
 			Profile: profileName, SELinuxOptOut: selinuxOptOut, DualStack: o.dual,
-			Node: node, ConfigNode: wcfg.Node,
+			Node: node, ConfigNode: wcfg.Node, DefaultTaints: o.joinDefaultTaints(),
 		})
 		if err != nil {
 			return cleanStopOr(err, ctx)
@@ -381,6 +390,7 @@ func runUp(parent context.Context, o runUpOptions) error {
 		if err := installUnit(upExecArgv(true, "", "")); err != nil {
 			fmt.Fprintf(os.Stderr, "stratum: WARNING: could not install the reboot-persistence unit: %v\n", err)
 		}
+		warnClosedNodePorts(st.NodeIP, st.PodCIDR, host.WorkerPorts)
 		fmt.Printf("stratum: starting a worker node, joining %s\n", st.Server)
 		// Only the run's own signal-asked stop is a clean stop; a host's
 		// cancellation keeps its own meaning and exit code, like the
@@ -440,7 +450,7 @@ func runUp(parent context.Context, o runUpOptions) error {
 		st, err = prepareControlPlaneJoinFn(ctx, ha.JoinOptions{
 			Server: o.join, Token: token, CAHash: o.caHash, CertKey: certKey,
 			NodeIP: o.nodeIP, ConfigNodeIP: cfg.Spec.Network.NodeIP,
-			Profile: cfg.ProfileName(), CIS: cfg.Spec.CIS, SELinuxOptOut: cfg.SELinuxOptOut(), VIP: cfg.Spec.VIP,
+			Profile: cfg.ProfileName(), CIS: cfg.Spec.CIS, SELinuxOptOut: cfg.SELinuxOptOut(), VIP: cfg.Spec.VIP.State(),
 			Operator: cfg.OperatorEnabled(), CertRenew: cfg.CertRenewEnabled(),
 			PodCIDR: cfg.Spec.Network.PodCIDR, ServiceCIDR: cfg.Spec.Network.ServiceCIDR,
 			ClusterDomain: cfg.Spec.Network.ClusterDomain,
@@ -551,6 +561,8 @@ func runUp(parent context.Context, o runUpOptions) error {
 		fmt.Fprintf(os.Stderr, "stratum: WARNING: could not install the reboot-persistence unit: %v\n", err)
 	}
 
+	// Outside the preparation's locks, on both a join and a plain start.
+	warnClosedNodePorts(st.NodeIP, st.PodCIDR, host.ControlPlanePorts)
 	if st.VIP.Address != "" {
 		fmt.Printf("stratum: starting the control plane (cluster address %s)\n", st.VIP.Address)
 	} else {
@@ -671,6 +683,8 @@ var (
 	// upNodeName is the pre-stage node-name check's seam: the real one reads
 	// this host's name, which a test cannot set.
 	upNodeName = host.NodeName
+	// warnClosedNodePorts reads the host's firewalld, so wiring tests stub it.
+	warnClosedNodePorts = host.WarnClosedNodePorts
 	// upSavedNodeName is the name a node already set up here registered
 	// under, "" with none saved: the pre-stage check names it on a control
 	// plane's restart, where a new hostname would register a new Node.
@@ -947,6 +961,11 @@ func upFlagConflict(o runUpOptions) error {
 	if !o.worker && o.clearNodeLabels {
 		return errors.New("--clear-node-labels is for a --worker restart: a control plane takes its labels from " +
 			"spec.node.labels in its --config file; remove them there, and its next start takes them off its Node")
+	}
+	if o.noDefaultTaints && (!o.worker || o.server == "") {
+		return errors.New("stratum up: --no-default-taints is for a --worker join: only a joining worker registers with " +
+			"this build's default taints, and a control plane or a worker restart reads none. Remove the flag. " +
+			"Nothing on this host was changed")
 	}
 	if !o.worker {
 		var bad []string
@@ -1415,7 +1434,7 @@ func preflightWorkerJoinNode(o runUpOptions, flags cluster.NodeSpec) (cluster.Wo
 	if err != nil {
 		return cluster.WorkerConfig{}, fmt.Errorf("stratum up: %w. Nothing on this host was changed", err)
 	}
-	if _, err := cluster.JoinNodeSpec(wcfg.Node, flags); err != nil {
+	if _, err := cluster.JoinNodeSpec(wcfg.Node, flags, o.joinDefaultTaints()); err != nil {
 		return cluster.WorkerConfig{}, fmt.Errorf("stratum up: worker join: %w. Nothing on this host was changed", err)
 	}
 	return wcfg, nil

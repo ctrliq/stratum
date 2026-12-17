@@ -172,6 +172,83 @@ invocation.
   the path. `snapshot restore s3://…` does not; see
   [Downloading an s3:// snapshot](#downloading-an-s3-snapshot).
 
+## Machine-readable save output
+
+`snapshot save -o json` (or `--output json`) writes one JSON document to
+stdout and nothing else. Everything the text output prints on stdout — the
+etcdctl progress, `node state saved: …`, prune `WARN` lines,
+`snapshot saved: …`, the `uploaded to s3 bucket …` lines and the stop line —
+goes to stderr instead. An error still prints on stderr as `stratum: <error>`,
+exactly as in text mode. Any other `-o` value is refused before the snapshot
+config is read, and nothing is saved.
+
+```console
+# /usr/local/bin/stratum snapshot save -o json
+```
+
+| Key | Holds |
+|---|---|
+| `schemaVersion` | `1` |
+| `outcome` | `saved`, `incomplete`, `failed` or `stopped` |
+| `dir` | the snapshot directory in effect |
+| `snapshot` | `path` and `name` of the snapshot; `null` when none was taken |
+| `uploads` | one entry per S3 upload: `artifact` (`snapshot` or `node-state`), `bucket`, `prefix`, `key`, `result` (`succeeded` or `failed`), and for a failure a `condition` (`denied`, `timeout`, `cancelled` or `failed`) and a fixed `reason`. `[]` when no S3 target is in force |
+| `nodeState` | the node-state bundle: `result` (`saved`, `failed`, `stopped`, `skipped` for `--no-node-state`, `not-configured` when `spec.snapshots.nodeState` names no recipient, or `not-attempted`), its `path` when one was written, and for a failure a `condition` (`save-failed`, `upload-failed` or `recipients-unreadable`) and a fixed `reason` |
+| `failure` | for `outcome` `failed` only: a `condition` (`config-unreadable` or `etcd-save-failed`) and a fixed `reason`; otherwise `null` |
+| `pruneWarnings` | how many prunes failed; each is still a `WARN` line on stderr |
+
+`denied` is an HTTP 403 from the store. Lists are never `null`. No field holds
+a raw error message: a condition names what failed, and the raw error is on
+stderr only.
+
+Every path, with the same exit code as in text mode. The one exception is a
+document that cannot be written to stdout: the command then exits 1, even
+when the save succeeded or was stopped, and stderr carries
+`write the snapshot save document: <error>`, after the save's own error when
+it had one.
+
+| Path | `outcome` | `snapshot` | `uploads` | `nodeState.result` | Exit |
+|---|---|---|---|---|---|
+| unknown `-o` value | no document | | | | 1 |
+| snapshot config unreadable | `failed` | `null` | `[]` | `not-attempted` | 1 |
+| etcd snapshot failed | `failed` | `null` | `[]` | `not-attempted` | 1 |
+| stopped by a signal before the snapshot | `stopped` | `null` | `[]` | `not-attempted` | 0 |
+| stopped by a signal after the snapshot, bundle asked for | `stopped` | set | as each upload ended (`cancelled` if cut) | `stopped` | 0 |
+| stopped by a signal during the snapshot upload, no bundle asked for | `stopped` | set | snapshot `failed`, `cancelled` | `skipped` or `not-configured` | 0 |
+| a signal after the snapshot, no bundle asked for and no upload running | `saved` | set | as the upload ended, or `[]` | `skipped` or `not-configured` | 0 |
+| saved, no S3 target | `saved` | set | `[]` | `saved`, `skipped` or `not-configured` | 0 |
+| saved and uploaded | `saved` | set | all `succeeded` | `saved`, `skipped` or `not-configured` | 0 |
+| saved, snapshot upload failed | `incomplete` | set | snapshot `failed` | its own result | 1 |
+| saved, node-state bundle failed | `incomplete` | set | `[]` with no S3 target; else snapshot `succeeded`, and node-state `failed` if its upload failed | `failed` | 1 |
+| saved, snapshot upload and bundle both failed | `incomplete` | set | snapshot `failed` | `failed` | 1 |
+
+A signal makes the outcome `stopped` only when the stop is the save's only
+failure. If an upload or the bundle had already failed for another reason, or
+the recipients could not be read, the save reports `incomplete` and exits 1.
+`nodeState.result` is then `stopped` when the stop cut the bundle short, and
+`failed` when the recipients could not be read.
+
+`schemaVersion` changes only for a removed or renamed field or a changed
+meaning. New fields keep the number, and so do new values of an enum field
+such as `outcome`, `nodeState.result` or an upload's `result` or `condition`:
+treat a value you do not know as unknown rather than fail. A signal that
+arrives once the save has nothing left to stop changes nothing, so the save
+reports `saved` and exits 0, as text mode does.
+
+Documents for these paths, for prune warnings and for each node-state
+condition are shipped under `docs/docs/appendices/snapshot-save-fixtures/`,
+and the tests check each against the binary's output
+(pkg/cli/snapshot_save_json_test.go).
+
+`snapshot list -o json` prints the [backup evidence](../cluster-admin/backup-evidence.md),
+with `schemaVersion` `1`. It is not the text table in another format:
+
+- it lists `.db` snapshots only, with no node-state bundles and no other
+  objects under the S3 prefix;
+- times are RFC 3339 to the second, where the table shows minutes;
+- the read stops after 20 seconds and reports `complete: false`; the table
+  has no time bound.
+
 ## Credentials
 
 `stratum snapshot schedule` never writes credentials from your environment to
@@ -207,8 +284,9 @@ separately. The first one set wins:
   clear text until they are rewritten through the API server. Later snapshots
   hold the rewritten data; earlier snapshots keep their original contents.
 - The at-rest key, a file the profile keeps under `/var/lib/stratum/pki/`, is
-  not in the snapshot. A reader with the snapshot and the key can read the
-  encrypted Secrets. A restore without the key cannot.
+  not in the snapshot. The [node-state bundle](#the-node-state-bundle) carries
+  it with the rest of `/var/lib/stratum/pki/`. A reader with the snapshot and
+  the key can read the encrypted Secrets. A restore without the key cannot.
 - An S3 credential used for backups needs write, list and delete on the
   bucket. One used for `snapshot restore s3://…` also needs read.
 
@@ -386,7 +464,7 @@ plane takes a bundle with every scheduled snapshot and every
 | On the node | `<snapshot directory>/node-state/`, directory mode `0700`, file mode `0600` |
 | In S3 | `<prefix>/node-state/`, one level below the snapshots |
 | Retention | The snapshots' `retain`, counted for this host's scheduled bundles alone. The bundle of a `--name` snapshot is kept, as the snapshot is |
-| Holds | `/var/lib/stratum/pki/`, `/var/lib/stratum/config/node.yaml`, `/etc/stratum/`, `/var/lib/stratum/manifests/`, and the cluster config file when it is kept outside `/etc/stratum` |
+| Holds | `/var/lib/stratum/pki/`, with the at-rest key under a profile that encrypts Secrets, `/var/lib/stratum/config/node.yaml`, `/etc/stratum/`, `/var/lib/stratum/manifests/`, and the cluster config file when it is kept outside `/etc/stratum` |
 | Leaves out | The kubeconfigs and the systemd unit, which `stratum up` writes again. It also leaves out the image archives in `/etc/stratum/images.d/`: copy them back yourself before the first start |
 | Limits | 16 MiB for one file and 64 MiB in all. A node over either takes no bundle, and the save says which file. A link is taken only when it points to a file beside it. A save checks its bundle the way a restore will, and refuses to keep one a restore would turn away. |
 | Encryption | HPKE (RFC 9180) with X25519, HKDF-SHA256 and AES-256-GCM. One data key seals the bundle and is wrapped for each recipient, at most 16. |
@@ -473,6 +551,15 @@ every field the bundle states about itself.
 - Each rejoining node is added as an etcd *learner*, a member with no vote, and
   promoted to a voter once it has caught up with the seed. The seed's quorum
   does not depend on it until then.
+- Before it starts etcd, rejoin waits up to 30 seconds for a connection to
+  the new learner's peer port, 2380. If nothing connects, rejoin removes the
+  learner again and stops, and the error says which ports to open. Open them,
+  then re-run rejoin.
+- The first connection from any host passes this check. It catches a port
+  that nothing can reach, such as one this node's firewall blocks. A
+  control plane that already rejoined, or one still running its old etcd,
+  also connects. So a port that only the seed cannot reach passes the check
+  and ends in the 5-minute wait below.
 - Rejoin waits while the member makes progress: first its data directory
   changing on disk, then, once etcd answers, its applied index advancing.
 - It gives up after 5 minutes with no progress, and in any case after 30
@@ -480,6 +567,7 @@ every field the bundle states about itself.
 
 | Ending | State left |
 |---|---|
+| nothing connected to port 2380 within 30 seconds | the learner is removed again and etcd is not started, so a re-run adds a new learner |
 | no progress for 5 minutes, and the seed confirms a learner | this node's etcd is stopped, so a re-run replaces the learner |
 | no progress for 5 minutes, and the seed does not confirm a learner | etcd is left running, because a promote whose reply was lost may have made it a voter |
 | 30 minutes with progress | etcd is left running, so a re-run resumes the wait |

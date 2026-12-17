@@ -7,6 +7,8 @@
 #   $CLUSTER_NAME   the run provision.sh brought up
 #   $OUT            provision.sh's per-cluster dir (default _output/ostests/$CLUSTER_NAME)
 #   $PROVISION_BACKEND, or $BACKEND_FILE to source a backend directly
+#   $BRANCH         the branch under test; release-1.35 does not confine
+#                   containers, so the two confinement assertions are skipped
 #
 # Per node: containerd and the kubelet run as container_runtime_t (stratum up
 # itself is started over SSH here, not by systemd, so it keeps the session's
@@ -38,6 +40,12 @@ die() { echo "check-selinux: $*" >&2; exit 1; }
 source "$BACKEND_FILE" || die "backend $BACKEND_FILE failed to load — see the error above"
 # shellcheck source=tools/ostests/selinux-lib.sh
 source "$REPO/tools/ostests/selinux-lib.sh"
+
+# release-1.35 ships without confinement, and the weekly harness stays at main,
+# so it cannot assume main's contract. shortcut: branch name hard-coded, drop
+# it when release-1.35 retires.
+CONFINED=1
+[[ ${BRANCH:-} == release-1.35 ]] && CONFINED=0
 
 fails=0
 fail() { log "FAIL $*"; fails=$((fails + 1)); }
@@ -85,8 +93,10 @@ for i in "${!HANDLES[@]}"; do
 
   bin=$(backend_ssh "$handle" "ls -Z /var/lib/stratum/bin/containerd | awk '{print \$1}'" </dev/null)
   [[ $bin == *:container_runtime_exec_t:* ]] || fail "$handle: /var/lib/stratum/bin/containerd is labelled '$bin', want container_runtime_exec_t"
-  backend_ssh "$handle" "grep -Eq '^[[:space:]]*enable_selinux[[:space:]]*=[[:space:]]*true' /var/lib/stratum/config/containerd.toml" </dev/null \
-    || fail "$handle: containerd.toml does not set enable_selinux = true"
+  if (( CONFINED )); then
+    backend_ssh "$handle" "grep -Eq '^[[:space:]]*enable_selinux[[:space:]]*=[[:space:]]*true' /var/lib/stratum/config/containerd.toml" </dev/null \
+      || fail "$handle: containerd.toml does not set enable_selinux = true"
+  fi
   # shellcheck disable=SC2016  # expanded by the node's shell, which is the point
   unconfined=$(backend_ssh "$handle" 'ps -eo pid=,ppid=,label=,comm= | awk '"'"'
     { ppid[$1] = $2; label[$1] = $3; comm[$1] = $4 }
@@ -117,7 +127,7 @@ done
 coredns=$(grep -v '^$' <<<"$coredns" || true)
 if [[ -z $coredns ]]; then
   fail "no CoreDNS process found on any node"
-elif grep -Evq ':container_t:s0:c[0-9]+,c[0-9]+$' <<<"$coredns"; then
+elif (( CONFINED )) && grep -Evq ':container_t:s0:c[0-9]+,c[0-9]+$' <<<"$coredns"; then
   fail "a CoreDNS process runs outside container_t with its own categories (got: ${coredns//$'\n'/ })"
 fi
 

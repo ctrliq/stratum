@@ -77,7 +77,10 @@ func TestJoinResumesAnInheritedVIPWithoutQuorum(t *testing.T) {
 		{name: "changed profile is refused", profile: "hardened", resumeProfile: "other", wantRefusal: true},
 		{name: "an explicit matching VIP", resumeVIP: nodestate.VIP{Address: "10.0.0.10"}},
 		{name: "an explicit conflicting VIP", resumeVIP: nodestate.VIP{Address: "10.0.0.99"}, wantRefusal: true},
-		{name: "configured local interface and BGP", configuredVIP: nodestate.VIP{Interface: "ens3", BGP: true}, resumeVIP: nodestate.VIP{Interface: "ens3", BGP: true}},
+		{name: "configured local interface", configuredVIP: nodestate.VIP{Interface: "ens3"}, resumeVIP: nodestate.VIP{Interface: "ens3"}},
+		{name: "configured BGP peering", configuredVIP: nodestate.VIP{BGP: true, BGPPeering: joinerPeering}, resumeVIP: nodestate.VIP{BGP: true, BGPPeering: joinerPeering}},
+		{name: "changed BGP peering is refused", configuredVIP: nodestate.VIP{BGP: true, BGPPeering: joinerPeering},
+			resumeVIP: nodestate.VIP{BGP: true, BGPPeering: nodestate.BGPPeering{LocalASN: 64512, Peers: []nodestate.BGPPeer{{Address: "10.0.2.1", ASN: 64500}}}}, wantRefusal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			joinFixture(t)
@@ -143,7 +146,7 @@ func TestJoinResumesAnInheritedVIPWithoutQuorum(t *testing.T) {
 			wantVIP := tc.configuredVIP
 			wantVIP.Address = "10.0.0.10"
 			const wantServer = "https://10.0.0.10:6443"
-			if st.VIP != wantVIP || st.Server != wantServer || resume.kcServer != wantServer || !resume.kcVIP {
+			if !st.VIP.Equal(wantVIP) || st.Server != wantServer || resume.kcServer != wantServer || !resume.kcVIP {
 				t.Errorf("resumed state VIP=%+v server=%q, kubeconfigs server=%q vip=%v; want VIP=%+v server=%q", st.VIP, st.Server, resume.kcServer, resume.kcVIP, wantVIP, wantServer)
 			}
 			if resume.certSANs == nil || !slices.Contains(resume.certSANs.IPs, "10.0.0.10") {
@@ -624,7 +627,8 @@ func TestResumedJoinRecordsTheControllerStartsServer(t *testing.T) {
 // TestJoinAdoptingTheJournalsMemberSkipsTheVIPCheck: a re-run that adopts the
 // member its intent journal records, still listed by the cluster, adds nothing
 // to etcd, so it does not check the VIP; a check that would refuse proves it
-// never ran. That holds whether the journal carries the preparation's recovery
+// never ran. It still checks that the members reach this node, as a fresh add
+// does. That holds whether the journal carries the preparation's recovery
 // record or was left before the preparation finished, without one.
 func TestJoinAdoptingTheJournalsMemberSkipsTheVIPCheck(t *testing.T) {
 	for _, tc := range []struct {
@@ -666,6 +670,9 @@ func TestJoinAdoptingTheJournalsMemberSkipsTheVIPCheck(t *testing.T) {
 			}
 			if r.addCalls != 0 || st == nil || !strings.Contains(st.EtcdInitialCluster, "=https://192.0.2.9:2380") {
 				t.Errorf("the re-run did not adopt the recorded member: member-adds=%d state=%+v", r.addCalls, st)
+			}
+			if !slices.Contains(r.order, "peer dial") {
+				t.Error("the adopting re-run did not check that the members reach this node; it would start a learner that never catches up")
 			}
 		})
 	}

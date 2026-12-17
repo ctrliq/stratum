@@ -152,11 +152,16 @@ func ParseKeyValues(flag string, values []string) (map[string]string, error) {
 }
 
 // JoinNodeSpec is the spec.node a worker join saves: its flags laid over its
-// config file's, validated, with every runtime handler's binary installed. It
-// reads only the host's handler binaries, so a caller can run it before
+// config file's, validated, with every runtime handler's binary installed.
+// defaultTaints are the taints the build registers a worker with when neither
+// source names one; a join that names any taint registers with exactly those.
+// It reads only the host's handler binaries, so a caller can run it before
 // anything on the host is changed.
-func JoinNodeSpec(file, flags NodeSpec) (NodeSpec, error) {
+func JoinNodeSpec(file, flags NodeSpec, defaultTaints []string) (NodeSpec, error) {
 	node := mergeNodeSpec(file, flags)
+	if len(node.Taints) == 0 {
+		node.Taints = slices.Clone(defaultTaints)
+	}
 	if err := node.Validate(); err != nil {
 		return NodeSpec{}, err
 	}
@@ -164,6 +169,15 @@ func JoinNodeSpec(file, flags NodeSpec) (NodeSpec, error) {
 		return NodeSpec{}, fmt.Errorf("%w; install it before this node joins", err)
 	}
 	return node, nil
+}
+
+// ValidateDefaultJoinTaints reports the first taint a build cannot give a
+// joining worker by default.
+func ValidateDefaultJoinTaints(taints []string) error {
+	if err := (NodeSpec{Taints: taints}).Validate(); err != nil {
+		return fmt.Errorf("this build's default join taints: %w", err)
+	}
+	return nil
 }
 
 // mergeNodeSpec lays a join's flags over its config file's spec.node: a flag
