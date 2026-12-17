@@ -27,9 +27,6 @@ type StackContext struct {
 // start removes the files an earlier start staged for an importer.
 var ImporterStacks func(StackContext) (map[string][]byte, error)
 
-// importerIndex records the files importer stacks staged, so a later start can remove the ones no longer returned.
-const importerIndex = ".importer-stacks.json"
-
 func renderImporterStacks(st *NodeState) (map[string][]byte, error) {
 	if ImporterStacks == nil {
 		return nil, nil
@@ -49,7 +46,7 @@ func renderImporterStacks(st *NodeState) (map[string][]byte, error) {
 // removeStaleImporterFiles deletes files an earlier start staged for an
 // importer and this one did not, then records the current set.
 func removeStaleImporterFiles(current map[string][]byte) error {
-	idx := filepath.Join(version.ManifestsDir, importerIndex)
+	idx := filepath.Join(version.ManifestsDir, stackpath.ImporterIndex)
 	var prev []string
 	switch b, err := os.ReadFile(idx); {
 	case errors.Is(err, fs.ErrNotExist):

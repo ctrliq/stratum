@@ -694,6 +694,7 @@ const keepBackupSets = 2
 // upgradeDirBackups are the backup sets kept under DataDir/upgrade.
 var upgradeDirBackups = []backupPattern{
 	{prefix: "manifests-bak-", directory: true}, {prefix: "cisconfig-bak-", directory: true}, {prefix: restoredBuildPrefix},
+	{prefix: preUpgradeStacksPrefix},
 }
 
 // backupPattern limits pruning to artifacts this upgrade owns. Binary backups
@@ -1460,6 +1461,12 @@ func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bo
 	}
 	hostItems, manifestItems := splitManifests(backups)
 	failed := restoreAll(w, hostItems)
+	// No hand-over follows: a supervisor of the newer build that has started
+	// keeps running it, and its operator refuses every pass on this tree.
+	if stratumRestored(hostItems, failed) && rollbackBundledStacks(w, ts, false) {
+		fmt.Fprintf(w, "  WARN: the supervisor may still run the upgrade's build, which staged the stacks named above: "+
+			"restart it onto the restored build (`sudo systemctl restart stratum` if systemd runs it)\n")
+	}
 	var notBack []string
 	if hostSwapped {
 		for _, u := range hostProcs {
@@ -2190,6 +2197,10 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	}
 	// While the installed stratum is still the build a rollback restores.
 	recordRestoredBuild(w, ts)
+	// Only a controller's start stages stacks.
+	if isCP {
+		recordPreUpgradeStacks(w, ts)
+	}
 	bak, err := backupAndInstall(w, stratumInstallPath, exe, ts)
 	if err != nil {
 		return installFailed(err)
@@ -2622,9 +2633,19 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 		for _, it := range items {
 			fmt.Fprintf(w, "would restore %s from %s\n", it.name, it.bak)
 		}
+		if restoresStratum(items) {
+			rollbackBundledStacks(w, ts, true)
+		}
 	} else if len(items) > 0 {
 		k8sutil.Step(w, "Restore backup set "+ts)
 		failed := restoreAll(w, hostItems)
+		// Before any later return: from here a restart runs the restored build.
+		if stratumRestored(hostItems, failed) && rollbackBundledStacks(w, ts, false) {
+			fmt.Fprintf(w, "  WARN: until the supervisor restarts onto the restored build, which this rollback does once "+
+				"the node passes its gate, it may run the upgrade's build, which staged the stacks named above and whose "+
+				"operator applies nothing on this tree: if the rollback stops before then, restart it "+
+				"(`sudo systemctl restart stratum` if systemd runs it)\n")
+		}
 		unconfineErr := unconfineForOldManifests(w, manifestBackup(items))
 		if unconfineErr != nil {
 			fmt.Fprintf(w, "  WARN: the manifests were not restored: %v; under containerd's SELinux labelling the "+
