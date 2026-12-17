@@ -452,7 +452,15 @@ func (publisher depotPublisher) verifyBoundedHeaders(ctx context.Context, record
 		Transport:     headerBoundedTransport{base: publisher.client.Transport, wait: headerWait},
 		CheckRedirect: publisher.client.CheckRedirect,
 	}
-	return bounded.verify(ctx, record)
+	verified, err := bounded.verify(ctx, record)
+	// With a custom transport net/http enforces Client.Timeout through a
+	// context deadline and a separate timer, and labels the error
+	// "Client.Timeout" only if that timer ran first: under load the label
+	// is lost. The outer ctx is still live, so the deadline was the client's.
+	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("readback of %s exceeded the %s Client.Timeout: %w", record.Path, publisher.client.Timeout, err)
+	}
+	return verified, err
 }
 
 // errHeaderBudgetElapsed is returned by headerBoundedTransport when a
