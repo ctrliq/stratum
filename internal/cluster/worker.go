@@ -83,6 +83,9 @@ type WorkerOptions struct {
 	Node NodeSpec
 	// ConfigNode is spec.node from the config file, which only a join reads.
 	ConfigNode NodeSpec
+	// DefaultTaints are the taints a join registers with when Node and
+	// ConfigNode name none. A restart does not read them.
+	DefaultTaints []string
 }
 
 // ResolveJoinNodeIP resolves and checks the node IP of a new worker join. A
@@ -333,9 +336,13 @@ func PrepareWorker(ctx context.Context, o WorkerOptions) (*NodeState, error) {
 			return nil, fmt.Errorf("--cluster-domain: %w", err)
 		}
 	}
-	node, err := JoinNodeSpec(o.ConfigNode, o.Node)
+	node, err := JoinNodeSpec(o.ConfigNode, o.Node, o.DefaultTaints)
 	if err != nil {
 		return nil, fmt.Errorf("worker join: %w", err)
+	}
+	if len(o.DefaultTaints) > 0 && len(o.Node.Taints)+len(o.ConfigNode.Taints) == 0 {
+		fmt.Printf("stratum: this join names no taint, so the node registers with this build's default %s; "+
+			"--no-default-taints joins without it\n", strings.Join(node.Taints, ","))
 	}
 	hostname, err := hostHostname()
 	if err != nil {

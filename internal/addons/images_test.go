@@ -99,3 +99,34 @@ func TestNsenterImageIsMirrored(t *testing.T) {
 		}
 	}
 }
+
+// The Envoy row of `version --components` reads this, so it has to be the
+// version of the image the manifest actually pulls.
+func TestEnvoyVersionIsTheManifestsImageVersion(t *testing.T) {
+	v := EnvoyVersion()
+	if v == "unknown" || v == "" {
+		t.Fatalf("EnvoyVersion() = %q: the embedded Cilium manifest names no cilium-envoy image with a version", v)
+	}
+	want := registrySentinel + "/cilium-envoy:v" + v + "-"
+	if n := strings.Count(string(ciliumKPRTrueYAML), want); n != 1 {
+		t.Errorf("the embedded Cilium manifest has %d image references starting %q, want 1", n, want)
+	}
+	if n := strings.Count(string(ciliumKPRTrueYAML), "/cilium-envoy:"); n != 1 {
+		t.Errorf("the embedded Cilium manifest names cilium-envoy %d times, want 1, or EnvoyVersion reports only the first", n)
+	}
+}
+
+func TestEnvoyVersionOf(t *testing.T) {
+	for tag, want := range map[string]string{
+		"v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1b870359": "1.39.6",
+		"v1.39.6": "1.39.6",
+		"1.39.6":  "1.39.6",
+		"latest":  "unknown",
+		"v1.39":   "unknown",
+		"":        "unknown",
+	} {
+		if got := envoyVersionOf(tag); got != want {
+			t.Errorf("envoyVersionOf(%q) = %q, want %q", tag, got, want)
+		}
+	}
+}

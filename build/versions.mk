@@ -40,7 +40,7 @@ default_buildimage = docker.io/library/golang:$(go_version)-alpine$(alpine_versi
 # toolchain that fails the build for reasons that have nothing to do with the
 # change. release.yml's dash-publish job is the only CI consumer.
 # renovate: datasource=node-version depName=node
-node_version = 24.22.3
+node_version = 24.24.0
 
 # What dash/pnpm-lock.yaml was written by, and what dash/package.json's
 # `packageManager` must say — corepack needs a literal there, so
@@ -49,13 +49,13 @@ node_version = 24.22.3
 # it moves on its own Renovate PR with `pnpm test` and `pnpm run build` green,
 # not as a side effect of a dashboard change.
 # renovate: datasource=npm depName=pnpm
-pnpm_version = 12.23.0
+pnpm_version = 12.29.0
 
 # --- kubernetes --------------------------------------------------------------
 
 # renovate: datasource=github-tags depName=kubernetes/kubernetes
-kubernetes_version = 1.37.3
-kubernetes_revision = f81a9c5f95912fd97b7c8aa4966301aeae84a253
+kubernetes_version = 1.37.4
+kubernetes_revision = f1f5c455cad34a306c94bf844cc68f5feb1ee861
 kubernetes_buildimage = $(default_buildimage)
 kubernetes_build_go_tags = providerless
 kubernetes_build_go_cgo_enabled = 0
@@ -71,8 +71,8 @@ kubernetes_binaries = kubelet kubectl
 # --- containerd --------------------------------------------------------------
 
 # renovate: datasource=github-tags depName=containerd/containerd
-containerd_version = 2.3.7
-containerd_revision = 6f589cf13dc01a5b493911355427e05b2ff005d7
+containerd_version = 2.3.8
+containerd_revision = 016b29729935b9c36a2c20a88ec3a648f8550e2f
 containerd_buildimage = $(default_buildimage)
 containerd_build_go_tags = apparmor selinux
 containerd_build_go_cgo_enabled = 0
@@ -133,7 +133,7 @@ etcd_binaries = etcdctl etcdutl
 # versions in CI and locally, so the same file can validate differently in
 # two places.
 # renovate: datasource=npm depName=renovate
-renovate_version = 45.6.3
+renovate_version = 45.38.0
 
 # renovate: datasource=github-releases depName=kubernetes-sigs/hydrophone
 hydrophone_version = 0.8.0

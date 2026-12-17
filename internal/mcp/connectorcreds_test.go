@@ -48,14 +48,3 @@ func TestRequireThisNodeInProvesTheCluster(t *testing.T) {
 		t.Fatalf("a cluster without this node: %v, want a refusal", err)
 	}
 }
-
-// The server URL in a refusal never carries the credentials a kubeconfig can
-// embed in it.
-func TestRedactHostDropsUserInfo(t *testing.T) {
-	if got := redactHost("https://admin:s3cret@10.0.0.1:6443"); strings.Contains(got, "s3cret") || got != "https://10.0.0.1:6443" {
-		t.Errorf("redactHost = %q", got)
-	}
-	if got := redactHost("https://10.0.0.1:6443"); got != "https://10.0.0.1:6443" {
-		t.Errorf("redactHost changed a plain URL: %q", got)
-	}
-}

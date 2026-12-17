@@ -205,8 +205,10 @@ func liveEtcdPKI(t *testing.T, ips ...string) string {
 // TestLiveMemberAddAddsALearnerTheSeedCommitsWithout runs the join's member
 // add against real etcd. Production MemberAdd adds the joiner as a learner,
 // so a single seed keeps committing while the joiner's etcd has not started:
-// a voter add would need both for every write. Once the joiner's etcd starts
-// and catches up, PromoteLearner makes it a voter through the seed.
+// a voter add would need both for every write. The seed dials the added
+// joiner's peer URL before the joiner's etcd starts, which the join's
+// peer-dial check waits for. Once the joiner's etcd starts and catches up,
+// PromoteLearner makes it a voter through the seed.
 func TestLiveMemberAddAddsALearnerTheSeedCommitsWithout(t *testing.T) {
 	bin := os.Getenv("STRATUM_TEST_ETCD_BIN")
 	if bin == "" {
@@ -251,6 +253,9 @@ func TestLiveMemberAddAddsALearnerTheSeedCommitsWithout(t *testing.T) {
 	cancel()
 	if err != nil {
 		t.Fatalf("the seed could not commit while the added joiner had not started: %v", err)
+	}
+	if err := awaitPeerDial(joinPeer); err != nil {
+		t.Fatalf("the seed never dialed the added joiner's peer URL, so every control-plane join would fail its peer-dial check: %v", err)
 	}
 
 	startLiveJoinEtcd(t, bin, "joiner", joinIP, initial, "existing")

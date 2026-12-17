@@ -155,9 +155,12 @@ func TestWithClusterStacksReachTheOperator(t *testing.T) {
 		t.Fatalf("operator = %v", err)
 	}
 
-	if len(ops) != 1 || ops[0].Name != "gpu" {
-		t.Fatalf("the operator command passed stacks %+v, want gpu", ops)
+	// The engine's network-policy stack comes first, and only it is an
+	// engine stack: an importer's never is.
+	if len(ops) != 2 || ops[0].Name != "network-policy" || !ops[0].Engine || ops[1].Name != "gpu" || ops[1].Engine {
+		t.Fatalf("the operator command passed stacks %+v, want the engine's network-policy, then gpu", ops)
 	}
+	ops = ops[1:]
 	rc := &rest.Config{Host: "https://cp"}
 	if _, err := ops[0].Render(context.Background(), rc); !errors.Is(err, operator.ErrHoldStack) {
 		t.Fatalf("render = %v, want the operator's ErrHoldStack", err)

@@ -12,12 +12,15 @@ import (
 
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 
+	"github.com/ctrliq/stratum/internal/certs"
 	"github.com/ctrliq/stratum/internal/ha"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/netcfg"
 	"github.com/ctrliq/stratum/internal/nodestate"
 	"github.com/ctrliq/stratum/internal/token"
+	"github.com/ctrliq/stratum/internal/version"
 )
 
 func newTokenCommand() *cobra.Command {
@@ -49,14 +52,48 @@ func defaultServerURL(server string) (string, error) {
 	return url, nil
 }
 
+// tokenAdminRole is who a refused token command names as able to act: it
+// reads or writes Secrets in kube-system, which no role Stratum ships for
+// people grants.
+const tokenAdminRole = "a user bound to cluster-admin"
+
+// thisNodesCluster is this node's own cluster, the reference `token create`
+// checks the caller's kubeconfig against. A var for tests.
+var thisNodesCluster = k8sutil.AdminCluster
+
+// tokenNodeName is the name this node registered under, a var for tests.
+var tokenNodeName = nodestate.RegisteredNodeName
+
+// requireThisNodesCluster refuses a kubeconfig, at host, that addresses
+// another cluster: `token create` publishes this node's CA and certificates
+// into the cluster it addresses, and its join line points at this node's.
+func requireThisNodesCluster(ctx context.Context, cs kubernetes.Interface, kubeconfig, host string) error {
+	node, err := tokenNodeName()
+	if err != nil {
+		return err
+	}
+	local, localHost, err := thisNodesCluster()
+	if err != nil {
+		return fmt.Errorf("read this node's own cluster, to check the kubeconfig addresses it: %w", err)
+	}
+	return k8sutil.RequireClusterOfNode(ctx, node, cs, callerKubeconfigName(kubeconfig), host, local, localHost,
+		"pass --kubeconfig for this node's own cluster, as "+version.AdminConf+" is")
+}
+
 func newTokenCreateCommand() *cobra.Command {
-	var server string
+	var server, kubeconfig string
 	var controlPlane bool
 	ttl := token.DefaultTokenTTL
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Mint a join token",
-		Args:  cobra.NoArgs,
+		Long: "Mints a join token and prints the join command for a new node.\n" +
+			"It acts through --kubeconfig, else $KUBECONFIG, else ~/.kube/config, else this control plane's\n" +
+			"admin.conf, so the API server checks the person who runs it against their own role. It refuses a\n" +
+			"kubeconfig for another cluster, because it publishes this node's CA and certificates.\n" +
+			"Run it as root on a control plane. sudo resets the environment, so name your own kubeconfig\n" +
+			"with --kubeconfig.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if ttl < 0 {
 				return fmt.Errorf("--ttl must be >= 0 (0 mints a non-expiring token); got %s", ttl)
@@ -74,30 +111,35 @@ func newTokenCreateCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return createToken(url, controlPlane, ttl, tokenCmd{
-				// token.Create takes its client as a parameter: the CLI mints
-				// through the admin client from this node's admin.conf, the
-				// credential `stratum token create` has always used.
+			kubeconfig = callerKubeconfig(kubeconfig)
+			cs, cfg, err := callerClient(kubeconfig)
+			if err != nil {
+				return err
+			}
+			if err := requireThisNodesCluster(cmd.Context(), cs, kubeconfig, cfg.Host); err != nil {
+				return callerRefused(err, kubeconfig, tokenAdminRole)
+			}
+			err = createToken(url, controlPlane, ttl, tokenCmd{
 				create: func(w io.Writer, serverURL string, ttl time.Duration, controlPlane bool, confirm func(context.Context) error) (string, string, *metav1.OwnerReference, error) {
-					cs, err := k8sutil.AdminClientset()
-					if err != nil {
-						return "", "", nil, err
-					}
 					return token.Create(w, cs, serverURL, ttl, controlPlane, confirm)
 				},
-				rekeyGuard:       rekeyGuard,
-				maintenanceFence: k8sutil.AdminMaintenanceFence,
+				rekeyGuard:       func() error { return certs.GuardRekeyWithClient(cs) },
+				maintenanceFence: func() (*k8sutil.MaintenanceLease, error) { return k8sutil.MaintenanceFence(cs) },
 				newCertKey:       ha.NewCertKey,
-				uploadCerts:      ha.UploadCerts,
-				writeKeyFile:     writeHACertKeyFile,
-				revoke:           token.RevokeOnFailure,
-				out:              os.Stdout,
-				workerExtra:      extra,
-				joinExtra:        joinExtra,
+				uploadCerts: func(certKey string, owner *metav1.OwnerReference, confirm func(context.Context) error) error {
+					return ha.UploadCertsWith(cs, certKey, owner, confirm)
+				},
+				writeKeyFile: writeHACertKeyFile,
+				revoke:       func(tok string, cause error) error { return token.RevokeOnFailureWith(cs, tok, cause) },
+				out:          os.Stdout,
+				workerExtra:  extra,
+				joinExtra:    joinExtra,
 			})
+			return callerRefused(err, kubeconfig, tokenAdminRole)
 		},
 	}
 	fs := cmd.Flags()
+	fs.StringVar(&kubeconfig, "kubeconfig", "", callerKubeconfigUsage)
 	fs.StringVar(&server, "server", "", "apiserver URL joiners will use (default: the cluster's VIP when one is configured, else this node's address)")
 	fs.BoolVar(&controlPlane, "control-plane", false, "mint a control-plane join token instead: it can read the shared certs, so this uploads them and prints only the HA join command (mint a separate token for workers)")
 	fs.DurationVar(&ttl, "ttl", token.DefaultTokenTTL, "token lifetime before it is auto-removed (e.g. 24h, 168h); 0 mints a NON-EXPIRING token (opt-in)")
@@ -108,14 +150,23 @@ func newTokenCreateCommand() *cobra.Command {
 // an operator can tell which join tokens are still valid and when they age out.
 // Mirrors `stratum certs check`.
 func newTokenListCommand() *cobra.Command {
-	return &cobra.Command{
+	var kubeconfig string
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List join tokens and their remaining lifetime",
-		Args:  cobra.NoArgs,
+		Long: "Lists the join tokens and their remaining lifetime.\n" +
+			"It acts through --kubeconfig, else $KUBECONFIG, else ~/.kube/config, else this control plane's\n" +
+			"admin.conf, so the API server checks the person who runs it against their own role.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			infos, err := token.List()
+			kubeconfig = callerKubeconfig(kubeconfig)
+			cs, _, err := callerClient(kubeconfig)
 			if err != nil {
 				return err
+			}
+			infos, err := token.List(cmd.Context(), cs)
+			if err != nil {
+				return callerRefused(err, kubeconfig, tokenAdminRole)
 			}
 			if len(infos) == 0 {
 				fmt.Fprintln(os.Stdout, "No join tokens.")
@@ -140,6 +191,8 @@ func newTokenListCommand() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&kubeconfig, "kubeconfig", "", callerKubeconfigUsage)
+	return cmd
 }
 
 // remaining renders a duration to a coarse, human "2h13m"-style string, floored at
@@ -155,9 +208,9 @@ func remaining(d time.Duration) string {
 // credential-lifecycle guarantee is testable without a cluster.
 type tokenCmd struct {
 	create func(w io.Writer, serverURL string, ttl time.Duration, controlPlane bool, confirm func(context.Context) error) (tok, hash string, owner *metav1.OwnerReference, err error)
-	// rekeyGuard is the one re-key entry point (certs.GuardRekey in
-	// production, the same package var `certs rotate --rekey-shared`
-	// consults): a control-plane mint re-keys the shared cert material, and a
+	// rekeyGuard is the one re-key entry point (certs.GuardRekeyWithClient
+	// on the caller's client in production, the rule `certs rotate
+	// --rekey-shared` consults through certs.GuardRekey): a control-plane mint re-keys the shared cert material, and a
 	// worker mint republishes cluster-info from local PKI, so both must
 	// refuse while a CA rotation or etcd-CA migration is staging the key the
 	// flow's follower control planes decrypt stratum-certs with — a worker
@@ -166,7 +219,7 @@ type tokenCmd struct {
 	// testing, like every other effect here.
 	rekeyGuard func() error
 	// maintenanceFence takes the cluster-wide maintenance fence
-	// (k8sutil.AdminMaintenanceFence in production: both maintenance leases,
+	// (k8sutil.MaintenanceFence on the caller's client in production: both maintenance leases,
 	// via maintlease.AcquireCompatible) for the length of the mint — a
 	// worker mint too: every mint republishes cluster-info and the kubelet
 	// client CA from this node's local PKI (token.Create →
@@ -297,8 +350,8 @@ func shellQuote(value string) string {
 //
 // The mint → certificate phase → handover → rollback sequence is
 // token.Issue's, the one owner both front ends route through: this command
-// injects its effects (token.Create, ha.NewCertKey, ha.UploadCerts and
-// token.RevokeOnFailure) and delivers the grant by
+// injects its effects (token.Create, ha.NewCertKey, ha.UploadCertsWith and
+// token.RevokeOnFailureWith, on the caller's client) and delivers the grant by
 // printing the join instructions. Ownership follows the delivery Issue
 // reports: while nothing has reached the operator the failing command's
 // rollback revokes the minted token, and once the token itself has been

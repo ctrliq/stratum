@@ -314,12 +314,14 @@ func Run(ctx context.Context, o Options) error {
 type leaderStep func(ctx context.Context)
 
 // cleanupStepFor binds the pass's cleanup step — the cluster work that runs on
-// every pass regardless of manifests or leadership — to cs: removing departed
-// workers' Nodes, and pruning the stratum-certs grant entries whose bootstrap
-// token is gone, so the multi-entry Secret every mint appends to does not grow
-// one bundle-sized entry per expired or revoked token.
+// every pass regardless of manifests or leadership — to cs: holding a
+// reinstalled worker that rejoined, first, so the slower steps do not delay
+// it; removing departed workers' Nodes; and pruning the stratum-certs grant
+// entries whose bootstrap token is gone, so the multi-entry Secret every mint
+// appends to does not grow one bundle-sized entry per expired or revoked token.
 func cleanupStepFor(cs kubernetes.Interface) leaderStep {
 	return func(cleanupCtx context.Context) {
+		reconcileRejoinHolds(cleanupCtx, cs, time.Now())
 		reconcileDepartedWorkers(cleanupCtx, cs, time.Now())
 		reconcileGrantEntries(cleanupCtx, cs)
 	}
@@ -338,9 +340,10 @@ func cleanupStepFor(cs kubernetes.Interface) leaderStep {
 // deployer, when a manifests directory is set, under a deadline that starts
 // when the deployer itself starts, so a slow HelmChart pass cannot spend its
 // budget; CoreDNS spreading, when one is set and leader election is on — so
-// two operators never both evict a replica — and departed-worker cleanup,
-// which runs on the leader only, each with a fresh deadline of their own,
-// which a slow manifest pass cannot exhaust. A panic in any step is
+// two operators never both evict a replica — and the cleanup step, which holds a
+// rejoined worker and removes departed ones and runs on the leader only, each
+// with a fresh deadline of their own, which a slow manifest pass cannot
+// exhaust. A panic in any step is
 // recovered, so one broken step stops neither the later steps nor the loops.
 //
 // runLeaderLoop returns only after the helm loop has returned: the leader

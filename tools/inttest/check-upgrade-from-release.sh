@@ -83,6 +83,34 @@ else
   pass "no backup-evidence record before the upgrade ($PREV_VERSION has no publisher)"
 fi
 
+user_cert_cap() { $K get mutatingadmissionpolicybinding stratum-user-cert-lifetime >/dev/null 2>&1; }
+# user_request_capped: a user CSR created without a lifetime is admitted with 30 days.
+user_request_capped() {
+  local key req name got
+  key=$(mktemp); req=$(mktemp); name="inttest-upgrade-user-$(date +%s%N)"
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$key" \
+    -subj "/CN=inttest-upgrade-user" -out "$req" 2>/dev/null
+  $K create -f - >/dev/null <<YAML
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata:
+  name: $name
+spec:
+  signerName: kubernetes.io/kube-apiserver-client
+  usages: [digital signature, client auth]
+  request: $(base64 -w0 <"$req")
+YAML
+  got=$($K get csr "$name" -o jsonpath='{.spec.expirationSeconds}')
+  $K delete csr "$name" >/dev/null 2>&1
+  rm -f "$key" "$req"
+  [[ $got == 2592000 ]]
+}
+if user_cert_cap; then
+  fail "the user certificate cap exists before the upgrade: $PREV_VERSION was expected to have none"
+else
+  pass "no user certificate cap before the upgrade"
+fi
+
 # --- the upgrade, from the installed release -------------------------------
 rc=0
 out=$(timeout 900 "$STRATUM" upgrade --from "$NEW" --soak 10 2>&1) || rc=$?
@@ -114,6 +142,17 @@ done
 wait_for "node Ready after the upgrade" 300 sh -c "$K get node $node --no-headers | grep -vq NotReady"
 pass "control plane and node back after the upgrade"
 assert_eq "canary ConfigMap survived the upgrade" "$CANARY" "$(read_canary)"
+if wait_for "the user certificate cap after the upgrade" 120 user_cert_cap; then
+  assert_eq "the upgraded cluster caps user certificates at 30 days" "2592000" \
+    "$($K -n kube-system get configmap stratum-user-certificates -o jsonpath='{.data.maxExpirationSeconds}')"
+  if wait_for "a user request to be capped after the upgrade" 60 user_request_capped; then
+    pass "a user request without a lifetime is admitted with 30 days"
+  else
+    fail "the upgraded cluster does not cap a user request"
+  fi
+else
+  fail "the upgraded node never installed the user certificate cap"
+fi
 
 # --- the backup-evidence publisher after the upgrade -------------------------
 # The installed release had no publisher (asserted above: no record existed

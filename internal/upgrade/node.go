@@ -237,10 +237,11 @@ func runningSupervisorArgv() ([]string, string, error) {
 // and --dry-run as well: a --check that answered would have the orchestrator
 // drain a node it then cannot upgrade.
 //
-// RollbackNode hands over the same way and is not guarded: in a supported
-// rollout the build a rollback restores predates this one, and every build
-// before it starts on a missing --config rather than refusing it. Once a
-// rollback can restore a build that also refuses, it needs the same check.
+// RollbackNode hands over the same way and is not guarded for a missing
+// --config: in a supported rollout the build a rollback restores predates this
+// one, and every build before it starts on a missing --config rather than
+// refusing it. It is guarded for the keys the restored build does not read and
+// so refuses at load: see rollbackConfigKeys.
 func restartConfigMissing(st *nodestate.NodeState) error {
 	if st.Role != "controller" {
 		return nil
@@ -283,16 +284,9 @@ func restartConfigMissing(st *nodestate.NodeState) error {
 		sources = append(sources, source{st.ConfigPath, "/", "the node state"})
 	}
 	for _, s := range sources {
-		// No --config, or an empty one a re-exec maps to it, is the default.
-		path := s.path
-		if path == "" {
-			path = cluster.DefaultConfigPath
-		}
-		// A relative path is one an older build was given and passed on.
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(s.dir, path)
-		}
-		path = filepath.Clean(path)
+		// No --config, or an empty one a re-exec maps to it, is the default; a
+		// relative path is one an older build was given and passed on.
+		path := resolveRestartConfig(s.path, s.dir)
 		if path != cluster.DefaultConfigPath {
 			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("stratum upgrade: this control plane restarts with --config %s (from %s), which no longer "+
@@ -309,6 +303,19 @@ func restartConfigMissing(st *nodestate.NodeState) error {
 		}
 	}
 	return nil
+}
+
+// resolveRestartConfig is the file a restart's --config value names: the
+// default when it is empty, and a relative one taken from dir, the directory
+// the restart runs in.
+func resolveRestartConfig(path, dir string) string {
+	if path == "" {
+		path = cluster.DefaultConfigPath
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	return filepath.Clean(path)
 }
 
 // restartConfigLoads is the upgraded build's load of a --config, the first
@@ -685,7 +692,9 @@ func notABackup(dir string, e os.DirEntry, want string) error {
 const keepBackupSets = 2
 
 // upgradeDirBackups are the backup sets kept under DataDir/upgrade.
-var upgradeDirBackups = []backupPattern{{prefix: "manifests-bak-", directory: true}, {prefix: "cisconfig-bak-", directory: true}}
+var upgradeDirBackups = []backupPattern{
+	{prefix: "manifests-bak-", directory: true}, {prefix: "cisconfig-bak-", directory: true}, {prefix: restoredBuildPrefix},
+}
 
 // backupPattern limits pruning to artifacts this upgrade owns. Binary backups
 // must be regular files; only manifest backups may be recursively removed.
@@ -2179,6 +2188,8 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	if err != nil {
 		return installFailed(err)
 	}
+	// While the installed stratum is still the build a rollback restores.
+	recordRestoredBuild(w, ts)
 	bak, err := backupAndInstall(w, stratumInstallPath, exe, ts)
 	if err != nil {
 		return installFailed(err)
@@ -2572,6 +2583,13 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 	for _, it := range items {
 		if _, err := keptBackup(it.bak, it.dir || it.profile); err != nil {
 			return fmt.Errorf("stratum rollback: the %s backup of set %s is unusable: %w; nothing was changed", it.name, ts, err)
+		}
+	}
+	// Before the first restore, as the backups are: putting back a stratum
+	// that refuses this node's config leaves it unable to start.
+	if isCP && restoresStratum(items) {
+		if err := rollbackConfigKeys(st, ts); err != nil {
+			return fmt.Errorf("stratum rollback: %w; nothing was changed", err)
 		}
 	}
 	hostItems, manifestItems := splitManifests(items)

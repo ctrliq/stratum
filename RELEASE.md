@@ -141,6 +141,17 @@ grep '^kubernetes_version' build/versions.mk
 If `kubernetes_version` is not the upstream patch you mean to ship, stop: the
 Renovate bump PR has not merged yet. Merge it, let CI go green, start again.
 
+Confirm every config key has its first release. `stratum rollback` refuses to
+restore a build that does not read a key the config sets, and reads which
+release first reads each key from the table in
+[internal/cluster/configkeys.go](internal/cluster/configkeys.go). An entry with
+an empty `Since` is a key no release carries yet, and a rollback is refused for
+it whatever it restores. If this tag is the first to carry the key on this
+release line, set `Since` to the tag you are about to cut
+(`tools/version.sh --next-rc`) on `main` and on this branch, merge, and start
+again. A key backported to another line gets that line's first tag as well, in
+the table on every branch.
+
 ### Cut the RC
 
 ```bash

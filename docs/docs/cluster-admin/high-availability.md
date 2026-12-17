@@ -20,9 +20,13 @@ removes an etcd member, and recovers an interrupted join.
   three.
 - A free address for the VIP. With the default ARP mode, the address must be
   on the same L2 segment as the controllers. On a routed network, kube-vip
-  announces it over BGP instead.
+  announces it over BGP instead: see
+  [Announce the VIP over BGP](#announce-the-vip-over-bgp).
 - The controllers can reach each other on ports 6443 and 2379-2380. See
   [Ports between nodes](../installation/index.md#ports-between-nodes).
+  `stratum up` warns on each controller whose firewalld does not admit them.
+  A join that gets `no route to host` from the control plane says a firewall
+  may be blocking the port it dialed.
 
 ## Set the VIP
 
@@ -38,8 +42,8 @@ spec:
 | Field | Default | Meaning |
 |---|---|---|
 | `address` | none | the VIP |
-| `interface` | the interface that holds the node's default route | the interface kube-vip announces the VIP on |
-| `bgp` | `false` | `true` announces the VIP over BGP instead of ARP, for routed networks |
+| `interface` | the interface that holds the node's default route | the interface kube-vip announces the VIP on, in ARP mode |
+| `bgp` | none (ARP) | this controller's BGP peering, to announce the VIP over BGP instead of ARP: see [Announce the VIP over BGP](#announce-the-vip-over-bgp) |
 
 Every kubeconfig Stratum writes targets the VIP, so losing a controller does
 not change the address any client uses. `stratum token create` puts the VIP in
@@ -50,6 +54,70 @@ server when the controller that minted its token fails.
 If the controller is already running without a VIP, follow
 [If a controller was already running standalone](#if-a-controller-was-already-running-standalone)
 instead.
+
+## Announce the VIP over BGP
+
+When the controllers do not share an L2 segment, for example one controller
+per rack, ARP cannot move the VIP between them. Give each controller a
+`spec.vip.bgp` block instead, naming the routers it peers with:
+
+```yaml
+spec:
+  vip:
+    address: 10.0.0.20
+    bgp:
+      localASN: 64512
+      holdTime: 9
+      keepaliveTime: 3
+      peers:
+        - address: 10.0.1.1
+          asn: 64500
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `localASN` | required | this controller's AS number, 1-4294967295 |
+| `peers` | required | 1 to 8 routers this controller opens a session to |
+| `peers[].address` | required | the router's IPv4 address |
+| `peers[].asn` | required | the router's AS number |
+| `peers[].port` | `179` | the router's BGP port |
+| `peers[].multihop` | `false` | the router is not directly connected |
+| `routerID` | the node IP | this controller's BGP router ID, an IPv4 address unique among the controllers; required on a controller whose node IP is IPv6, which `stratum up` and the join refuse without it |
+| `sourceAddress` | kube-vip's choice | the local IPv4 address the sessions are opened from |
+| `holdTime` | `30` | seconds without a keepalive before a router drops the session and its routes |
+| `keepaliveTime` | `10` | seconds between keepalives; less than `holdTime` |
+
+How it behaves:
+
+- **Only the lease holder announces.** kube-vip's leader election picks one
+  controller; that controller binds the VIP on `lo` and announces it as a /32.
+  The others keep their sessions up and announce nothing. There is no ECMP.
+- **Failover** takes the lease duration (15 seconds) plus the routers'
+  convergence. A holder that fails without closing its sessions leaves its
+  route until the routers' hold timer expires, so set a short `holdTime`,
+  such as 9 with `keepaliveTime` 3.
+- **Peering is per controller.** Each controller has its own block, since
+  controllers in different racks peer with different routers. Every router
+  must accept a session from each controller it peers with, and accept the
+  VIP's /32 (an eBGP import policy on most routers).
+- **Sessions are outbound** from each controller to its peers on TCP 179, or
+  the peer's `port`; kube-vip does not listen.
+- **IPv4 only.** The VIP, the peers, `routerID` and `sourceAddress` are IPv4.
+  `interface` must be unset or `lo`: the VIP is always bound to `lo`.
+- **Changing the block** restarts kube-vip on that controller only, the next
+  time Stratum starts there. Change the lease holder last; while it restarts
+  the VIP moves to another controller.
+- **Cilium's BGP control plane** (`spec.network.cilium.bgpControlPlane`) opens
+  its own sessions. Two sessions from the same address to the same router
+  collide: peer Cilium with other routers, or set `sourceAddress` to a
+  different local address.
+
+`bgp: true` with no block, which earlier releases accepted, never announced
+the VIP: kube-vip had no peers. Stratum now refuses it at load, and
+`stratum upgrade` refuses to upgrade a controller whose config still has it.
+The running release refuses the block in turn, so do not write the block
+first: remove `bgp: true` (both releases load the config without it), upgrade,
+then add the block and restart the controller.
 
 ## Growing to three controllers
 
@@ -118,7 +186,9 @@ and starts kube-vip, so it can take over the VIP when the controller that holds
 it goes away. The shared certificates carry only the VIP's address. If kube-vip
 should announce the VIP on a different interface on this controller, set
 `spec.vip.interface`. On a cluster that announces the VIP over BGP, give the
-joining controller the same `vip` block, `bgp: true` included.
+joining controller its own `spec.vip.bgp` block, with its own peers: the join
+refuses a controller whose `spec.vip` would announce the VIP differently from
+the cluster, before any certificate is issued or etcd is touched.
 
 The join reaches etcd directly, at the existing controllers' own addresses,
 not through the VIP. `token create --control-plane` publishes those addresses
@@ -190,6 +260,13 @@ check covers both address families. It reads the existing controllers' Node
 records through the join server. If the VIP fails, the join names the VIP it
 checked and adds nothing to etcd.
 
+After the join adds itself to etcd, it waits up to 30 seconds for an existing
+controller to connect to its etcd peer port, 2380. etcd makes every member
+connect to a new member at once, so no connection means the existing
+controllers cannot reach the joining node. Its member would stay a learner,
+and no other controller could join. The join removes the member again and
+stops.
+
 What to do depends on the refusal:
 
 - `cannot check whether VIP <vip> is a controller's node address`: the join
@@ -216,6 +293,22 @@ What to do depends on the refusal:
   member-add fence grant`: run `sudo /usr/local/bin/stratum token create --control-plane` on
   a controller that runs this release, and re-run the join with the new
   command.
+- `no other control plane connected to this node's etcd peer URL <url>`:
+  usually a firewall blocks port 2380 between the controllers. The refusal
+  says when firewalld is running on the joining node. Open 2379-2380/tcp to
+  the other controllers in the joining node's firewall and in any network
+  firewall between them, then re-run the join. See
+  [Ports between nodes](../installation/index.md#ports-between-nodes). Do not
+  stop firewalld to get past it. If the ports are open, check that `<url>` is
+  on an address the other controllers can reach. On a node with several
+  network interfaces, set `spec.network.nodeIP` to that address, as
+  [Node IP](../installation/configuration.md#node-ip) describes.
+
+A joined controller whose etcd member is still a learner after 5 minutes
+prints `this node's etcd member is still a learner after 5m0s`. The usual cause
+is the same blocked port, for example when only some controllers reach the new
+one. Open the ports the warning names. The learner catches up without a new
+join.
 
 Mint join commands on a controller that runs this release. A join command
 minted by an earlier release carries no VIP. A controller that joins with it
@@ -317,8 +410,11 @@ To recover, re-run the same join command. The re-run reads the journal and
 checks it against the cluster's member list:
 
 - The recorded member is still listed: the join adopts it and finishes without
-  adding a second member. This works only from the address the journal
-  recorded. If the node would join at a different address, the join refuses
+  adding a second member. It first waits for the other controllers to reach
+  the member's peer port, as a fresh join does. If they cannot, and an
+  earlier run already saved this node's state, the join keeps the member and
+  stops. Open the ports, then re-run the join. This works only from the
+  address the journal recorded. If the node would join at a different address, the join refuses
   and tells you to remove the member.
 - A member list backed by quorum confirms that the recorded member is absent:
   the join proceeds as a fresh one.

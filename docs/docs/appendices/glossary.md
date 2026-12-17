@@ -8,6 +8,11 @@ This page defines the terms these pages use in a specific way, and the acronyms
 they use. Where a term has a page that explains it in context, the entry links
 to it.
 
+**Access proxy**: a service that signs people in through its own identity
+provider and forwards their `kubectl` requests to the API server. Its agent,
+the part that connects to the cluster, acts for each person by impersonation.
+See [Access through a proxy](../cluster-admin/hardening.md#access-through-a-proxy).
+
 **Airgap**: installing with no registry reachable. Stratum needs no separate
 mode for it, because the artifact carries its images.
 

@@ -70,6 +70,13 @@ is_allowed() {
     # A fixture table of candidate versions to accept and reject: its whole job
     # is to contain version literals that are deliberately not pins.
     tools/test-fences.sh) return 0 ;;
+    # The config-key table names the stratum release that first reads each key
+    # (v$(kubernetes_version)-stratum.N): a release tag, not a pin. It is written
+    # when that release is cut, so it is the pin on that day, and it has to stay
+    # what it is when the pin moves on. Scoped to the version check.
+    internal/cluster/configkeys.go)
+      [[ ${2:-} == version ]] && return 0
+      return 1 ;;
     # Go test files are test fixtures too (the exemption the header names): their
     # version literals are compare/upgrade test data — e.g. an upgrade preflight
     # needs a target version distinct from the cluster's, and a comparator needs

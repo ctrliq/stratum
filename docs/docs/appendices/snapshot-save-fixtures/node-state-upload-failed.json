@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "outcome": "incomplete",
+  "dir": "/var/backups/etcd",
+  "snapshot": {
+    "path": "/var/backups/etcd/x.db",
+    "name": "x.db"
+  },
+  "uploads": [
+    {
+      "artifact": "snapshot",
+      "bucket": "b",
+      "prefix": "snaps",
+      "key": "snaps/x.db",
+      "result": "succeeded"
+    },
+    {
+      "artifact": "node-state",
+      "bucket": "b",
+      "prefix": "snaps/node-state",
+      "key": "snaps/node-state/node-state-cp1--x.bundle",
+      "result": "failed",
+      "condition": "denied",
+      "reason": "the object store refused the request (access denied)"
+    }
+  ],
+  "nodeState": {
+    "result": "failed",
+    "path": "/var/backups/etcd/node-state/node-state-cp1--x.bundle",
+    "condition": "upload-failed",
+    "reason": "the node-state bundle was saved locally but not uploaded"
+  },
+  "failure": null,
+  "pruneWarnings": 0
+}

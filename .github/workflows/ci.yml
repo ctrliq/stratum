@@ -332,7 +332,12 @@ jobs:
             exit 0
           fi
           chmod +x dist/stratum
-          tools/inttest-run.sh "$CHECK_SCRIPT" && exit 0
+          # The check's ok and FAIL lines, on both streams, go to its record
+          # as well as to the log. pipefail keeps the check's status, not
+          # tee's, as the pipeline's.
+          set -o pipefail
+          record="$RUNNER_TEMP/$CHECK_NAME.log"
+          tools/inttest-run.sh "$CHECK_SCRIPT" 2>&1 | tee "$record" && exit 0
           # Quarantine: a check whose header carries
           # `# ske-inttest: flaky=until-YYYY-MM-DD`
           # gets one retry, annotated so the flake stays countable instead of
@@ -383,7 +388,19 @@ jobs:
             exit 1
           fi
           echo "::warning title=flaky::$CHECK_NAME failed; retrying once (quarantined $flaky)"
-          tools/inttest-run.sh "$CHECK_SCRIPT"
+          tools/inttest-run.sh "$CHECK_SCRIPT" 2>&1 | tee -a "$record"
+      - name: keep the check's record
+        # What the check proved on this commit, kept apart from the log: its
+        # ok and FAIL lines, downloadable as evidence for a release. One
+        # artifact per attempt: a re-run cannot reuse a name an earlier
+        # attempt uploaded, and a failed attempt's record stays beside the
+        # passing one rather than being replaced by it.
+        if: always() && matrix.pending == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: inttest-${{ matrix.name }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ matrix.name }}.log
+          if-no-files-found: ignore
 
   reproducible:
     # One cheap component per PR proves determinism without paying for a full

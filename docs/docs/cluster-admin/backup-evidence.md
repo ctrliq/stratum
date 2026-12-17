@@ -15,8 +15,9 @@ the values reported here are in the
 
 ## One read, three surfaces
 
-Every surface serves the same document from one bounded read, so the fields
-cannot drift between them. The engine resolves the policy itself
+Every surface serves the same rows from one bounded read, so the fields
+cannot drift between them. The CLI document adds one field, `schemaVersion`;
+the Go result and the MCP tool do not carry it. The engine resolves the policy itself
 (internal/backupevidence/policy.go); a consumer never re-derives which
 config file won.
 
@@ -35,6 +36,7 @@ The output is one JSON object. This excerpt shows its shape; the
 
 ```json
 {
+  "schemaVersion": 1,
   "policy": {
     "state": "configured",
     "intervalSeconds": 86400,
@@ -99,6 +101,7 @@ The top level:
 
 | Key | Go field | Holds |
 |---|---|---|
+| `schemaVersion` | none | `1`; the CLI document only, not the Go result or the MCP tool |
 | `policy` | `Policy` | the effective snapshot policy, every value with its provenance |
 | `node` | `Node` | the node the local half is scoped to |
 | `nodeUID` | `NodeUID` | immutable Kubernetes node UID; empty when unavailable |
@@ -301,6 +304,10 @@ the read tier; every existing tool and contract is unchanged. The read changes
 nothing on the node: it takes no locks, writes nothing, and returns no
 credentials, executable paths or raw storage errors — only typed conditions
 and what is unknown about them.
+
+The CLI document's `schemaVersion` is `1`. It changes only when a change
+breaks readers: a removed or renamed field, or a field whose meaning changes.
+New fields keep the number, so a reader ignores fields it does not know.
 
 ## Fixtures
 

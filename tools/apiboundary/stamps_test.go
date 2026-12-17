@@ -152,7 +152,7 @@ func TestLinkStampsReachTheRunningBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "-s", "-f", "Makefile", "-f", printFlags,
-		"guard-link-flags", "HOST_ARCH="+runtime.GOARCH, "VERSION=guard-release", "BUILD_ID=guard-build",
+		"guard-link-flags", "HOST_ARCH="+runtime.GOARCH, "VERSION=guard-release", "RELEASE_BUILD=yes", "BUILD_ID=guard-build",
 		"kubernetes_version=1.91.1", "etcd_version=3.91.2", "containerd_version=2.91.3", "runc_version=1.91.4")
 	cmd.Dir = moduleRoot
 	flags, err := cmd.CombinedOutput()
@@ -186,14 +186,27 @@ func TestLinkStampsReachTheRunningBinary(t *testing.T) {
 	// payload carries, so an override on the make command line reaches
 	// everything but these three. Their expectation is the image list's own
 	// version — which is the point: stamp and payload cannot disagree.
+	// The same holds for local-path, pause and busybox, and for envoy, which
+	// the binary reads from its embedded Cilium manifest. The dashboard image
+	// is built with the release, so it carries the release's version.
 	for name, want := range map[string]string{
 		"kubernetes": "1.91.1", "etcd": "3.91.2", "containerd": "2.91.3", "runc": "1.91.4",
 		"kube-vip": imageListVersion(t, "kube-vip"), "cilium": imageListVersion(t, "cilium"),
-		"coredns": imageListVersion(t, "coredns"),
+		"coredns":    imageListVersion(t, "coredns"),
+		"local-path": imageListVersion(t, "local-path-provisioner"), "pause": imageListVersion(t, "pause"),
+		"busybox": imageListVersion(t, "busybox"), "envoy": envoyVersion(t),
+		"dashboard": "guard-release",
 	} {
 		if got := components[name]; got != want {
 			t.Errorf("%s version = %q, want link stamp %q", name, got, want)
 		}
+	}
+	// The release-build stamp reaches it too: without it the binary would not
+	// answer for the release it is, and a rollback onto it would be refused.
+	cmd = exec.CommandContext(ctx, binary, "version", "--engine")
+	out, err = cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "guard-release" {
+		t.Errorf("engine release = %q, error %v; want guard-release", out, err)
 	}
 	cmd = exec.CommandContext(ctx, binary, "version", "--build")
 	out, err = cmd.CombinedOutput()
@@ -262,13 +275,22 @@ func imageListVersion(t *testing.T, image string) string {
 		if i := strings.LastIndex(tag, ":"); i >= 0 {
 			tag = tag[i+1:]
 		}
-		if image == "kube-vip" || image == "cilium" {
+		if image == "kube-vip" || image == "cilium" || image == "local-path-provisioner" {
 			tag = strings.TrimPrefix(tag, "v")
 		}
 		return tag
 	}
 	t.Fatalf("build/images.txt names no %s image", image)
 	return ""
+}
+
+// envoyVersion is the Envoy release the image list's cilium-envoy tag starts
+// with; the build number and commit after it name the image build.
+func envoyVersion(t *testing.T) string {
+	t.Helper()
+	tag := strings.TrimPrefix(imageListVersion(t, "cilium-envoy"), "v")
+	version, _, _ := strings.Cut(tag, "-")
+	return version
 }
 
 func TestPackageVarsUsesBuildSelectionAndConstantValues(t *testing.T) {

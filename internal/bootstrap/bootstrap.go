@@ -29,9 +29,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -40,6 +42,7 @@ import (
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/bootstrap/clusterinfo"
+	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -112,6 +115,42 @@ func transientDialError(err error) bool {
 		}
 	}
 	return isTimeout(err)
+}
+
+// A test swaps this for a network that drops the SYN.
+var clusterInfoDial = (&net.Dialer{}).DialContext
+
+// connectTimeoutError is a fetch that timed out before its TCP connection to addr came up.
+type connectTimeoutError struct {
+	addr string
+	err  error
+}
+
+func (e *connectTimeoutError) Error() string { return e.err.Error() }
+func (e *connectTimeoutError) Unwrap() error { return e.err }
+
+// FirewallHint names the dialed port when err looks like a firewall's reject or drop.
+// firewalld's reject reaches Linux as EHOSTUNREACH; a drop leaves the connect to time out.
+func FirewallHint(err error) string {
+	addr := ""
+	var ct *connectTimeoutError
+	var op *net.OpError
+	switch {
+	case errors.As(err, &ct):
+		addr = ct.addr
+	case errors.As(err, &op) && op.Op == "dial" && errors.Is(err, syscall.EHOSTUNREACH):
+		if op.Addr != nil {
+			addr = op.Addr.String()
+		}
+	default:
+		return ""
+	}
+	port := "the API server port"
+	if _, p, err := net.SplitHostPort(addr); err == nil {
+		port = p + "/tcp"
+	}
+	return fmt.Sprintf(`; a firewall on the control plane or between the nodes may be blocking %s, or the control plane is down: `+
+		`open the ports between nodes on both nodes (%s), then run the join again`, port, host.PortsBetweenNodesDocs)
 }
 
 func isTimeout(err error) bool {
@@ -202,7 +241,7 @@ func discoverClusterInfo(server, token string) (clusterinfo.Authenticated, error
 
 	reachDeadline := time.Now().Add(reachWaitTimeout)
 	unreachable := func(err error, attempts int) error {
-		return fmt.Errorf("%w (control plane still unreachable after %s, %d attempts)", err, reachWaitTimeout, attempts)
+		return fmt.Errorf("%w (control plane still unreachable after %s, %d attempts)%s", err, reachWaitTimeout, attempts, FirewallHint(err))
 	}
 	var deadline time.Time // the signature budget, from the first fetch that answers
 	var lastErr error      // the last transient failure, while there has been no answer
@@ -282,14 +321,32 @@ func fetchClusterInfoData(server string, timeout time.Duration) (map[string]stri
 	url := server + "/api/v1/namespaces/kube-public/configmaps/cluster-info"
 	client := &http.Client{
 		Timeout:   timeout,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, //nolint:gosec // INITIAL JOIN ONLY: no anchor exists yet, so the response is authenticated by its detached JWS and the token CA hash (DiscoverCA). An already-joined node has an anchor and uses FetchClusterCAVerified; this is the only unverified fetch in the tree.
+		Transport: &http.Transport{DialContext: clusterInfoDial, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, //nolint:gosec // INITIAL JOIN ONLY: no anchor exists yet, so the response is authenticated by its detached JWS and the token CA hash (DiscoverCA). An already-joined node has an anchor and uses FetchClusterCAVerified; this is the only unverified fetch in the tree.
 		// cluster-info is one fixed endpoint and should never redirect. Following
 		// one would let a server we have not yet authenticated steer this request
 		// to an arbitrary host or downgrade it to plaintext.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
+		return nil, fmt.Errorf("fetch cluster-info: %w", err)
+	}
+	// A client timeout reads the same for a dropped SYN and a slow server; the trace tells them apart.
+	var dialing atomic.Pointer[string]
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		ConnectStart: func(_, addr string) { dialing.Store(&addr) },
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				connected.Store(true)
+			}
+		},
+	}))
+	resp, err := client.Do(req)
+	if err != nil {
+		if addr := dialing.Load(); addr != nil && !connected.Load() && isTimeout(err) {
+			err = &connectTimeoutError{addr: *addr, err: err}
+		}
 		return nil, fmt.Errorf("fetch cluster-info: %w", err)
 	}
 	defer resp.Body.Close()
