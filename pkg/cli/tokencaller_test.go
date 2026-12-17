@@ -60,7 +60,7 @@ func stubTokenCaller(t *testing.T, callerUID string) (caller *fake.Clientset, ku
 }
 
 func runToken(args ...string) error {
-	cmd := newTokenCommand()
+	cmd := newTokenCommand(rootConfig{})
 	cmd.SetArgs(args)
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true
 	return cmd.ExecuteContext(context.Background())

@@ -97,8 +97,58 @@ func TestNodeRegisteredTaskPrintsTheHintOnceRegistered(t *testing.T) {
 		if n := strings.Count(string(out), "stratum: dashboard: https://10.0.0.5:30443\n"); n != want || labels() != int32(want) {
 			t.Errorf("registers=%v: hint printed %d times with %d labels, want %d: %s", registers, n, labels(), want, out)
 		}
-		if registers && strings.Index(string(out), "dashboard:") < strings.Index(string(out), "labeling it control-plane") {
+		if registers && strings.Index(string(out), "dashboard:") < strings.Index(string(out), "the control plane is up") {
 			t.Errorf("hint printed before the node was labelled: %s", out)
 		}
+		if strings.Contains(string(out), "keeps running in this terminal") {
+			t.Errorf("registers=%v: the terminal note was printed to a pipe: %s", registers, out)
+		}
+	}
+}
+
+// TestNodeRegisteredTaskEndsWithTheTerminalNote pins that, in a terminal, `up`
+// ends with the note that it keeps running there and how to hand it to
+// systemd, after the dashboard lines and an importer's next steps.
+func TestNodeRegisteredTaskEndsWithTheTerminalNote(t *testing.T) {
+	origTerminal := stderrIsTerminal
+	stderrIsTerminal = func() bool { return true }
+	t.Cleanup(func() { stderrIsTerminal = origTerminal })
+	NextSteps = func() []string { return []string{"next: an importer's step"} }
+	t.Cleanup(func() { NextSteps = nil })
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origErr := os.Stderr
+	os.Stderr = w
+	const budget = 100 * time.Millisecond
+	stubNodeTask(t, 10*time.Millisecond, budget, "cp1",
+		func(context.Context, string) bool { return true })
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		g := newRunGroup(ctx)
+		g.add("node registration", func(ctx context.Context) {
+			nodeRegisteredTask(ctx, &NodeState{Hostname: "cp1"}, []string{"dashboard: https://10.0.0.5:30443"})
+		})
+		time.Sleep(3 * budget)
+		synctest.Wait()
+		cancel()
+		g.wait()
+	})
+	os.Stderr = origErr
+	w.Close()
+	out, err := io.ReadAll(r)
+	r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dash := strings.Index(string(out), "stratum: dashboard:")
+	next := strings.Index(string(out), "stratum: next: an importer's step\n")
+	note := strings.Index(string(out), "stratum: Stratum keeps running in this terminal.")
+	if dash < 0 || next < dash || note < next {
+		t.Errorf("want the dashboard lines, then the importer's next steps, then the terminal note:\n%s", out)
+	}
+	if !strings.Contains(string(out), "press Ctrl-C, then run: sudo systemctl start stratum\n") {
+		t.Errorf("the terminal note does not end with the systemd command:\n%s", out)
 	}
 }
