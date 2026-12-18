@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
+
+	"github.com/ctrliq/stratum/internal/flock"
 )
 
 // startLockRetryWindow bounds how long AcquireStartLock waits out a holder
@@ -42,7 +43,7 @@ func AcquireStartLock(path string) (func(), error) {
 	}
 	if err := flockRetrying(f); err != nil {
 		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		if errors.Is(err, flock.ErrWouldBlock) {
 			return nil, fmt.Errorf("another `stratum up` is already starting or running on this node (it holds %s). Only one node start may run at a time — stop the other invocation or wait for it to finish, then retry", path)
 		}
 		return nil, fmt.Errorf("acquire node-start lock %s: %w", path, err)
@@ -72,8 +73,8 @@ func AcquireStartLockChecked(path string, check func() error) (func(), error) {
 func flockRetrying(f *os.File) error {
 	deadline := time.Now().Add(startLockRetryWindow)
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if !errors.Is(err, syscall.EWOULDBLOCK) || !time.Now().Before(deadline) {
+		err := flock.TryLock(f)
+		if !errors.Is(err, flock.ErrWouldBlock) || !time.Now().Before(deadline) {
 			return err
 		}
 		time.Sleep(startLockRetryInterval)

@@ -20,6 +20,7 @@ import (
 
 	"github.com/ctrliq/stratum/internal/cluster"
 	"github.com/ctrliq/stratum/internal/etcdsnap"
+	"github.com/ctrliq/stratum/internal/fileowner"
 	"github.com/ctrliq/stratum/internal/ha"
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/interrupt"
@@ -496,8 +497,8 @@ func openSnapshotDir(dir string) (_ *os.Root, err error) {
 		return nil, fmt.Errorf("snapshot dir %s is writable by group or others (%04o); chmod it to 0700 or pick another spec.snapshots.dir", dir, fi.Mode().Perm())
 	}
 	// The owner can swap files in a dir whatever its mode.
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid != geteuid() {
-		return nil, fmt.Errorf("snapshot dir %s is owned by uid %d, not by the user running restore (uid %d)", dir, st.Uid, geteuid())
+	if uid, ok := fileowner.UID(fi); !ok || uid != geteuid() {
+		return nil, fmt.Errorf("snapshot dir %s is owned by uid %d, not by the user running restore (uid %d)", dir, uid, geteuid())
 	}
 	return root, nil
 }
