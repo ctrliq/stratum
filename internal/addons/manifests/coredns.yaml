@@ -79,6 +79,8 @@ spec:
         k8s-app: kube-dns
     spec:
       serviceAccountName: coredns
+      nodeSelector:
+        kubernetes.io/os: linux
       # Critical priority is what protects CoreDNS under DiskPressure: the
       # kubelet refuses node-pressure eviction of critical pods, even once
       # lower-priority pods are gone, and still admits them.

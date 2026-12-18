@@ -131,7 +131,7 @@ export function startNodeShell(node, image, { onPod, onReady, onError }) {
       template: {
         metadata: { labels: { app: 'stratum-node-shell', [NODE_SHELL_NODE_LABEL]: node } },
         spec: {
-          nodeName: node, hostPID: true, restartPolicy: 'Never',
+          nodeName: node, nodeSelector: { 'kubernetes.io/os': 'linux' }, hostPID: true, restartPolicy: 'Never',
           // The kubelet bounds active execution from the pod's start time,
           // independently of the tab. The deadline does not delete the Pod
           // object. The server gate reads the template's name prefix and
