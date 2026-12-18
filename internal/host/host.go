@@ -555,35 +555,48 @@ func sysctlError(args []string, out string, err error) error {
 	return fmt.Errorf("sysctl %s: %w: %s", strings.Join(args, " "), err, out)
 }
 
-// applySysctls loads the sysctl configuration. `sysctl --system` is the right
-// call, since it applies every file in order and an operator's later file
-// still wins. BusyBox's sysctl has no --system, though -- the integration
-// harness has it, and so do some minimal hosts -- and there nothing stratum
-// wrote ever reached the kernel, with only a warning to show for it.
-// So when --system is not supported, stratum's own files are loaded
-// directly, which both implementations support.
+// applySysctls loads stratum's own sysctl files, and only those, with
+// `sysctl -p`, which procps and BusyBox both support. The host's own files
+// were applied at boot. Applying them again, as `sysctl --system` does, would
+// undo settings other components made at runtime: procps applies
+// /etc/sysctl.conf after every drop-in, so a host that sets
+// net.ipv4.conf.all.rp_filter there would take back the 0 Cilium needs on
+// every start.
 //
-// Only then. procps exits non-zero when one key fails (a bridge key before
-// br_netfilter loads) having still applied every file in order; loading ours
-// again on top would beat an operator's later file.
+// The profile's file goes first and stratum's own last, the order their names
+// sort in at boot, so where a profile's key reaches one of stratum's (a glob
+// Validate cannot see through), stratum's value wins on a start as at boot.
+//
+// Every file is attempted. procps exits non-zero when one key fails (a bridge
+// key before br_netfilter loads) having still applied the rest of that file.
+// The error names each file that failed.
 func applySysctls(profileFile string) error {
-	out, err := runSysctl("--system")
-	if err == nil {
-		return nil
-	}
-	if !strings.Contains(out, "unrecognized option") {
-		return sysctlError([]string{"--system"}, out, err)
-	}
-	files := []string{version.SysctlConf}
+	var files []string
 	if profileFile != "" {
 		files = append(files, profileFile)
 	}
+	files = append(files, version.SysctlConf)
+	var errs []error
 	for _, f := range files {
-		if pout, perr := runSysctl("-p", f); perr != nil {
-			return fmt.Errorf("this sysctl has no --system, and loading %s directly failed: %w", f, sysctlError([]string{"-p", f}, pout, perr))
+		args := []string{"-p", f}
+		if out, err := runSysctl(args...); err != nil {
+			errs = append(errs, sysctlError(args, out, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// sysctlFailure decides what a failed applySysctls does to the start: under
+// a profile with sysctls it stops the start, since the kubelet may refuse to
+// run until they apply; otherwise it returns a warning to print.
+func sysctlFailure(profileName, profileFile string, err error) (fatal error, warning string) {
+	if err == nil {
+		return nil, ""
+	}
+	if profileFile != "" {
+		return fmt.Errorf("applying stratum's sysctl files failed under the %s profile: %w (the kubelet may refuse to start until the profile's sysctls apply)", profileName, err), ""
+	}
+	return nil, fmt.Sprintf("applying stratum's sysctl files failed: %v (ip_forward/bridge-nf may be off — pod networking can break)", err)
 }
 
 // PrereqOptions are the node settings host preparation depends on.
@@ -651,15 +664,17 @@ func Prereqs(o PrereqOptions) error {
 			return err
 		}
 	}
-	if err := applySysctls(profileFile); err != nil {
-		if profileFile != "" {
-			return fmt.Errorf("sysctl --system failed under the %s profile: %w (the kubelet may refuse to start until the profile's sysctls apply)", o.Profile.Name, err)
-		}
-		fmt.Printf("  WARN: sysctl --system failed: %v (ip_forward/bridge-nf may be off — pod networking can break)\n", err)
+	fatal, warning := sysctlFailure(o.Profile.Name, profileFile, applySysctls(profileFile))
+	if fatal != nil {
+		return fatal
 	}
-	// After the sysctls: sysctl --system sets
-	// kernel.apparmor_restrict_unprivileged_unconfined from the host's own
-	// sysctl.d files, and that setting decides whether runc needs the profile.
+	if warning != "" {
+		fmt.Printf("  WARN: %s\n", warning)
+	}
+	// After the sysctls, so the profile's own settings are live before the
+	// AppArmor decision. kernel.apparmor_restrict_unprivileged_unconfined,
+	// which decides whether runc needs the profile, comes from the host's own
+	// files, applied at boot.
 	if err := apparmor.Ensure(os.Stdout); err != nil {
 		return err
 	}

@@ -115,7 +115,7 @@ func TestUninstallTargetsCoverTheFootprint(t *testing.T) {
 // file and both sysctl files, whose torn state breaks pod networking or the
 // kubelet's protectKernelDefaults boot gate after a crash. A source pin,
 // because Prereqs runs its whole host stack (the cgroup-v2 floor check, the
-// SELinux mode probe, a real sysctl --system) before the writes, which no
+// SELinux mode probe, a real sysctl) before the writes, which no
 // external test can stand in for: it reads host.go the way
 // TestCertRenewJitterAddsNoLockOrLease reads run.go. Three properties:
 //
@@ -157,10 +157,9 @@ func TestPrereqsWritesTheBootCriticalFilesThroughTheAtomicWriter(t *testing.T) {
 	}
 }
 
-// Prereqs gives runc its AppArmor profile only after sysctl --system, which
-// sets kernel.apparmor_restrict_unprivileged_unconfined from the host's own
-// sysctl.d files: decided before it, a start reads the value an operator set
-// by hand, and leaves runc without the profile the host's files require.
+// Prereqs gives runc its AppArmor profile only after it applies stratum's
+// sysctl files, so the AppArmor decision reads the kernel with the node's
+// own settings, the profile's included, already live.
 func TestPrereqsLoadsTheAppArmorProfileAfterTheSysctls(t *testing.T) {
 	src, err := os.ReadFile("host.go")
 	if err != nil {

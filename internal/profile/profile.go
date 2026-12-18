@@ -223,7 +223,13 @@ func (p Profile) Validate() error {
 			return fmt.Errorf("profile %q: sysctl %q must be key=value", p.Name, line)
 		}
 		if EngineOwnsSysctl(k) {
-			return fmt.Errorf("profile %q: sysctl %q is one the engine sets in 99-stratum.conf, which sysctl --system applies after the profile's drop-in", p.Name, line)
+			return fmt.Errorf("profile %q: sysctl %q is one the engine sets in 99-stratum.conf; the two files must not set the same key", p.Name, line)
+		}
+		if OddSysctlKey(k) {
+			return fmt.Errorf("profile %q: sysctl %q has a path part that is empty, starts with a dot or holds a backslash, which no kernel sysctl name has", p.Name, line)
+		}
+		if CiliumOwnsSysctl(k) {
+			return fmt.Errorf("profile %q: sysctl %q sets, or can match, a reverse-path filter Cilium sets to 0 in its own drop-in, which a start would take back; set net.ipv4.conf.default.rp_filter in the profile, and a host's own interfaces in the host's sysctl files", p.Name, line)
 		}
 	}
 	return nil
@@ -339,8 +345,9 @@ var engineKubeletKeys = map[string]bool{
 func EngineOwnsKubeletKey(key string) bool { return engineKubeletKeys[key] }
 
 // engineSysctls are the keys the engine sets in its own sysctl drop-in,
-// 99-stratum.conf. A profile's drop-in sorts before it, so the engine's value
-// would win over the profile's.
+// 99-stratum.conf. A profile's drop-in is a second file applied with it, so
+// the two must not set the same key; where a glob reaches one anyway, the
+// engine's file, applied last, wins.
 var engineSysctls = map[string]bool{
 	"fs.inotify.max_user_instances":       true,
 	"fs.inotify.max_user_watches":         true,
@@ -356,6 +363,134 @@ var engineSysctls = map[string]bool{
 func EngineOwnsSysctl(key string) bool {
 	key = strings.TrimPrefix(strings.TrimSpace(key), "-")
 	return engineSysctls[strings.ReplaceAll(strings.TrimSpace(key), "/", ".")]
+}
+
+// sysctlPath is key as procps reads it, as a path under /proc/sys: leading
+// "-"s dropped, and a dotted key's dots and slashes swapped.
+func sysctlPath(key string) string {
+	key = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(key), "-"))
+	if i := strings.IndexAny(key, "./"); i >= 0 && key[i] == '.' {
+		key = strings.NewReplacer(".", "/", "/", ".").Replace(key)
+	}
+	return key
+}
+
+// OddSysctlKey reports whether key has a path part that is empty, starts with
+// a dot or holds a backslash. No kernel sysctl name has one, and a glob or
+// escape in such a part can reach a key outside the one it seems to name.
+func OddSysctlKey(key string) bool {
+	for _, part := range strings.Split(sysctlPath(key), "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.Contains(part, `\`) {
+			return true
+		}
+	}
+	return false
+}
+
+// CiliumOwnsSysctl reports whether key can set a reverse-path filter Cilium
+// sets to 0 in its own drop-in: net.ipv4.conf.<iface>.rp_filter for all, an
+// lxc* or cilium_* interface. A profile file applied after Cilium's would
+// take that 0 back and break pod networking. Each path part is a glob pattern
+// (*, ?, [...], POSIX classes). The key is read as procps reads it, and as
+// BusyBox does, with every dot a separator. An odd key (OddSysctlKey) counts.
+func CiliumOwnsSysctl(key string) bool {
+	if OddSysctlKey(key) {
+		return true
+	}
+	p := sysctlPath(key)
+	return ciliumRPFilter(strings.Split(p, "/")) || ciliumRPFilter(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '.' }))
+}
+
+func ciliumRPFilter(parts []string) bool {
+	if len(parts) != 5 {
+		return false
+	}
+	for i, want := range []string{"net", "ipv4", "conf", "", "rp_filter"} {
+		if i != 3 && !globMatches(parts[i], want) {
+			return false
+		}
+	}
+	return ciliumInterface(parts[3])
+}
+
+// ciliumInterface reports whether the glob pattern iface can match all, or
+// an interface named lxc* or cilium_*. A pattern whose literal start is
+// compatible with lxc or cilium_ counts.
+func ciliumInterface(iface string) bool {
+	if globMatches(iface, "all") {
+		return true
+	}
+	for _, prefix := range []string{"lxc", "cilium_"} {
+		if globReachesPrefix(iface, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// globReachesPrefix reports whether the glob pattern p can match some name
+// that starts with prefix. It walks p one element at a time against prefix:
+// a '*' can take the rest of it, and a bracket class is tested against the
+// prefix's character. A class that is not closed counts as a match.
+func globReachesPrefix(p, prefix string) bool {
+	for _, c := range prefix {
+		if p == "" {
+			return false
+		}
+		switch p[0] {
+		case '*':
+			return true
+		case '?':
+			p = p[1:]
+		case '[':
+			end := classEnd(p)
+			if end < 0 {
+				return true
+			}
+			if !globMatches(p[:end], string(c)) {
+				return false
+			}
+			p = p[end:]
+		default:
+			r, size := utf8.DecodeRuneInString(p)
+			if r != c {
+				return false
+			}
+			p = p[size:]
+		}
+	}
+	return true
+}
+
+// classEnd returns the index just past the ']' that closes the bracket class
+// p starts with, as path.Match reads it, or -1 when the class is not closed.
+func classEnd(p string) int {
+	i := 1
+	if i < len(p) && (p[i] == '^' || p[i] == '!') {
+		i++
+	}
+	for first := true; i < len(p); first = false {
+		if p[i] == ']' && !first {
+			return i + 1
+		}
+		if p[i] == '\\' {
+			i++
+		}
+		i++
+	}
+	return -1
+}
+
+// globMatches reports whether the glob pattern p can match s. A pattern that
+// is not well formed, or uses a bracket class path.Match does not read (a
+// POSIX class such as [[:alpha:]], an equivalence or collating class), counts
+// as a match, so a key that cannot be read is refused rather than let through.
+func globMatches(p, s string) bool {
+	if strings.Contains(p, "[:") || strings.Contains(p, "[=") || strings.Contains(p, "[.") {
+		return true
+	}
+	ok, err := path.Match(strings.ReplaceAll(p, "[!", "[^"), s)
+	return ok || err != nil
 }
 
 // EngineOwnsConfigName reports whether name is a file or directory the

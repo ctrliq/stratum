@@ -365,7 +365,7 @@ func TestEnsureFailsWhenTheParserDoes(t *testing.T) {
 		h.parseErr = parseErr
 		var out bytes.Buffer
 		err := Ensure(&out)
-		if !errors.Is(err, parseErr) || !strings.Contains(err.Error(), "/etc/sysctl.d") || out.Len() != 0 {
+		if !errors.Is(err, parseErr) || !strings.Contains(err.Error(), "/etc/sysctl.d") || !strings.Contains(err.Error(), "sysctl -p") || out.Len() != 0 {
 			t.Errorf("Ensure() with a parser failing with %q = %v, printed %q; want the parser's error with the remedy, and no warning that it loaded", parseErr, err, out.String())
 		}
 	}
