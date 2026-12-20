@@ -1355,6 +1355,25 @@ spec:
         volumeMounts:
           - name: cni-path
             mountPath: /host/opt/cni/bin # .Values.cni.install
+      - command:
+        - sh
+        - -ec
+        - for f in -4 -6; do ip "$f" rule show >/dev/null 2>&1 || continue; ip "$f" rule
+          show | grep -q "^8:.*fwmark 0x200/0xf00 iif lo lookup main" || ip "$f" rule add
+          priority 8 iif lo fwmark 0x200/0xf00 lookup main; done
+        image: __STRATUM_REGISTRY__/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+        imagePullPolicy: IfNotPresent
+        name: proxy-source-check
+        securityContext:
+          capabilities:
+            add:
+            - NET_ADMIN
+            drop:
+            - ALL
+          seLinuxOptions:
+            level: s0
+            type: spc_t
+        terminationMessagePolicy: FallbackToLogsOnError
       restartPolicy: Always
       priorityClassName: system-node-critical
       serviceAccountName: "cilium"

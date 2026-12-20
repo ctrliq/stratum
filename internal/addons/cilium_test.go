@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -134,6 +135,33 @@ func TestCiliumAgentsRestartOneNodeAtATime(t *testing.T) {
 		t.Errorf("the cilium DaemonSet's maxUnavailable is %v, want 1 "+
 			"(regenerate with updateStrategy.rollingUpdate.maxUnavailable=1)", v)
 	}
+}
+
+func TestCiliumAgentAddsTheProxySourceCheckRule(t *testing.T) {
+	ds := findObject(t, decodeAll(t, ciliumKPRTrueYAML), "DaemonSet", "cilium")
+	inits, _, err := unstructured.NestedSlice(ds.Object, "spec", "template", "spec", "initContainers")
+	if err != nil {
+		t.Fatalf("read the cilium DaemonSet's init containers: %v", err)
+	}
+	for _, c := range inits {
+		m, _ := c.(map[string]any)
+		if name, _, _ := unstructured.NestedString(m, "name"); name != "proxy-source-check" {
+			continue
+		}
+		command, _, _ := unstructured.NestedStringSlice(m, "command")
+		script := strings.Join(command, " ")
+		for _, want := range []string{"-4 -6", "rule add priority 8 iif lo fwmark 0x200/0xf00 lookup main"} {
+			if !strings.Contains(script, want) {
+				t.Errorf("proxy-source-check command %q does not contain %q", script, want)
+			}
+		}
+		caps, _, _ := unstructured.NestedStringSlice(m, "securityContext", "capabilities", "add")
+		if !slices.Contains(caps, "NET_ADMIN") {
+			t.Errorf("proxy-source-check adds capabilities %v, want NET_ADMIN to add a policy rule", caps)
+		}
+		return
+	}
+	t.Fatal("the cilium DaemonSet has no proxy-source-check init container (regenerate with tools/gen-cilium-manifest.sh)")
 }
 
 func TestCiliumAgentCanElectL2Announcers(t *testing.T) {
