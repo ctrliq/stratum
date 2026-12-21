@@ -93,9 +93,14 @@ the replacement, and step 9 on both.
 
     - Install the Stratum release the cluster runs, at
       `/usr/local/bin/stratum`. Do not start it.
+    - If the surviving controllers have an `/etc/stratum/config.yaml`, copy
+      one to the replacement at the same path. Then change only the settings
+      that belong to this machine. The join refuses a `spec.network.cilium`
+      block that differs from the cluster's, and a cluster domain, pod CIDR
+      or service CIDR other than the cluster's.
     - On a cluster that announces the VIP over BGP, or one whose VIP belongs
-      on a different interface on this machine, write `spec.vip` to
-      `/etc/stratum/config.yaml` as
+      on a different interface on this machine, set `spec.vip` in that file
+      as
       [Growing to three controllers](high-availability.md#growing-to-three-controllers)
       describes. Otherwise the join takes the VIP from the cluster.
     - Open ports 6443 and 2379-2380 to the other controllers in the machine's
@@ -200,8 +205,14 @@ This prints `ok`.
   a firewall blocks port 2380 between the controllers. Open the ports from
   step 5, then re-run the join.
 - `holds etcd data or residue; refusing to overwrite its data or trust material`:
-  the replacement machine was a cluster member before. Run
-  `sudo /usr/local/bin/stratum uninstall --yes` on it, then re-run the join.
+  the replacement machine was a cluster member before. On a healthy
+  controller, list the members with
+  `/usr/local/bin/stratum etcdctl member list -w table`. If the
+  replacement's earlier member is still listed, remove it with
+  `/usr/local/bin/stratum etcdctl member remove <ID>`. Then run
+  `sudo /usr/local/bin/stratum uninstall --yes` on the replacement, and
+  re-run the join. Uninstalling clears the machine's own data but does not
+  change the cluster's membership.
 - A join that stops part way, or whose machine restarts during it, resumes
   when you re-run the same command. See
   [When a join is interrupted](high-availability.md#when-a-join-is-interrupted).
