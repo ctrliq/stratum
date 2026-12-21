@@ -29,7 +29,8 @@
 #
 # extraInitContainers adds proxy-source-check, which puts one policy rule on
 # the node before the agent starts: `iif lo fwmark 0x200/0xf00 lookup main`,
-# at priority 8, for IPv4 and, where the kernel has it, IPv6. Cilium sends a
+# at priority 8, for IPv4 and, where the kernel has IPv6, IPv6; a failure to
+# list or add either fails the init container. Cilium sends a
 # packet it redirects to its DNS or Envoy proxy through its own rule 9
 # (fwmark 0x200/0xf00 lookup 2004), a table in which every address is local.
 # The kernel checks a packet's source before delivering it, with the lookup
@@ -71,7 +72,7 @@ OUT=internal/addons/manifests/cilium-kpr-true.yaml
 AGENT_IMAGE=$(grep -E '^quay\.io/cilium/cilium:v[^@]+@sha256:' build/images.txt)
 [[ $AGENT_IMAGE == "quay.io/cilium/cilium:v$VER@"* ]] || { echo "gen-cilium-manifest: build/images.txt has no quay.io/cilium/cilium:v$VER line with a digest" >&2; exit 1; }
 # shellcheck disable=SC2016  # expanded by the init container's shell, not here
-PROXY_SOURCE_CHECK='for f in -4 -6; do ip "$f" rule show >/dev/null 2>&1 || continue; ip "$f" rule show | grep -q "^8:.*fwmark 0x200/0xf00 iif lo lookup main" || ip "$f" rule add priority 8 iif lo fwmark 0x200/0xf00 lookup main; done'
+PROXY_SOURCE_CHECK='add() { rules=$(ip "$1" rule show); case $rules in *"8:"*"from all fwmark 0x200/0xf00 iif lo lookup main"*) ;; *) ip "$1" rule add priority 8 iif lo fwmark 0x200/0xf00 lookup main ;; esac; }; add -4; if [ -d /proc/sys/net/ipv6 ]; then add -6; fi'
 INIT_CONTAINERS=$(jq -cn --arg image "$AGENT_IMAGE" --arg script "$PROXY_SOURCE_CHECK" '[{
   name: "proxy-source-check",
   image: $image,

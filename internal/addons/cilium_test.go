@@ -150,7 +150,7 @@ func TestCiliumAgentAddsTheProxySourceCheckRule(t *testing.T) {
 		}
 		command, _, _ := unstructured.NestedStringSlice(m, "command")
 		script := strings.Join(command, " ")
-		for _, want := range []string{"-4 -6", "rule add priority 8 iif lo fwmark 0x200/0xf00 lookup main"} {
+		for _, want := range []string{"add -4", "/proc/sys/net/ipv6", "add -6", "rule add priority 8 iif lo fwmark 0x200/0xf00 lookup main"} {
 			if !strings.Contains(script, want) {
 				t.Errorf("proxy-source-check command %q does not contain %q", script, want)
 			}

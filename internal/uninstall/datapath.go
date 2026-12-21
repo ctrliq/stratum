@@ -705,8 +705,12 @@ func removeCiliumTCFilters(fx *hostEffects) error {
 // Cilium agent's proxy-source-check init container adds.
 var proxySourceRule = regexp.MustCompile(`^8:\s+from all fwmark 0x200/0xf00 iif lo lookup main\s*$`)
 
+// noIPv6Family is what ip prints when the kernel has no IPv6.
+const noIPv6Family = "Address family not supported by protocol"
+
 // removeProxySourceRule deletes the rule proxySourceRule matches, for IPv4
-// and IPv6. A kernel without IPv6 cannot list IPv6 rules and so has none.
+// and IPv6. A kernel without IPv6 refuses to list IPv6 rules with
+// noIPv6Family and so has none; any other listing failure is reported.
 func removeProxySourceRule(fx *hostEffects) error {
 	if fx.runCmd == nil {
 		return unsetEffect("runCmd")
@@ -718,7 +722,7 @@ func removeProxySourceRule(fx *hostEffects) error {
 			if errors.Is(err, errCommandTimeout) {
 				return errors.Join(append(errs, err)...)
 			}
-			if family == "-4" {
+			if family != "-6" || !strings.Contains(err.Error(), noIPv6Family) {
 				errs = append(errs, err)
 			}
 			continue

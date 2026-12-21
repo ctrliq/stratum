@@ -395,6 +395,19 @@ func TestRemoveProxySourceRuleWithoutIPv6(t *testing.T) {
 	}
 }
 
+func TestRemoveProxySourceRuleReportsAFailedIPv6Listing(t *testing.T) {
+	fx := &hostEffects{}
+	fx.runCmd = func(_, _ string, args ...string) ([]byte, error) {
+		if args[0] == "-6" {
+			return nil, errors.New("Operation not permitted")
+		}
+		return []byte("100:\tfrom all lookup local\n"), nil
+	}
+	if err := removeProxySourceRule(fx); err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
+		t.Fatalf("err = %v, want the failed IPv6 listing", err)
+	}
+}
+
 func TestRemoveProxySourceRuleReportsAFailedListing(t *testing.T) {
 	fx := &hostEffects{}
 	fx.runCmd = func(string, string, ...string) ([]byte, error) { return nil, errors.New("Operation not permitted") }

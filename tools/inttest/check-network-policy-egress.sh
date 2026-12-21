@@ -17,6 +17,11 @@
 # to learn the address the name resolves to. Each rule opens its destination
 # for the pod it selects and nothing else. Hubble is off, and the Cilium
 # agent's monitor still reports each refused packet as a policy drop.
+#
+# The name rule then holds with net.ipv4.conf.all.src_valid_mark=1, which
+# VPN clients such as wg-quick set: the policy rule the Cilium agent's
+# proxy-source-check init container adds keeps the DNS proxy receiving the
+# lookups it is sent.
 . "$(dirname "$0")/harness-ha.sh"
 trap finish EXIT
 
@@ -194,6 +199,15 @@ expect_reaches "the name rule lets by-name reach $NAMED" by-name "http://$NAMED:
 expect_refused "the name rule leaves $OTHER refused to by-name" by-name "http://$OTHER:8080/"
 expect_refused "the name rule leaves $ADDR_HOST refused to by-name by address" by-name "http://$ADDR_HOST:8080/"
 expect_refused "the name rule opens nothing for by-address" by-address "http://$NAMED:8080/"
+
+if on cp1 "ip -4 rule show" | grep -q '^8:.*fwmark 0x200/0xf00 iif lo lookup main'; then
+  pass "the Cilium agent added the proxy source-check rule"
+else
+  fail "no proxy source-check rule: $(on cp1 'ip -4 rule show' | head -5)"
+fi
+on cp1 "sysctl -qw net.ipv4.conf.all.src_valid_mark=1"
+expect_reaches "with src_valid_mark=1, the name rule still lets by-name reach $NAMED through the DNS proxy" by-name "http://$NAMED:8080/"
+on cp1 "sysctl -qw net.ipv4.conf.all.src_valid_mark=0"
 
 # Cilium enforces a Kubernetes NetworkPolicy too, so the export must hold one.
 # This one selects no pod, so it changes no traffic.
