@@ -188,6 +188,40 @@ func TestRunNetworkManagerSeparatesStderr(t *testing.T) {
 	}
 }
 
+func TestDefaultRouteInterface(t *testing.T) {
+	const header = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+	for _, tc := range []struct {
+		name, table, want string
+	}{
+		{"Rocky 10 node", nmFixture(t, "rocky10-proc-net-route.txt"), "enp0s4"},
+		// A more specific route toward 8.8.8.8 must not stand in for the default route.
+		{"specific route through another interface", header +
+			"eth1\t00000808\t0101A8C0\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0\n" +
+			"eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n", "eth0"},
+		{"lowest metric wins", header +
+			"eth1\t00000000\t0101A8C0\t0003\t0\t0\t200\t00000000\t0\t0\t0\n" +
+			"eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n", "eth0"},
+		{"route that is not up", header +
+			"eth1\t00000000\t0101A8C0\t0002\t0\t0\t0\t00000000\t0\t0\t0\n" +
+			"eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n", "eth0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := defaultRouteIn(tc.table); err != nil || got != tc.want {
+				t.Fatalf("defaultRouteIn() = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := defaultRouteIn(header + "eth0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0\n"); err == nil {
+		t.Fatal("no default route: got no error")
+	}
+	old := procNetRoute
+	t.Cleanup(func() { procNetRoute = old })
+	procNetRoute = filepath.Join("testdata", "networkmanager", "rocky10-proc-net-route.txt")
+	if got, err := defaultRouteInterface(); err != nil || got != "enp0s4" {
+		t.Fatalf("defaultRouteInterface() = %q, %v, want enp0s4", got, err)
+	}
+}
+
 func TestIgnoresCarrier(t *testing.T) {
 	section := func(name string, lines ...string) string {
 		return "[" + name + "]\n" + strings.Join(lines, "\n") + "\n\n"

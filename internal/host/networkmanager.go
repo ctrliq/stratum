@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"net/netip"
+	"os"
 	"os/exec"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,18 +38,42 @@ var runNetworkManager = func(bin string, args ...string) (string, string, int) {
 	}
 }
 
-// shortcut: kube-vip reads the route itself; read the route table if a src on another NIC shows up.
+var procNetRoute = "/proc/net/route"
+
 var defaultRouteInterface = func() (string, error) {
-	ip, err := detectIPv4()
+	b, err := os.ReadFile(procNetRoute)
 	if err != nil {
 		return "", err
 	}
-	a, err := netip.ParseAddr(ip)
-	if err != nil {
-		return "", err
+	return defaultRouteIn(string(b))
+}
+
+// defaultRouteIn returns the interface of the IPv4 default route with the lowest metric, the one
+// the kernel uses and kube-vip picks.
+func defaultRouteIn(table string) (string, error) {
+	best, bestMetric := "", -1
+	for line := range strings.SplitSeq(table, "\n") {
+		// Iface Destination Gateway Flags RefCnt Use Metric Mask ...
+		f := strings.Fields(line)
+		if len(f) < 8 || f[1] != "00000000" || f[7] != "00000000" {
+			continue
+		}
+		flags, err := strconv.ParseUint(f[3], 16, 32)
+		if err != nil || flags&0x1 == 0 { // RTF_UP
+			continue
+		}
+		metric, err := strconv.Atoi(f[6])
+		if err != nil {
+			continue
+		}
+		if bestMetric < 0 || metric < bestMetric {
+			best, bestMetric = f[0], metric
+		}
 	}
-	name, _, err := nodeIPInterface(a)
-	return name, err
+	if best == "" {
+		return "", errors.New("no IPv4 default route")
+	}
+	return best, nil
 }
 
 // WarnNetworkManagerCarrier warns when the VIP interface ("" for the default) lacks ignore-carrier.
