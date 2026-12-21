@@ -20,14 +20,12 @@ func nmFixture(t *testing.T, name string) string {
 }
 
 type nmHost struct {
-	running      string
-	runningRC    int
-	runningErr   string
 	state        string
 	stateRC      int
 	stateErr     string
 	cfg          string
 	cfgRC        int
+	cfgErr       string
 	defaultIface string
 	defaultErr   error
 	block        chan struct{}
@@ -37,7 +35,7 @@ type nmHost struct {
 // newNMHost warns: NetworkManager runs, a connection is active, and the config is Rocky 9 stock.
 func newNMHost(t *testing.T) *nmHost {
 	t.Helper()
-	return &nmHost{running: "running", state: "100 (connected)", cfg: nmFixture(t, "rocky9-stock.txt"), defaultIface: "eth0"}
+	return &nmHost{state: "100 (connected)", cfg: nmFixture(t, "rocky9-stock.txt"), defaultIface: "eth0"}
 }
 
 func (h *nmHost) run(bin string, args ...string) (string, string, int) {
@@ -45,13 +43,11 @@ func (h *nmHost) run(bin string, args ...string) (string, string, int) {
 		<-h.block
 	}
 	switch cmd := bin + " " + strings.Join(args, " "); {
-	case cmd == "nmcli -t -f RUNNING general":
-		return h.running, h.runningErr, h.runningRC
 	case strings.HasPrefix(cmd, "nmcli -g GENERAL.STATE device show "):
 		h.gotDevice = args[len(args)-1]
 		return h.state, h.stateErr, h.stateRC
 	case cmd == "NetworkManager --print-config":
-		return h.cfg, "", h.cfgRC
+		return h.cfg, h.cfgErr, h.cfgRC
 	}
 	panic("unexpected command: " + bin + " " + strings.Join(args, " "))
 }
@@ -99,11 +95,8 @@ func TestNetworkManagerCarrierSilent(t *testing.T) {
 		name  string
 		setup func(h *nmHost)
 	}{
-		{"nmcli not installed", func(h *nmHost) { h.running, h.runningRC = "", exitNotInstalled }},
+		{"nmcli not installed", func(h *nmHost) { h.state, h.stateErr, h.stateRC = "", "exec: not found", exitNotInstalled }},
 		{"NetworkManager not running", func(h *nmHost) {
-			h.running, h.runningErr, h.runningRC = "", "Error: NetworkManager is not running.", nmcliNotRunning
-		}},
-		{"NetworkManager stops between the calls", func(h *nmHost) {
 			h.state, h.stateErr, h.stateRC = "", "Error: NetworkManager is not running.", nmcliNotRunning
 		}},
 		{"interface unmanaged", func(h *nmHost) { h.state = "10 (unmanaged)" }},
@@ -129,8 +122,11 @@ func TestNetworkManagerCarrierNotChecked(t *testing.T) {
 		name, want string
 		setup      func(h *nmHost)
 	}{
-		{"nmcli refused", "nmcli general: Error: Not authorized. (exit 1)", func(h *nmHost) {
-			h.running, h.runningErr, h.runningRC = "", "Error: Not authorized.", 1
+		{"nmcli refused", "nmcli device show eth1: Error: Not authorized. (exit 1)", func(h *nmHost) {
+			h.state, h.stateErr, h.stateRC = "", "Error: Not authorized.", 1
+		}},
+		{"NetworkManager binary missing", `NetworkManager --print-config: exec: "NetworkManager": executable file not found in $PATH`, func(h *nmHost) {
+			h.cfg, h.cfgErr, h.cfgRC = "", `exec: "NetworkManager": executable file not found in $PATH`, exitNotInstalled
 		}},
 		{"unknown interface", "nmcli device show eth1: Error: Device 'eth1' not found. (exit 10)", func(h *nmHost) {
 			h.state, h.stateErr, h.stateRC = "", "Error: Device 'eth1' not found.", 10
@@ -221,6 +217,8 @@ func TestIgnoresCarrier(t *testing.T) {
 		{"only except excludes it", section("device-v", "match-device=except:interface-name:eth1", "ignore-carrier=yes"), "eth1", false},
 		{"MAC match is not read", section("device-v", "match-device=mac:52:54:00:12:34:56", "ignore-carrier=yes"), "eth1", true},
 		{"& element is not read", section("device-v", "match-device=&interface-name:eth1", "ignore-carrier=yes"), "eth1", true},
+		{"unread match in a section without ignore-carrier",
+			section("device-mlx", "match-device=driver:mlx5_core", "managed=0") + nmFixture(t, "rocky9-stock.txt"), "eth1", false},
 		{"stop-match ends the search",
 			section("device-a", "match-device=interface-name:eth1", "stop-match=yes") + section("device-b", "ignore-carrier=yes"), "eth1", false},
 		{"without stop-match the next section decides",

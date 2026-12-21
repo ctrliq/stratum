@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// NetworkManagerDocs names the docs section that sets ignore-carrier on the VIP interface.
-const NetworkManagerDocs = `"NetworkManager" in the Stratum installation docs`
+const networkManagerDocs = `"NetworkManager" in the Stratum installation docs`
 
 const nmcliNotRunning = 8
 
@@ -72,6 +71,10 @@ func nmNotChecked(why string) string {
 }
 
 func nmFailed(cmd, stderr string, code int) string {
+	if code < 0 {
+		// exitNotInstalled and exitNotRun are not process exit codes; stderr holds the error.
+		return nmNotChecked(fmt.Sprintf("%s: %s", cmd, stderr))
+	}
 	if stderr == "" {
 		return nmNotChecked(fmt.Sprintf("%s failed (exit %d)", cmd, code))
 	}
@@ -86,18 +89,9 @@ func networkManagerCarrierLine(run nmRunner, defaultIface func() (string, error)
 		}
 		iface = name
 	}
-	out, stderr, code := run("nmcli", "-t", "-f", "RUNNING", "general")
+	out, stderr, code := run("nmcli", "-g", "GENERAL.STATE", "device", "show", iface)
 	switch {
 	case code == exitNotInstalled || code == nmcliNotRunning:
-		return ""
-	case code != 0:
-		return nmFailed("nmcli general", stderr, code)
-	case out != "running":
-		return ""
-	}
-	out, stderr, code = run("nmcli", "-g", "GENERAL.STATE", "device", "show", iface)
-	switch {
-	case code == nmcliNotRunning:
 		return ""
 	case code != 0:
 		return nmFailed("nmcli device show "+iface, stderr, code)
@@ -112,7 +106,7 @@ func networkManagerCarrierLine(run nmRunner, defaultIface func() (string, error)
 	if ignoresCarrier(cfg, iface) {
 		return ""
 	}
-	return fmt.Sprintf("  WARN: NetworkManager: %s loses its address when its link goes down and comes back while it holds the VIP; give it ignore-carrier (see %s)", iface, NetworkManagerDocs)
+	return fmt.Sprintf("  WARN: NetworkManager: %s loses its address when its link goes down and comes back while it holds the VIP; give it ignore-carrier (see %s)", iface, networkManagerDocs)
 }
 
 // --print-config lists [device-*] highest priority first; plain [device] is lowest; [main] is last.
@@ -144,6 +138,11 @@ func ignoresCarrier(cfg, iface string) bool {
 		devices = append(devices, plain)
 	}
 	for _, keys := range devices {
+		_, sets := keys["ignore-carrier"]
+		stop, _ := keyfileBool(keys["stop-match"])
+		if !sets && !stop {
+			continue
+		}
 		if spec, ok := keys["match-device"]; ok {
 			match, known := matchesDevice(spec, iface)
 			if !known {
@@ -153,13 +152,11 @@ func ignoresCarrier(cfg, iface string) bool {
 				continue
 			}
 		}
-		if v, ok := keys["ignore-carrier"]; ok {
-			on, known := keyfileBool(v)
+		if sets {
+			on, known := keyfileBool(keys["ignore-carrier"])
 			return on || !known
 		}
-		if stop, _ := keyfileBool(keys["stop-match"]); stop {
-			break
-		}
+		break
 	}
 	match, known := matchesDevice(mainKeys["ignore-carrier"], iface)
 	return match || !known

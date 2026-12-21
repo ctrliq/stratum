@@ -859,7 +859,9 @@ interface that holds the default route.
     ```
 
     `nmcli connection show --active` lists the connection on the interface.
-    Without this, an outage that outlasts the DHCP lease and the DHCP timeout
+    Activating the connection again removes the interface's addresses, the VIP
+    included, until it is up again. Run these commands on one control plane at
+    a time. Without this setting, an outage that outlasts the DHCP lease and the DHCP timeout
     fails the connection, and the interface loses its address as if it had no
     `ignore-carrier`. Rocky Linux 10 cloud images set that timeout to
     300 seconds.
@@ -910,7 +912,7 @@ configuration files, not the running NetworkManager, so run
 | The warning says | Cause | Fix |
 |---|---|---|
 | `<interface> loses its address ...` | no `ignore-carrier` setting covers the VIP interface | add the drop-in |
-| `did not check the VIP interface: <reason>` | `nmcli` or `NetworkManager` failed, took longer than 10 seconds, or no interface holds the default route | fix the reason it names, then restart Stratum |
+| `did not check the VIP interface: <reason>` | `nmcli` or `NetworkManager` failed or took longer than 10 seconds, or `interface` is not set under `vip` and Stratum could not find the default-route interface | fix the reason it names, or set `interface` under `vip`, then restart Stratum |
 
 ## Topologies
 
