@@ -20,6 +20,7 @@ mkdir -p "$TEST_TMP/bin"
 cat >"$TEST_TMP/bin/git" <<'STUB'
 #!/bin/bash
 echo "git $*" >>"$CALLS"
+[[ ${FIX_FETCH_FAIL:-0} == 1 && $3 == fetch ]] && exit 1
 [[ $1 == -C && $3 == checkout ]] || exit 0
 d=$2/test/e2e/setup.d
 mkdir -p "$d"
@@ -27,6 +28,7 @@ for s in 10-cert-manager 40-kubeflow-trainer 50-agentgateway 50-gang-scheduler \
          50-kube-prometheus-stack 50-prometheus-adapter; do
   printf '%s\n' '#!/bin/bash' \
     "echo \"upstream $s\" >>\"\$CALLS\"" \
+    "echo \"output of $s\" >&2" \
     "[[ \${FIX_SETUP_FAIL:-} == $s ]] && exit 1" \
     "echo \"-from-$s\" >>\"\$E2E_TEST_ARGS_FILE\"" >"$d/$s.sh"
 done
@@ -110,7 +112,7 @@ failed_with_evidence() { # <name> <summary-regexp>
 
 run_case pass-gpu 0 1 "$PASS" 0
 tar=$LAST_OUT/$TARBALL
-[[ $(members "$tar") == "e2e.log junit.xml results.json summary.txt test-args " ]] \
+[[ $(members "$tar") == "e2e.log junit.xml results.json setup.log summary.txt test-args " ]] \
   || fail "pass-gpu: tarball holds '$(members "$tar")'"
 grep -q '^executed 2, failed 0, skipped 1$' "$LAST_OUT/ai-conformance-gcp-amd64/summary.txt" \
   || fail "pass-gpu: summary: $(cat "$LAST_OUT/ai-conformance-gcp-amd64/summary.txt")"
@@ -160,14 +162,26 @@ failed_with_evidence empty-log 'no e2e.log was produced'
 run_case setup-fails 1 1 "$PASS" 0 1 FIX_SETUP_FAIL=50-gang-scheduler
 ! grep -q '^gotestsum ' "$CALLS" || fail "setup-fails: tests ran after a setup script failed"
 [[ ! -e $LAST_OUT/ai-conformance-gcp-amd64/junit.xml ]] || fail "setup-fails: a previous run's junit.xml is still there"
-[[ ! -e $LAST_OUT/$TARBALL ]] || fail "setup-fails: a previous run's results tarball is still there"
+failed_with_evidence setup-fails '^setup failed: test/e2e/setup.d/50-gang-scheduler.sh$'
+[[ $(members "$LAST_OUT/$TARBALL") == "setup.log summary.txt test-args " ]] \
+  || fail "setup-fails: tarball holds '$(members "$LAST_OUT/$TARBALL")'"
+grep -qx 'output of 50-gang-scheduler' "$(unpack "$LAST_OUT/$TARBALL")/setup.log" || fail "setup-fails: setup output not packaged"
+run_case fetch-fails 1 1 "$PASS" 0 1 FIX_FETCH_FAIL=1
+[[ ! -e $LAST_OUT/$TARBALL ]] || fail "fetch-fails: a previous run's results tarball is still there"
 run_case no-runtimeclass 1 1 "$PASS" 0 0 FIX_NO_RUNTIMECLASS=1
 grep -q 'RuntimeClass runsc not found' "$LAST_OUT.log" || fail "no-runtimeclass: $(cat "$LAST_OUT.log")"
 ! grep -q '^gotestsum ' "$CALLS" || fail "no-runtimeclass: tests ran without the RuntimeClass"
+failed_with_evidence no-runtimeclass 'setup failed: .*50-gvisor-runtimeclass.sh$'
 run_case bad-gpu 1 2 "$PASS" 0
 grep -q "GPU must be 0 or 1, got '2'" "$LAST_OUT.log" || fail "bad-gpu: $(cat "$LAST_OUT.log")"
 run_case bad-provider 1 1 "$PASS" 0 0 PROVIDER=../x
 grep -q "PROVIDER must be a plain lowercase name" "$LAST_OUT.log" || fail "bad-provider: $(cat "$LAST_OUT.log")"
+run_case bad-arch 1 1 "$PASS" 0 0 ARCH=../x
+grep -q "ARCH must be a plain lowercase name" "$LAST_OUT.log" || fail "bad-arch: $(cat "$LAST_OUT.log")"
+run_case bad-tag 1 1 "$PASS" 0 0 TAG=../x
+grep -q "TAG must be a version name" "$LAST_OUT.log" || fail "bad-tag: $(cat "$LAST_OUT.log")"
+run_case bad-tag-slash 1 1 "$PASS" 0 0 TAG=v1/x
+grep -q "TAG must be a version name" "$LAST_OUT.log" || fail "bad-tag-slash: $(cat "$LAST_OUT.log")"
 run_case no-kubeconfig 1 1 "$PASS" 0 0 KUBECONFIG=
 grep -q 'KUBECONFIG is unset' "$LAST_OUT.log" || fail "no-kubeconfig: $(cat "$LAST_OUT.log")"
 ! grep -q '^git ' "$CALLS" || fail "no-kubeconfig: the suite was fetched before the input checks"

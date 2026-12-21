@@ -21,8 +21,10 @@ TAG=${TAG:-$(tools/version.sh --stamp)}
 OUT=${OUT:-_output/ai-conformance}
 TIMEOUT=${TIMEOUT:-240m}
 [[ $GPU == 0 || $GPU == 1 ]] || { echo "run-ai-conformance: GPU must be 0 or 1, got '$GPU'" >&2; exit 1; }
-# PROVIDER lands in a file name under $OUT.
+# PROVIDER, ARCH and TAG land in paths under $OUT that are removed before the run.
 [[ $PROVIDER =~ ^[a-z0-9]+$ ]] || { echo "run-ai-conformance: PROVIDER must be a plain lowercase name, got '$PROVIDER'" >&2; exit 1; }
+[[ $ARCH =~ ^[a-z0-9_]+$ ]] || { echo "run-ai-conformance: ARCH must be a plain lowercase name, got '$ARCH'" >&2; exit 1; }
+[[ $TAG =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo "run-ai-conformance: TAG must be a version name with no '/' or leading '.', got '$TAG'" >&2; exit 1; }
 
 pin() { sed -n "s/^$1 *= *//p" build/versions.mk | tr -d ' '; }
 COMMIT=$(pin ai_conformance_commit)
@@ -79,8 +81,14 @@ fi
 
 cd "$SUITE"
 for script in "${setup[@]}"; do
-  echo "==> setup ${script#"$SUITE"/}"
-  bash "$script"
+  name=${script#"$SUITE"/}
+  echo "==> setup $name"
+  if ! bash "$script" 2>&1 | tee -a "$RAW/setup.log"; then
+    echo "setup failed: $name" | tee "$RAW/summary.txt"
+    tar -czf "$RESULTS" -C "$RAW" .
+    echo "run-ai-conformance: FAILED — setup $name failed; see $RAW/setup.log" >&2
+    exit 1
+  fi
 done
 
 args=()

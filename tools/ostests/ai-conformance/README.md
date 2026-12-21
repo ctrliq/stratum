@@ -64,14 +64,16 @@ The full run takes up to about 3 hours. `$TIMEOUT` sets `go test -timeout`
 
 Results go to `_output/ai-conformance`, or to `$OUT`:
 
-- `ai-conformance-<provider>-<arch>/` holds `e2e.log`, `junit.xml`,
-  `results.json`, `summary.txt` and `test-args`, the flags the tests ran with.
+- `ai-conformance-<provider>-<arch>/` holds `setup.log`, the setup scripts'
+  output, `e2e.log`, `junit.xml`, `results.json`, `summary.txt` and
+  `test-args`, the flags the tests ran with.
   The runner empties it first, so it never holds an earlier run's files.
 - `ai-conformance-results-<provider>-<arch>-<tag>.tar.gz` packs that folder.
 
 The run passes only when the tests exit 0, `junit.xml` shows no failures and at
 least one test that ran, and `e2e.log` is not empty. A failed run still writes
-the tarball, and `summary.txt` names the failed tests.
+the tarball, and `summary.txt` names the failed tests, or the setup script that
+failed before any test ran.
 
 ## What each requirement uses
 
