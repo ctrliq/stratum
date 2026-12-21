@@ -109,7 +109,7 @@ func networkManagerCarrierLine(run nmRunner, defaultIface func() (string, error)
 	return fmt.Sprintf("  WARN: NetworkManager: %s loses its address when its link goes down and comes back while it holds the VIP; give it ignore-carrier (see %s)", iface, networkManagerDocs)
 }
 
-// --print-config lists [device-*] highest priority first; plain [device] is lowest; [main] is last.
+// --print-config lists [device*] highest priority first; plain [device] is lowest; [main] is last.
 func ignoresCarrier(cfg, iface string) bool {
 	var mainKeys, plain map[string]string
 	var devices []map[string]string
@@ -125,7 +125,7 @@ func ignoresCarrier(cfg, iface string) bool {
 				mainKeys = cur
 			case name == "device":
 				plain = cur
-			case strings.HasPrefix(name, "device-"):
+			case strings.HasPrefix(name, "device"):
 				devices = append(devices, cur)
 			}
 		case cur != nil:
@@ -152,11 +152,12 @@ func ignoresCarrier(cfg, iface string) bool {
 				continue
 			}
 		}
-		if sets {
-			on, known := keyfileBool(keys["ignore-carrier"])
-			return on || !known
+		if !sets {
+			// stop-match skips [main] too: an Ethernet device's default is no ignore-carrier.
+			return false
 		}
-		break
+		on, known := keyfileBool(keys["ignore-carrier"])
+		return on || !known
 	}
 	match, known := matchesDevice(mainKeys["ignore-carrier"], iface)
 	return match || !known
@@ -205,10 +206,11 @@ func matchesDeviceElement(e, iface string) (match, known bool) {
 	}
 	name, ok := strings.CutPrefix(e, "interface-name:")
 	if !ok {
-		if strings.Contains(e, ":") {
+		// Only interface-name: globs; a bare name is literal.
+		if strings.ContainsAny(e, `:\`) {
 			return false, false
 		}
-		name = e
+		return e == iface, true
 	}
 	if exact, ok := strings.CutPrefix(name, "="); ok {
 		return exact == iface, true

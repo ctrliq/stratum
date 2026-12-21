@@ -227,6 +227,13 @@ func TestIgnoresCarrier(t *testing.T) {
 			section("device", "ignore-carrier=yes") + section("device-a", "match-device=interface-name:eth1", "ignore-carrier=no"), "eth1", false},
 		{"plain [device] applies when nothing else matches",
 			section("device", "ignore-carrier=yes") + section("device-a", "match-device=interface-name:eth0", "ignore-carrier=no"), "eth1", true},
+		// Each of the next three was checked with a link bounce on a Rocky 9 VM.
+		{"stop-match also blocks [main]",
+			section("main", "ignore-carrier=*") + section("device-a", "match-device=interface-name:eth1", "stop-match=yes"), "eth1", false},
+		{"[device.name] sections count",
+			section("main", "ignore-carrier=*") + section("device.vip", "match-device=interface-name:eth1", "ignore-carrier=no"), "eth1", false},
+		{"bare names are literal", section("main", "ignore-carrier=eth*"), "eth1", false},
+		{"[device.name] section sets it", section("device.vip", "match-device=interface-name:eth1", "ignore-carrier=yes"), "eth1", true},
 		{"[main] list names it", section("main", "ignore-carrier=eth1"), "eth1", true},
 		{"[main] list names another", section("main", "ignore-carrier=eth0"), "eth1", false},
 		{"empty", "", "eth1", false},
