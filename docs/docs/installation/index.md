@@ -889,6 +889,10 @@ again:
 ```
 
 `nmcli connection show` lists the connection, inactive, for the interface.
+On Rocky Linux 10, `nmcli connection up` can print
+`Error: Connection activation failed: operation succeeded but object ... does not exist`
+although the connection is active. `nmcli device` shows the interface
+`connected` with the connection's name.
 
 The check described next reads the `ignore-carrier` setting only, not the DHCP
 timeout.
