@@ -38,14 +38,54 @@ var runNetworkManager = func(bin string, args ...string) (string, string, int) {
 	}
 }
 
-var procNetRoute = "/proc/net/route"
+var (
+	procNetRoute     = "/proc/net/route"
+	procNetIPv6Route = "/proc/net/ipv6_route"
+)
 
+var errNoDefaultRoute = errors.New("no default route")
+
+// kube-vip takes the IPv4 default route, and the IPv6 one when there is none.
 var defaultRouteInterface = func() (string, error) {
 	b, err := os.ReadFile(procNetRoute)
 	if err != nil {
 		return "", err
 	}
-	return defaultRouteIn(string(b))
+	if name, err := defaultRouteIn(string(b)); !errors.Is(err, errNoDefaultRoute) {
+		return name, err
+	}
+	b, err = os.ReadFile(procNetIPv6Route)
+	if err != nil {
+		return "", err
+	}
+	return defaultRoute6In(string(b))
+}
+
+// defaultRoute6In reads /proc/net/ipv6_route: dest, prefix length, source, source length,
+// next hop, metric, refcount, use, flags, device.
+func defaultRoute6In(table string) (string, error) {
+	best, bestMetric := "", uint64(0)
+	for line := range strings.SplitSeq(table, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 10 || f[0] != strings.Repeat("0", 32) || f[1] != "00" {
+			continue
+		}
+		flags, err := strconv.ParseUint(f[8], 16, 32)
+		if err != nil || flags&0x1 == 0 { // RTF_UP
+			continue
+		}
+		metric, err := strconv.ParseUint(f[5], 16, 32)
+		if err != nil {
+			continue
+		}
+		if best == "" || metric < bestMetric {
+			best, bestMetric = f[9], metric
+		}
+	}
+	if best == "" {
+		return "", errNoDefaultRoute
+	}
+	return best, nil
 }
 
 // defaultRouteIn returns the interface of the IPv4 default route with the lowest metric, the one
@@ -71,7 +111,7 @@ func defaultRouteIn(table string) (string, error) {
 		}
 	}
 	if best == "" {
-		return "", errors.New("no IPv4 default route")
+		return "", errNoDefaultRoute
 	}
 	return best, nil
 }

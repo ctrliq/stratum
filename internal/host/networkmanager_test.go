@@ -214,11 +214,34 @@ func TestDefaultRouteInterface(t *testing.T) {
 	if _, err := defaultRouteIn(header + "eth0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0\n"); err == nil {
 		t.Fatal("no default route: got no error")
 	}
-	old := procNetRoute
-	t.Cleanup(func() { procNetRoute = old })
-	procNetRoute = filepath.Join("testdata", "networkmanager", "rocky10-proc-net-route.txt")
-	if got, err := defaultRouteInterface(); err != nil || got != "enp0s4" {
-		t.Fatalf("defaultRouteInterface() = %q, %v, want enp0s4", got, err)
+	v6 := nmFixture(t, "rocky10-proc-net-ipv6-route.txt")
+	if got, err := defaultRoute6In(v6); err != nil || got != "enp0s4" {
+		t.Fatalf("defaultRoute6In(Rocky 10) = %q, %v, want enp0s4", got, err)
+	}
+	// The kernel's unreachable default on lo is not a route out.
+	if got, err := defaultRoute6In(strings.Join(strings.Split(v6, "\n")[5:], "\n")); err == nil {
+		t.Fatalf("only the unreachable default: got %q, want an error", got)
+	}
+
+	oldV4, oldV6 := procNetRoute, procNetIPv6Route
+	t.Cleanup(func() { procNetRoute, procNetIPv6Route = oldV4, oldV6 })
+	dir := t.TempDir()
+	noV4 := filepath.Join(dir, "route")
+	if err := os.WriteFile(noV4, []byte(header), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	procNetIPv6Route = filepath.Join(dir, "ipv6_route")
+	if err := os.WriteFile(procNetIPv6Route, []byte("00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000002 00000064 00000005 00000000 00000003 eth9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ v4, want string }{
+		{filepath.Join("testdata", "networkmanager", "rocky10-proc-net-route.txt"), "enp0s4"},
+		{noV4, "eth9"},
+	} {
+		procNetRoute = tc.v4
+		if got, err := defaultRouteInterface(); err != nil || got != tc.want {
+			t.Fatalf("defaultRouteInterface() with %s = %q, %v, want %q", filepath.Base(tc.v4), got, err, tc.want)
+		}
 	}
 }
 
