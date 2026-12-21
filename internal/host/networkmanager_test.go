@@ -274,6 +274,8 @@ func TestIgnoresCarrier(t *testing.T) {
 		{"only except excludes it", section("device-v", "match-device=except:interface-name:eth1", "ignore-carrier=yes"), "eth1", false},
 		{"MAC match is not read", section("device-v", "match-device=mac:52:54:00:12:34:56", "ignore-carrier=yes"), "eth1", true},
 		{"& element is not read", section("device-v", "match-device=&interface-name:eth1", "ignore-carrier=yes"), "eth1", true},
+		{"escaped comma is not read", section("device-v", `match-device=interface-name:a\,b`, "ignore-carrier=yes"), "a,b", true},
+		{"escaped comma in [main] is not read", section("main", `ignore-carrier=a\,b`), "a,b", true},
 		{"unread match in a section without ignore-carrier",
 			section("device-mlx", "match-device=driver:mlx5_core", "managed=0") + nmFixture(t, "rocky9-stock.txt"), "eth1", false},
 		{"stop-match ends the search",
