@@ -16,7 +16,7 @@ helm upgrade -i dcgm-exporter dcgm-exporter \
     --set kubeletPath=/var/lib/stratum/kubelet/pod-resources \
     --set-string 'nodeSelector.runtime\.stratum\.ciq\.com/nvidia=true' \
     --set podSecurityContext.seLinuxOptions.type=spc_t \
-    --set-json 'tolerations=[]' \
+    --set-json 'tolerations=[{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoSchedule"}]' \
     --wait --timeout 10m
 
 printf '%s\n' \

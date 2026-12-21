@@ -129,6 +129,9 @@ for v in 'deviceListStrategy: cdi-cri' 'nvidiaDriverRoot: /'; do
 done
 grep -q "^helm upgrade -i dcgm-exporter dcgm-exporter .*--version $(pin dcgm_exporter_version) " "$CALLS" \
   || fail "pass-gpu: DCGM exporter not installed at its pin: $(cat "$CALLS")"
+grep '^helm upgrade -i dcgm-exporter ' "$CALLS" \
+  | grep -q -F -- '--set-json tolerations=[{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoSchedule"}] ' \
+  || fail "pass-gpu: DCGM exporter does not tolerate the GPU taint: $(grep '^helm upgrade -i dcgm-exporter ' "$CALLS")"
 grep -q -- '-run \. ./test -args ' "$CALLS" || fail "pass-gpu: not every test ran: $(grep gotestsum "$CALLS")"
 for f in -from-10-cert-manager -sandbox-runtime-class=runsc -accelerator-metrics-namespace=dcgm-exporter \
          -accelerator-metrics-service-name=dcgm-exporter -from-50-prometheus-adapter; do
