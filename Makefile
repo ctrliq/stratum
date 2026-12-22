@@ -520,8 +520,10 @@ lint: lint-shell
 	tools/test-ostests-conformance.sh
 	tools/test-ostests-backends.sh
 	tools/test-ostests-matrix.sh
+	tools/test-ostests-mixed-arch.sh
 	tools/test-inttest-header.sh
 	tools/test-check-lifecycle-prune.sh
+	tools/test-check-selinux.sh
 	tools/test-version.sh
 	tools/test-release-notes.sh
 	tools/test-build-id.sh

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/ctrliq/stratum/internal/nodebackup"
+	"github.com/ctrliq/stratum/internal/nodestate"
+	"github.com/ctrliq/stratum/internal/pki"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -96,4 +98,38 @@ func TestNodeStateSourcesNamesAConfigKeptElsewhere(t *testing.T) {
 			t.Errorf("NodeStateSources(%q).ExtraConfig = %q, want %q", path, got, want)
 		}
 	}
+}
+
+// The docs tell an operator that a node-state bundle carries the at-rest key,
+// so a restore can read the Secrets encrypted with it. That holds only while
+// the key is in the PKI directory, which a bundle takes whole.
+func TestNodeStateBundleCarriesTheAtRestKey(t *testing.T) {
+	redirectNodeStateAndLock(t)
+	if err := os.MkdirAll(version.PKIDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pki.NewCA("ca", "stratum-test"); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string]string{
+		version.EncryptionConfigPath: "at-rest key",
+		nodestate.StatePath():        "role: controller\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, m, err := nodebackup.Collect(NodeStateSources(""), nodebackup.Meta{Hostname: "cp-1"})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	for _, f := range m.Files {
+		if f.Path == version.EncryptionConfigPath {
+			return
+		}
+	}
+	t.Errorf("the bundle does not hold %s, the at-rest key", version.EncryptionConfigPath)
 }
