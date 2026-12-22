@@ -132,6 +132,8 @@ grep -q "^helm upgrade -i dcgm-exporter dcgm-exporter .*--version $(pin dcgm_exp
 grep '^helm upgrade -i dcgm-exporter ' "$CALLS" \
   | grep -q -F -- '--set-json tolerations=[{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoSchedule"}] ' \
   || fail "pass-gpu: DCGM exporter does not tolerate the GPU taint: $(grep '^helm upgrade -i dcgm-exporter ' "$CALLS")"
+grep -q '^kubectl -n dcgm-exporter rollout status daemonset/dcgm-exporter ' "$CALLS" \
+  || fail "pass-gpu: did not wait for the DCGM exporter to be ready: $(grep '^kubectl ' "$CALLS")"
 grep -q -- '-run \. ./test -args ' "$CALLS" || fail "pass-gpu: not every test ran: $(grep gotestsum "$CALLS")"
 for f in -from-10-cert-manager -sandbox-runtime-class=runsc -accelerator-metrics-namespace=dcgm-exporter \
          -accelerator-metrics-service-name=dcgm-exporter -from-50-prometheus-adapter; do

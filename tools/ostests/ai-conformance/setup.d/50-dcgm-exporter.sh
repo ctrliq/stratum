@@ -18,6 +18,8 @@ helm upgrade -i dcgm-exporter dcgm-exporter \
     --set podSecurityContext.seLinuxOptions.type=spc_t \
     --set-json 'tolerations=[{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoSchedule"}]' \
     --wait --timeout 10m
+# helm --wait accepts one unready pod per DaemonSet, which is every pod on a cluster with one GPU node.
+kubectl -n "${DCGM_EXPORTER_NAMESPACE}" rollout status daemonset/dcgm-exporter --timeout=10m
 
 printf '%s\n' \
     "-accelerator-metrics-namespace=${DCGM_EXPORTER_NAMESPACE}" \
