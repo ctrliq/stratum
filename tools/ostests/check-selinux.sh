@@ -73,22 +73,28 @@ redact() {
          -e 's/[0-9a-f]{64}/REDACTED/g'
 }
 
-# bounded <command…>: run it, and kill it and its children once DIAG_TIMEOUT
+# bounded <command…>: run it, and kill everything it started once DIAG_TIMEOUT
 # seconds have passed. timeout(1) cannot run backend_ssh, a function, and one
 # that runs on the node starts only after ssh has connected and does not cover
-# a hung connection. The watchdog's stdio is closed so its sleep cannot hold a
-# pipe open after the command is done.
+# a hung connection. set -m gives the command its own process group (setsid(1)
+# is not on macOS), and the watchdog signals the whole group: TERM, then KILL
+# after a short grace, so a process anywhere under ssh or gcloud cannot hold
+# the pipe to redact open. The group is swept once more when the command
+# returns, for a descendant it left behind. The watchdog's stdio is closed so
+# its sleep cannot hold the pipe either.
 bounded() {
   local pid wd rc
+  set -m
   "$@" &
   pid=$!
-  { sleep "$DIAG_TIMEOUT"; pkill -TERM -P "$pid"; kill -TERM "$pid"; } >/dev/null 2>&1 &
+  { sleep "$DIAG_TIMEOUT"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid"; } >/dev/null 2>&1 &
   wd=$!
+  set +m
   wait "$pid"
   rc=$?
-  pkill -TERM -P "$wd" >/dev/null 2>&1 || true
-  kill "$wd" >/dev/null 2>&1 || true
+  kill -TERM -- "-$wd" >/dev/null 2>&1 || true
   { wait "$wd"; } 2>/dev/null || true # reaps it quietly: bash reports a killed job
+  kill -KILL -- "-$pid" >/dev/null 2>&1 || true
   return "$rc"
 }
 

@@ -35,7 +35,7 @@ backend_ssh() {
     *"wait --for=condition=Ready pod -l k8s-app=kube-dns"*) [[ -z ${STUB_DNS_NOT_READY:-} ]] ;;
     *"describe pods -l k8s-app=kube-dns"*) echo "stub describe: coredns-x not Ready" ;;
     *"journalctl -u stratum -b "*) echo "stub journal"; echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})" ;;
-    *"tail -n 200 /var/log/stratum-up.log"*) [[ ${STUB_HANG_NODE:-} != "$1" ]] || sleep 120; echo "stub up log"; echo "joining with --token ghijkl.0123456789abcdef" ;;
+    *"tail -n 200 /var/log/stratum-up.log"*) [[ ${STUB_HANG_NODE:-} != "$1" ]] || bash -c 'trap "" TERM; sleep 120 & echo $! >"$0"; wait' "$STUB_GC_PID"; echo "stub up log"; echo "joining with --token ghijkl.0123456789abcdef" ;;
     *"/sys/fs/selinux/enforce"*) echo Enforcing ;;
     *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo "${STUB_RUNTIME_DOMAIN:-container_runtime_t}" ;;
     *"awk -v c=etcd "*|*"awk -v c=kube-apiserver "*) echo spc_t ;;
@@ -103,12 +103,20 @@ grep -q 'ausearch: error reading the audit log --token REDACTED' "$d" || fail "t
 if grep -q 'PROCTITLE\|pqrstu' "$d"; then fail "a PROCTITLE record reached the node file"; fi
 
 # A hung dump costs its own report only: node1's up-log read hangs, and the
-# deadline moves on to its journal, its AVC dump and node2's reports.
+# deadline moves on to its journal, its AVC dump and node2's reports. The
+# process that holds the pipe is a grandchild of the dump (a nested sleep, as
+# a transport under ssh would be), which a kill of the dump's direct children
+# leaves running: it must be dead afterwards, and the run must not have waited
+# out its 120s. The dump and its grandchild ignore TERM, so only the KILL
+# after the grace period ends them.
 rm -rf "$TEST_TMP/diag" "$TEST_TMP/out2"; mkdir "$TEST_TMP/out2"
 printf 'controller node1\nworker node2\n' >"$TEST_TMP/out2/nodes"
 start=$SECONDS
-OUT=$TEST_TMP/out2 DIAG_TIMEOUT=1 STUB_HANG_NODE=node1 STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
-(( SECONDS - start < 60 )) || fail "a hung dump held the run for $((SECONDS - start))s"
+if out=$(OUT=$TEST_TMP/out2 DIAG_TIMEOUT=1 STUB_GC_PID=$TEST_TMP/gc.pid STUB_HANG_NODE=node1 STUB_DNS_NOT_READY=1 run release-1.35); then fail "passed with CoreDNS never Ready and a hung dump"; fi
+(( SECONDS - start < 100 )) || fail "a hung dump held the run for $((SECONDS - start))s"
+grep -q '1 check(s) failed on 2 SELinux node(s)' <<<"$out" || fail "failure summary lost to the hung dump: $out"
+gc=$(cat "$TEST_TMP/gc.pid") || fail "the hung dump never started"
+if kill -0 "$gc" 2>/dev/null; then kill "$gc"; fail "the hung dump's grandchild $gc outlived its deadline"; fi
 grep -q '^type=AVC msg' "$TEST_TMP/diag/node-node1.txt" || fail "the hung dump took node1's later reports with it"
 grep -q 'stub journal' "$TEST_TMP/diag/node-node2.txt" || fail "the hung dump took node2's report with it"
 # the Ready wait itself keeps its own deadline; every dump has the short one
