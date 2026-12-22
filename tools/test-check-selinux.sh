@@ -41,7 +41,7 @@ STUB
 
 run() { # run <branch|""> -> check-selinux output on stderr, exit status
   if [[ -n $1 ]]; then export BRANCH=$1; else unset BRANCH; fi
-  CLUSTER_NAME=t OUT=$TEST_TMP/out DIAG_DIR=$TEST_TMP/diag BACKEND_FILE=$TEST_TMP/backend.sh tools/ostests/check-selinux.sh 2>&1
+  CLUSTER_NAME=t OUT=$TEST_TMP/out DIAG_DIR=${DIAG_DIR:-$TEST_TMP/diag} BACKEND_FILE=$TEST_TMP/backend.sh tools/ostests/check-selinux.sh 2>&1
 }
 
 out=$(run release-1.35) || fail "release-1.35 should skip the confinement checks: $out"
@@ -60,4 +60,9 @@ if out=$(STUB_DNS_NOT_READY=1 run release-1.35); then fail "passed with CoreDNS 
 grep -q 'FAIL CoreDNS never became Ready' <<<"$out" || fail "no CoreDNS failure: $out"
 grep -q 'stub describe: coredns-x not Ready' "$TEST_TMP/diag/coredns.txt" || fail "no pod description in coredns.txt"
 grep -q 'stub journal' "$TEST_TMP/diag/node-node1.txt" || fail "no stratum journal in the node file"
+# An unusable diagnostics path must not change the verdict or cut the run short.
+touch "$TEST_TMP/notadir"
+if out=$(STUB_DNS_NOT_READY=1 DIAG_DIR=$TEST_TMP/notadir/d run release-1.35); then fail "passed with CoreDNS never Ready and no diagnostics path"; fi
+grep -q 'cannot create' <<<"$out" || fail "no diagnostics-path warning: $out"
+grep -q '1 check(s) failed on 1 SELinux node(s)' <<<"$out" || fail "failure summary lost to the diagnostics path: $out"
 echo "test-check-selinux: ok"

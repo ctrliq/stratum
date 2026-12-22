@@ -62,10 +62,13 @@ done <"$OUT/nodes"
 
 # coredns_diag: what a CoreDNS wait that timed out needs to be explained after
 # the cluster is gone: where each pod ran, why one is not Ready, and what each
-# node's stratum unit and audit log say. Best effort: every command may fail.
+# node's stratum unit and audit log say. Best effort: a dump that fails, an
+# unwritable $DIAG_DIR included, must not stop the checks after it, so the
+# caller runs this under `||` (which suspends set -e inside it) and every
+# write below is guarded as well.
 coredns_diag() {
   local handle c
-  mkdir -p "$DIAG_DIR"
+  mkdir -p "$DIAG_DIR" || { log "cannot create $DIAG_DIR — no diagnostics"; return 0; }
   log "CoreDNS diagnostics in $DIAG_DIR"
   {
     for c in "get deploy,rs,pods -o wide" "describe pods -l k8s-app=kube-dns" "get events --sort-by=.lastTimestamp"; do
@@ -74,14 +77,14 @@ coredns_diag() {
     done
     echo "### kubectl get nodes -o wide"
     backend_ssh "$cp1" "$K get nodes -o wide 2>&1" </dev/null || true
-  } >"$DIAG_DIR/coredns.txt" 2>&1
+  } >"$DIAG_DIR/coredns.txt" 2>&1 || log "cannot write $DIAG_DIR/coredns.txt"
   for handle in "${HANDLES[@]}"; do
     {
       echo "### journalctl -u stratum -n 500"
       backend_ssh "$handle" "journalctl -u stratum --no-pager -n 500 2>&1" </dev/null || true
       echo "### AVC since boot"
       backend_ssh "$handle" "ausearch -m AVC,USER_AVC,SELINUX_ERR -ts boot 2>&1" </dev/null || true
-    } >"$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt" 2>&1
+    } >"$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt" 2>&1 || log "cannot write the diagnostics for $handle"
   done
 }
 
@@ -147,7 +150,7 @@ fi
 [[ -n $cp1 ]] || die "no controller in $OUT/nodes"
 
 backend_ssh "$cp1" "$K -n kube-system wait --for=condition=Ready pod -l k8s-app=kube-dns --timeout=180s >/dev/null" </dev/null \
-  || { fail "CoreDNS never became Ready"; coredns_diag; }
+  || { fail "CoreDNS never became Ready"; coredns_diag || true; }
 coredns=""
 for handle in "${HANDLES[@]}"; do
   coredns+=$(backend_ssh "$handle" "ps -eo label=,comm= | awk '\$2 == \"coredns\" { print \$1 }'" </dev/null)$'\n'
