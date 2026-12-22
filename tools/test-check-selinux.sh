@@ -15,14 +15,60 @@ printf 'controller node1\n' >"$TEST_TMP/out/nodes"
 
 # Inherited, these would aim run() at a real cluster's node list, send the
 # diagnostics away from $TEST_TMP/diag, or change the dump deadline.
-unset DIAG_DIR OUT DIAG_TIMEOUT
+unset DIAG_DIR OUT DIAG_TIMEOUT DIAG_BUDGET
 
 cat >"$TEST_TMP/backend.sh" <<'STUB'
+# cut_key <source> <n>: a key block that the last <n> lines start inside, its
+# BEGIN line cut off.
+cut_key() {
+  local i
+  echo '-----BEGIN RSA PRIVATE KEY-----'
+  for i in 1 2 3 4 5 6 7 8 9 10; do echo "s3cr3tcut-$1-$i"; done
+  echo '-----END RSA PRIVATE KEY-----'
+  for ((i = 6; i <= $2; i++)); do echo "filler $i"; done
+  echo "last $1 line"
+}
+
+fake_log() { # <handle> <source>
+  case $2 in
+    /var/log/stratum-up.log)
+      [[ ${STUB_HANG_NODE:-} != "$1" ]] || bash -c 'trap "" TERM; sleep 120 & echo $! >"$0"; wait' "$STUB_GC_PID"
+      echo "stub up log"
+      echo "joining with --token ghijkl.0123456789abcdef"
+      [[ -z ${STUB_CUT:-} ]] || cut_key up 200 ;;
+    journal)
+      echo "stub journal"
+      printf '%s\n' \
+        'sa=eyJhbGciOiJSUzI1NiIsImtpZCI6Inh4eCJ9.eyJpc3MiOiJrdWJlcm5ldGVzL3NlcnZpY2VhY2NvdW50In0.c2lnbmF0dXJl' \
+        'Authorization: Bearer s3cr3tbearervalue' \
+        '    client-key-data: LS0tLS1CRUdJTmNsaWVudGtleWJvZHk=' \
+        '    token: s3cr3ttokenvalue' \
+        '-----BEGIN RSA PRIVATE KEY-----' 'MIIEowIBAAKCAQEAs3cr3tpemline1' 's3cr3tpemline2' '-----END RSA PRIVATE KEY-----' \
+        'after-pem line survives' \
+        '{"k":"-----BEGIN PRIVATE KEY-----\\ns3cr3tonelinepem\\n-----END PRIVATE KEY-----"}' \
+        'after-oneline-pem line survives'
+      echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})"
+      [[ -z ${STUB_PEM_OPEN:-} ]] || printf '%s\n' '-----BEGIN PRIVATE KEY-----' 's3cr3tunterminatedbody'
+      [[ -z ${STUB_CUT:-} ]] || cut_key journal 500 ;;
+    /var/lib/stratum/log/*.log)
+      local c=${2##*/}; c=${c%.log}
+      echo "stub $c log"
+      printf 'bad byte \377 before --token mnopqr.0123456789abcdef\n'
+      [[ -z ${STUB_CUT:-} ]] || cut_key "$c" 500 ;;
+  esac
+}
+
 backend_ssh() {
   local cmd=$2
   cat >/dev/null
   [[ -z ${STUB_CMD_LOG:-} ]] || echo "$cmd" >>"$STUB_CMD_LOG"
   case $cmd in
+    # the size-limited log reads: the real node pipeline, run against fake sources
+    *"| redact | tail -n "*)
+      local node=$1
+      cat() { fake_log "$node" "$1"; }
+      journalctl() { fake_log "$node" journal; }
+      eval "$cmd" ;;
     # the real remote pipeline, run against a fake ausearch: records on stdout, a read error on stderr
     *"ausearch --input-logs"*)
       ausearch() {
@@ -37,17 +83,6 @@ backend_ssh() {
       eval "$cmd" ;;
     *"wait --for=condition=Ready pod -l k8s-app=kube-dns"*) [[ -z ${STUB_DNS_NOT_READY:-} ]] ;;
     *"describe pods -l k8s-app=kube-dns"*) echo "stub describe: coredns-x not Ready" ;;
-    *"journalctl -u stratum -b "*) echo "stub journal"; printf '%s\n' \
-        'sa=eyJhbGciOiJSUzI1NiIsImtpZCI6Inh4eCJ9.eyJpc3MiOiJrdWJlcm5ldGVzL3NlcnZpY2VhY2NvdW50In0.c2lnbmF0dXJl' \
-        'Authorization: Bearer s3cr3tbearervalue' \
-        '    client-key-data: LS0tLS1CRUdJTmNsaWVudGtleWJvZHk=' \
-        '    token: s3cr3ttokenvalue' \
-        '-----BEGIN RSA PRIVATE KEY-----' 'MIIEowIBAAKCAQEAs3cr3tpemline1' 's3cr3tpemline2' '-----END RSA PRIVATE KEY-----' \
-        'after-pem line survives' \
-        '{"k":"-----BEGIN PRIVATE KEY-----\\ns3cr3tonelinepem\\n-----END PRIVATE KEY-----"}' \
-        'after-oneline-pem line survives'; echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})"
-      [[ -z ${STUB_PEM_OPEN:-} ]] || printf '%s\n' '-----BEGIN PRIVATE KEY-----' 's3cr3tunterminatedbody' ;;
-    *"tail -n 200 /var/log/stratum-up.log"*) [[ ${STUB_HANG_NODE:-} != "$1" ]] || bash -c 'trap "" TERM; sleep 120 & echo $! >"$0"; wait' "$STUB_GC_PID"; echo "stub up log"; echo "joining with --token ghijkl.0123456789abcdef" ;;
     *"/sys/fs/selinux/enforce"*) echo Enforcing ;;
     *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo "${STUB_RUNTIME_DOMAIN:-container_runtime_t}" ;;
     *"awk -v c=etcd "*|*"awk -v c=kube-apiserver "*) echo spc_t ;;
@@ -177,6 +212,42 @@ done
 # the limit also fails the script's own temp files, so only the verdict is asserted
 grep -q 'check(s) failed on 2 SELinux node(s)' <<<"$out" || fail "failure summary lost to failing writes: $out"
 if grep -q 'write error' <<<"$out"; then fail "a failed write is noisy: $out"; fi
+# The logs are redacted before they are cut to length: a cut that lands inside a
+# key block, BEGIN line gone, leaves nothing of the key. All four size-limited
+# reads, the component logs among them.
+rm -rf "$TEST_TMP/diag"
+STUB_CUT=1 STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
+d=$TEST_TMP/diag/node-node1.txt
+if grep -q 's3cr3tcut-' "$d"; then fail "a key body survived a cut inside its block: $(grep 's3cr3tcut-' "$d" | head -3)"; fi
+for source in up journal kubelet containerd; do
+  grep -q "^last $source line" "$d" || fail "the end of the $source log is missing"
+done
+for c in kubelet containerd; do
+  grep -q "^### tail /var/lib/stratum/log/$c.log" "$d" || fail "no $c log section"
+done
+[[ $(grep -ac 'bad byte' "$d") == 2 ]] || fail "a line with an invalid byte was lost"
+if grep -q 'mnopqr' "$d"; then fail "a token on a line with an invalid byte survived"; fi
+
+# Once the deadline for the whole collection has passed, the dumps left are
+# marked as skipped, and the check still ends with its own summary and status.
+rm -rf "$TEST_TMP/diag"; rc=0
+out=$(OUT=$TEST_TMP/out2 DIAG_BUDGET=0 STUB_DNS_NOT_READY=1 run release-1.35) || rc=$?
+[[ $rc == 1 ]] || fail "an expired deadline changed the exit status to $rc: $out"
+grep -q '1 check(s) failed on 2 SELinux node(s)' <<<"$out" || fail "failure summary lost to an expired deadline: $out"
+for report in coredns.txt:4 node-node1.txt:5 node-node2.txt:5; do
+  skipped=$(grep -c '^skipped: the 0s deadline' "$TEST_TMP/diag/${report%:*}" || true)
+  [[ $skipped == "${report#*:}" ]] || fail "${report%:*}: $skipped dumps marked skipped, want ${report#*:}"
+done
+
+# A dump gets no longer than what is left: node1's hung up-log read is cut at the
+# 15s budget, not its own 90s, and everything after it is skipped.
+rm -rf "$TEST_TMP/diag" "$TEST_TMP/gc.pid"; start=$SECONDS; rc=0
+out=$(OUT=$TEST_TMP/out2 DIAG_BUDGET=15 STUB_GC_PID=$TEST_TMP/gc.pid STUB_HANG_NODE=node1 STUB_DNS_NOT_READY=1 run release-1.35) || rc=$?
+[[ $rc == 1 ]] || fail "a deadline passed mid-dump changed the exit status to $rc: $out"
+(( SECONDS - start < 70 )) || fail "a dump outlived the collection's deadline: $((SECONDS - start))s"
+[[ -s $TEST_TMP/gc.pid ]] || fail "the dump under the deadline never started"
+grep -q '^skipped: the 15s deadline' "$TEST_TMP/diag/node-node2.txt" || fail "node2's dumps were not marked skipped"
+
 # the Ready wait itself keeps its own deadline; every dump has the short one
 bare=$(grep -E 'get nodes -o wide|describe pods|get events|get deploy,rs,pods' "$cmds" | grep -vc 'timeout 60 .*--request-timeout=20s' || true)
 [[ $bare == 0 ]] || fail "$bare diagnostic kubectl call(s) have no deadline"

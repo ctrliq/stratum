@@ -10,6 +10,8 @@
 #   $DIAG_DIR       where a failed CoreDNS wait leaves its diagnostics (default
 #                   $REPO/_output/selinux-diag/$CLUSTER_NAME)
 #   $DIAG_TIMEOUT   seconds each diagnostic dump may take (default 90)
+#   $DIAG_BUDGET    seconds all the dumps together may take (default 900); the
+#                   dumps left when it passes are skipped and marked
 #   $BRANCH         the branch under test; release-1.35 does not confine
 #                   containers, so the two confinement assertions are skipped
 #
@@ -34,6 +36,7 @@ OUT=${OUT:-$REPO/_output/ostests/$CLUSTER_NAME}
 BACKEND_FILE=${BACKEND_FILE:-$REPO/tools/ostests/backends/${PROVISION_BACKEND:-gcp}.sh}
 DIAG_DIR=${DIAG_DIR:-$REPO/_output/selinux-diag/$CLUSTER_NAME}
 DIAG_TIMEOUT=${DIAG_TIMEOUT:-90}
+DIAG_BUDGET=${DIAG_BUDGET:-900}
 K="/var/lib/stratum/bin/kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf"
 
 log() { echo "check-selinux: $*" >&2; }
@@ -70,9 +73,11 @@ done <"$OUT/nodes"
 # shapes (bootstrap token, 64-hex key, JWT, PEM block). Plain -E and basic
 # commands only, so GNU and BSD sed read it alike. A PEM block is several lines:
 # the range keeps the BEGIN line, as a marker, and drops the rest, so a block
-# with no END line drops everything after it, which fails closed.
+# with no END line drops everything after it, which fails closed. It also runs
+# on the node (see last_lines), so it may use nothing but sed. LC_ALL=C: a byte
+# that is not valid in the session's locale must not get a line past the rules.
 redact() {
-  sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
+  LC_ALL=C sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
          -e 's/--certificate-key[ =][^ ]*/--certificate-key REDACTED/g' \
          -e 's/(client-key-data|client-certificate-data|token)"?: *"?[^ ",]+/\1: REDACTED/g' \
          -e 's/[Bb][Ee][Aa][Rr][Ee][Rr] +[^ "'"'"',]+/Bearer REDACTED/g' \
@@ -111,17 +116,34 @@ bounded() {
   return "$rc"
 }
 
+# last_lines <n> <command>: a node command that redacts the whole output of
+# <command> on the node and only then keeps its last <n> lines. Cut first, and a
+# cut inside a PEM block drops the BEGIN line that redact looks for, leaving the
+# key body.
+last_lines() {
+  printf '%s\n%s 2>&1 | redact | tail -n %d' "$(declare -f redact)" "$2" "$1"
+}
+
 # dump <file> <heading> <handle> <command>: append a heading and the command's
 # stdout and stderr, bounded and redacted on their own, to the report. Each
 # command is its own redact input, so a PEM block with no END line (a truncated
 # log) drops the rest of that one output and no later section of the report.
+# A dump gets no longer than what is left until DIAG_END, and none once that has
+# passed: the report says so instead.
 dump() {
-  local file=$1 heading=$2
+  local file=$1 heading=$2 left
   shift 2
+  left=$((DIAG_END - SECONDS))
   {
     echo "### $heading" 2>/dev/null # a failed write is reported by the filter below
-    # the command's own status is ignored, redact's is kept: a write that fails warns
-    { bounded backend_ssh "$@" </dev/null 2>&1 || true; } | redact
+    if ((left <= 0)); then
+      echo "skipped: the ${DIAG_BUDGET}s deadline for the whole collection passed" 2>/dev/null
+    else
+      local DIAG_TIMEOUT=$DIAG_TIMEOUT # bounded reads it
+      ((left >= DIAG_TIMEOUT)) || DIAG_TIMEOUT=$left
+      # the command's own status is ignored, redact's is kept: a write that fails warns
+      { bounded backend_ssh "$@" </dev/null 2>&1 || true; } | redact
+    fi
   } >>"$file" 2>&1 || log "cannot write $file"
 }
 
@@ -131,10 +153,11 @@ dump() {
 # unwritable $DIAG_DIR included, must not stop the checks after it, so the
 # caller runs this under `||` (which suspends set -e inside it) and every
 # write below is guarded as well. Every dump has a deadline of its own, so a
-# hung API server or node costs one report, not the dumps after it, the upload
-# or the teardown. Everything goes through redact, stderr included.
+# hung API server or node costs one report, not the dumps after it; the whole
+# collection has one too, so several cannot hold up the upload or the teardown.
+# Everything goes through redact, stderr included.
 coredns_diag() {
-  local handle c f kc="timeout 60 $K --request-timeout=20s"
+  local handle c f kc="timeout 60 $K --request-timeout=20s" DIAG_END=$((SECONDS + DIAG_BUDGET))
   mkdir -p "$DIAG_DIR" || { log "cannot create $DIAG_DIR — no diagnostics"; return 0; }
   log "CoreDNS diagnostics in $DIAG_DIR"
   f=$DIAG_DIR/coredns.txt
@@ -152,8 +175,12 @@ coredns_diag() {
     : >"$f" || { log "cannot write $f"; continue; }
     # stratum up's output before the unit took over is in its log file
     # (provision.sh's NODE_LOG), not the journal.
-    dump "$f" "tail /var/log/stratum-up.log" "$handle" "tail -n 200 /var/log/stratum-up.log 2>&1"
-    dump "$f" "journalctl -u stratum -b -n 500" "$handle" "journalctl -u stratum -b --no-pager -n 500 2>&1"
+    dump "$f" "tail /var/log/stratum-up.log" "$handle" "$(last_lines 200 "cat /var/log/stratum-up.log")"
+    dump "$f" "journalctl -u stratum -b, last 500" "$handle" "$(last_lines 500 "journalctl -u stratum -b --no-pager")"
+    # the supervisor writes each component to its own file, not to the journal
+    for c in kubelet containerd; do
+      dump "$f" "tail /var/lib/stratum/log/$c.log" "$handle" "$(last_lines 500 "cat /var/lib/stratum/log/$c.log")"
+    done
     # Only the AVC-type records, which auditd may prefix with node=, and not
     # their AVC_PATH siblings (the type must end at a space or the line): a
     # PROCTITLE record carries the process's argv, join token included.
