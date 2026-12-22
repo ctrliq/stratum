@@ -150,6 +150,33 @@ st=$(ps -o stat= -p "$gc" 2>/dev/null || true)
 if [[ -n $st && $st != Z* ]]; then kill "$gc"; fail "the hung dump's grandchild $gc outlived its deadline"; fi
 grep -q '^type=AVC msg' "$TEST_TMP/diag/node-node1.txt" || fail "the hung dump took node1's later reports with it"
 grep -q 'stub journal' "$TEST_TMP/diag/node-node2.txt" || fail "the hung dump took node2's report with it"
+# Every report is isolated from the others: whichever one cannot be opened
+# (a directory stands in its place) is skipped with a warning, the other two are
+# still written, and the check keeps its own verdict.
+for blocked in coredns.txt node-node1.txt node-node2.txt; do
+  rm -rf "$TEST_TMP/diag"; mkdir -p "$TEST_TMP/diag/$blocked"
+  if out=$(OUT=$TEST_TMP/out2 STUB_DNS_NOT_READY=1 run release-1.35); then fail "passed with CoreDNS never Ready and $blocked unwritable"; fi
+  grep -q "cannot write $TEST_TMP/diag/$blocked" <<<"$out" || fail "no warning for the unwritable $blocked: $out"
+  grep -q '1 check(s) failed on 2 SELinux node(s)' <<<"$out" || fail "failure summary lost to the unwritable $blocked: $out"
+  for report in coredns.txt node-node1.txt node-node2.txt; do
+    [[ $report != "$blocked" ]] || continue
+    [[ -f $TEST_TMP/diag/$report ]] || fail "$report was not written when $blocked was unwritable"
+    grep -q '^### ' "$TEST_TMP/diag/$report" || fail "$report is empty when $blocked was unwritable"
+  done
+done
+
+# A write that fails after the file is open (a full disk) warns too, for every
+# report, and the check keeps its verdict. A zero file-size limit makes each
+# write fail with EFBIG, on Linux and macOS alike; XFSZ is ignored so the
+# writer gets the error rather than the signal.
+rm -rf "$TEST_TMP/diag"
+if out=$( (trap '' XFSZ; ulimit -f 0; OUT=$TEST_TMP/out2 STUB_DNS_NOT_READY=1 run release-1.35) ); then fail "passed with CoreDNS never Ready and failing writes"; fi
+for report in coredns.txt node-node1.txt node-node2.txt; do
+  grep -q "cannot write $TEST_TMP/diag/$report" <<<"$out" || fail "no warning for a failed write to $report: $out"
+done
+# the limit also fails the script's own temp files, so only the verdict is asserted
+grep -q 'check(s) failed on 2 SELinux node(s)' <<<"$out" || fail "failure summary lost to failing writes: $out"
+if grep -q 'write error' <<<"$out"; then fail "a failed write is noisy: $out"; fi
 # the Ready wait itself keeps its own deadline; every dump has the short one
 bare=$(grep -E 'get nodes -o wide|describe pods|get events|get deploy,rs,pods' "$cmds" | grep -vc 'timeout 60 .*--request-timeout=20s' || true)
 [[ $bare == 0 ]] || fail "$bare diagnostic kubectl call(s) have no deadline"

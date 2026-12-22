@@ -119,8 +119,9 @@ dump() {
   local file=$1 heading=$2
   shift 2
   {
-    echo "### $heading"
-    bounded backend_ssh "$@" </dev/null 2>&1 | redact || true
+    echo "### $heading" 2>/dev/null # a failed write is reported by the filter below
+    # the command's own status is ignored, redact's is kept: a write that fails warns
+    { bounded backend_ssh "$@" </dev/null 2>&1 || true; } | redact
   } >>"$file" 2>&1 || log "cannot write $file"
 }
 
@@ -137,10 +138,15 @@ coredns_diag() {
   mkdir -p "$DIAG_DIR" || { log "cannot create $DIAG_DIR — no diagnostics"; return 0; }
   log "CoreDNS diagnostics in $DIAG_DIR"
   f=$DIAG_DIR/coredns.txt
-  : >"$f" || { log "cannot write $f"; return 0; }
-  for c in "-n kube-system get deploy,rs,pods -o wide" "-n kube-system describe pods -l k8s-app=kube-dns" "-n kube-system get events --sort-by=.lastTimestamp" "get nodes -o wide"; do
-    dump "$f" "kubectl $c" "$cp1" "$kc $c 2>&1"
-  done
+  # Each report is isolated from the others: one that cannot be opened is
+  # skipped, and the rest are still written.
+  if : >"$f"; then
+    for c in "-n kube-system get deploy,rs,pods -o wide" "-n kube-system describe pods -l k8s-app=kube-dns" "-n kube-system get events --sort-by=.lastTimestamp" "get nodes -o wide"; do
+      dump "$f" "kubectl $c" "$cp1" "$kc $c 2>&1"
+    done
+  else
+    log "cannot write $f"
+  fi
   for handle in "${HANDLES[@]}"; do
     f=$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt
     : >"$f" || { log "cannot write $f"; continue; }
