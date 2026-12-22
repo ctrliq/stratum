@@ -60,31 +60,47 @@ while read -r role handle _; do
 done <"$OUT/nodes"
 (( ${#HANDLES[@]} > 0 )) || die "no nodes in $OUT/nodes"
 
+# redact: the diagnostics are uploaded and GitHub masks nothing in them, and
+# stratum's own log and journal can carry a join token or certificate-key from
+# `stratum up`'s argv. Same two layers as provision.sh's token dump: flag-keyed
+# rules, then the generators' own shapes (bootstrap token, 64-hex key).
+redact() {
+  sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
+         -e 's/--certificate-key[ =][^ ]*/--certificate-key REDACTED/g' \
+         -e 's/[a-z0-9]{6}\.[a-z0-9]{16}/REDACTED/g' \
+         -e 's/[0-9a-f]{64}/REDACTED/g'
+}
+
 # coredns_diag: what a CoreDNS wait that timed out needs to be explained after
 # the cluster is gone: where each pod ran, why one is not Ready, and what each
-# node's stratum unit and audit log say. Best effort: a dump that fails, an
+# node's stratum log and audit log say. Best effort: a dump that fails, an
 # unwritable $DIAG_DIR included, must not stop the checks after it, so the
 # caller runs this under `||` (which suspends set -e inside it) and every
-# write below is guarded as well.
+# write below is guarded as well. Every kubectl call has a deadline, so a hung
+# API server cannot hold up the dumps after it, the upload or the teardown.
 coredns_diag() {
-  local handle c
+  local handle c kc="timeout 60 $K --request-timeout=20s"
   mkdir -p "$DIAG_DIR" || { log "cannot create $DIAG_DIR — no diagnostics"; return 0; }
   log "CoreDNS diagnostics in $DIAG_DIR"
   {
-    for c in "get deploy,rs,pods -o wide" "describe pods -l k8s-app=kube-dns" "get events --sort-by=.lastTimestamp"; do
-      echo "### kubectl -n kube-system $c"
-      backend_ssh "$cp1" "$K -n kube-system $c 2>&1" </dev/null || true
+    for c in "-n kube-system get deploy,rs,pods -o wide" "-n kube-system describe pods -l k8s-app=kube-dns" "-n kube-system get events --sort-by=.lastTimestamp" "get nodes -o wide"; do
+      echo "### kubectl $c"
+      backend_ssh "$cp1" "$kc $c 2>&1" </dev/null || true
     done
-    echo "### kubectl get nodes -o wide"
-    backend_ssh "$cp1" "$K get nodes -o wide 2>&1" </dev/null || true
-  } >"$DIAG_DIR/coredns.txt" 2>&1 || log "cannot write $DIAG_DIR/coredns.txt"
+  } 2>&1 | redact >"$DIAG_DIR/coredns.txt" || log "cannot write $DIAG_DIR/coredns.txt"
   for handle in "${HANDLES[@]}"; do
     {
-      echo "### journalctl -u stratum -n 500"
-      backend_ssh "$handle" "journalctl -u stratum --no-pager -n 500 2>&1" </dev/null || true
+      # stratum up's output before the unit took over is in its log file
+      # (provision.sh's NODE_LOG), not the journal.
+      echo "### tail /var/log/stratum-up.log"
+      backend_ssh "$handle" "tail -n 200 /var/log/stratum-up.log 2>&1" </dev/null || true
+      echo "### journalctl -u stratum -b -n 500"
+      backend_ssh "$handle" "journalctl -u stratum -b --no-pager -n 500 2>&1" </dev/null || true
+      # Only the AVC-type records: a PROCTITLE record carries the process's
+      # argv, join token included. --input-logs: no stdin to read over ssh.
       echo "### AVC since boot"
-      backend_ssh "$handle" "ausearch -m AVC,USER_AVC,SELINUX_ERR -ts boot 2>&1" </dev/null || true
-    } >"$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt" 2>&1 || log "cannot write the diagnostics for $handle"
+      backend_ssh "$handle" "ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts boot 2>&1 | grep -E '^type=(AVC|USER_AVC|SELINUX_ERR)'" </dev/null || true
+    } 2>&1 | redact >"$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt" || log "cannot write the diagnostics for $handle"
   done
 }
 

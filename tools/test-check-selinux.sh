@@ -13,14 +13,19 @@ trap 'rm -rf -- "$TEST_TMP"' EXIT
 mkdir -p "$TEST_TMP/out"
 printf 'controller node1\n' >"$TEST_TMP/out/nodes"
 
+# An inherited DIAG_DIR would send the diagnostics away from $TEST_TMP/diag.
+unset DIAG_DIR
+
 cat >"$TEST_TMP/backend.sh" <<'STUB'
 backend_ssh() {
   local cmd=$2
   cat >/dev/null
+  [[ -z ${STUB_CMD_LOG:-} ]] || echo "$cmd" >>"$STUB_CMD_LOG"
   case $cmd in
     *"wait --for=condition=Ready pod -l k8s-app=kube-dns"*) [[ -z ${STUB_DNS_NOT_READY:-} ]] ;;
     *"describe pods -l k8s-app=kube-dns"*) echo "stub describe: coredns-x not Ready" ;;
-    *"journalctl -u stratum"*) echo "stub journal" ;;
+    *"journalctl -u stratum -b "*) echo "stub journal"; echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})" ;;
+    *"tail -n 200 /var/log/stratum-up.log"*) echo "stub up log"; echo "joining with --token ghijkl.0123456789abcdef" ;;
     *"/sys/fs/selinux/enforce"*) echo Enforcing ;;
     *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo "${STUB_RUNTIME_DOMAIN:-container_runtime_t}" ;;
     *"awk -v c=etcd "*|*"awk -v c=kube-apiserver "*) echo spc_t ;;
@@ -65,4 +70,19 @@ touch "$TEST_TMP/notadir"
 if out=$(STUB_DNS_NOT_READY=1 DIAG_DIR=$TEST_TMP/notadir/d run release-1.35); then fail "passed with CoreDNS never Ready and no diagnostics path"; fi
 grep -q 'cannot create' <<<"$out" || fail "no diagnostics-path warning: $out"
 grep -q '1 check(s) failed on 1 SELinux node(s)' <<<"$out" || fail "failure summary lost to the diagnostics path: $out"
+# The dumps are bounded, read the right sources, and never carry a secret.
+d=$TEST_TMP/diag/node-node1.txt
+grep -q 'stub up log' "$d" || fail "no stratum-up.log tail in the node file"
+if grep -Eq 'abcdef\.0123|ghijkl\.0123|aaaaaaaaaaaaaaaa' "$d"; then fail "a join credential reached the node file: $(cat "$d")"; fi
+grep -q 'REDACTED' "$d" || fail "the node file was not redacted"
+rm -rf "$TEST_TMP/diag"
+cmds=$TEST_TMP/cmds
+STUB_CMD_LOG=$cmds STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
+grep -q 'ausearch --input-logs ' "$cmds" || fail "ausearch does not read the audit logs directly"
+grep -q "grep -E '^type=(AVC|USER_AVC|SELINUX_ERR)'" "$cmds" || fail "the AVC dump is not filtered to AVC-type records"
+grep -q 'journalctl -u stratum -b ' "$cmds" || fail "the journal is not limited to the current boot"
+# the Ready wait itself keeps its own deadline; every dump has the short one
+bare=$(grep -E 'get nodes -o wide|describe pods|get events|get deploy,rs,pods' "$cmds" | grep -vc 'timeout 60 .*--request-timeout=20s' || true)
+[[ $bare == 0 ]] || fail "$bare diagnostic kubectl call(s) have no deadline"
+grep -q 'timeout 60 .*describe pods' "$cmds" || fail "the pod description was not asked for"
 echo "test-check-selinux: ok"
