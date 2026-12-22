@@ -45,7 +45,8 @@ backend_ssh() {
         '-----BEGIN RSA PRIVATE KEY-----' 'MIIEowIBAAKCAQEAs3cr3tpemline1' 's3cr3tpemline2' '-----END RSA PRIVATE KEY-----' \
         'after-pem line survives' \
         '{"k":"-----BEGIN PRIVATE KEY-----\\ns3cr3tonelinepem\\n-----END PRIVATE KEY-----"}' \
-        'after-oneline-pem line survives'; echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})" ;;
+        'after-oneline-pem line survives'; echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})"
+      [[ -z ${STUB_PEM_OPEN:-} ]] || printf '%s\n' '-----BEGIN PRIVATE KEY-----' 's3cr3tunterminatedbody' ;;
     *"tail -n 200 /var/log/stratum-up.log"*) [[ ${STUB_HANG_NODE:-} != "$1" ]] || bash -c 'trap "" TERM; sleep 120 & echo $! >"$0"; wait' "$STUB_GC_PID"; echo "stub up log"; echo "joining with --token ghijkl.0123456789abcdef" ;;
     *"/sys/fs/selinux/enforce"*) echo Enforcing ;;
     *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo "${STUB_RUNTIME_DOMAIN:-container_runtime_t}" ;;
@@ -103,6 +104,15 @@ markers=$(grep -c 'REDACTED PRIVATE KEY' "$d" || true)
 [[ $markers == 2 ]] || fail "want one marker per PEM block (2), got $markers: $(cat "$d")"
 grep -q 'after-pem line survives' "$d" || fail "a line after a PEM block was dropped"
 grep -q 'after-oneline-pem line survives' "$d" || fail "a line after a one-line PEM was dropped"
+# A key with no END line (a truncated journal) loses its own body and nothing
+# after it: the AVC section that follows it in the report is its own redact input.
+rm -rf "$TEST_TMP/diag"
+STUB_PEM_OPEN=1 STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
+d=$TEST_TMP/diag/node-node1.txt
+if grep -q 's3cr3tunterminatedbody' "$d"; then fail "an unterminated key's body survived: $(cat "$d")"; fi
+grep -q '^### AVC since boot' "$d" || fail "an unterminated journal key took the AVC heading with it: $(cat "$d")"
+grep -q '^type=AVC msg' "$d" || fail "an unterminated journal key took the AVC records with it"
+grep -q '^stub up log' "$d" || fail "the up-log section before the key was lost"
 rm -rf "$TEST_TMP/diag"
 cmds=$TEST_TMP/cmds
 STUB_CMD_LOG=$cmds STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true

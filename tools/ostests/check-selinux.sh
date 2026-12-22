@@ -111,6 +111,19 @@ bounded() {
   return "$rc"
 }
 
+# dump <file> <heading> <handle> <command>: append a heading and the command's
+# stdout and stderr, bounded and redacted on their own, to the report. Each
+# command is its own redact input, so a PEM block with no END line (a truncated
+# log) drops the rest of that one output and no later section of the report.
+dump() {
+  local file=$1 heading=$2
+  shift 2
+  {
+    echo "### $heading"
+    bounded backend_ssh "$@" </dev/null 2>&1 | redact || true
+  } >>"$file" 2>&1 || log "cannot write $file"
+}
+
 # coredns_diag: what a CoreDNS wait that timed out needs to be explained after
 # the cluster is gone: where each pod ran, why one is not Ready, and what each
 # node's stratum log and audit log say. Best effort: a dump that fails, an
@@ -120,32 +133,28 @@ bounded() {
 # hung API server or node costs one report, not the dumps after it, the upload
 # or the teardown. Everything goes through redact, stderr included.
 coredns_diag() {
-  local handle c kc="timeout 60 $K --request-timeout=20s"
+  local handle c f kc="timeout 60 $K --request-timeout=20s"
   mkdir -p "$DIAG_DIR" || { log "cannot create $DIAG_DIR — no diagnostics"; return 0; }
   log "CoreDNS diagnostics in $DIAG_DIR"
-  {
-    for c in "-n kube-system get deploy,rs,pods -o wide" "-n kube-system describe pods -l k8s-app=kube-dns" "-n kube-system get events --sort-by=.lastTimestamp" "get nodes -o wide"; do
-      echo "### kubectl $c"
-      bounded backend_ssh "$cp1" "$kc $c 2>&1" </dev/null || true
-    done
-  } 2>&1 | redact >"$DIAG_DIR/coredns.txt" || log "cannot write $DIAG_DIR/coredns.txt"
+  f=$DIAG_DIR/coredns.txt
+  : >"$f" || { log "cannot write $f"; return 0; }
+  for c in "-n kube-system get deploy,rs,pods -o wide" "-n kube-system describe pods -l k8s-app=kube-dns" "-n kube-system get events --sort-by=.lastTimestamp" "get nodes -o wide"; do
+    dump "$f" "kubectl $c" "$cp1" "$kc $c 2>&1"
+  done
   for handle in "${HANDLES[@]}"; do
-    {
-      # stratum up's output before the unit took over is in its log file
-      # (provision.sh's NODE_LOG), not the journal.
-      echo "### tail /var/log/stratum-up.log"
-      bounded backend_ssh "$handle" "tail -n 200 /var/log/stratum-up.log 2>&1" </dev/null || true
-      echo "### journalctl -u stratum -b -n 500"
-      bounded backend_ssh "$handle" "journalctl -u stratum -b --no-pager -n 500 2>&1" </dev/null || true
-      # Only the AVC-type records, which auditd may prefix with node=, and not
-      # their AVC_PATH siblings (the type must end at a space or the line): a
-      # PROCTITLE record carries the process's argv, join token included.
-      # ausearch's stderr stays out of the grep, so a read error shows up in
-      # the report instead of passing for a clean boot. --input-logs: there is
-      # no stdin to read over ssh.
-      echo "### AVC since boot"
-      bounded backend_ssh "$handle" "ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts boot | grep -E '^(node=[^ ]+ )?type=(AVC|USER_AVC|SELINUX_ERR)( |$)'" </dev/null || true
-    } 2>&1 | redact >"$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt" || log "cannot write the diagnostics for $handle"
+    f=$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt
+    : >"$f" || { log "cannot write $f"; continue; }
+    # stratum up's output before the unit took over is in its log file
+    # (provision.sh's NODE_LOG), not the journal.
+    dump "$f" "tail /var/log/stratum-up.log" "$handle" "tail -n 200 /var/log/stratum-up.log 2>&1"
+    dump "$f" "journalctl -u stratum -b -n 500" "$handle" "journalctl -u stratum -b --no-pager -n 500 2>&1"
+    # Only the AVC-type records, which auditd may prefix with node=, and not
+    # their AVC_PATH siblings (the type must end at a space or the line): a
+    # PROCTITLE record carries the process's argv, join token included.
+    # ausearch's stderr stays out of the grep, so a read error shows up in
+    # the report instead of passing for a clean boot. --input-logs: there is
+    # no stdin to read over ssh.
+    dump "$f" "AVC since boot" "$handle" "ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts boot | grep -E '^(node=[^ ]+ )?type=(AVC|USER_AVC|SELINUX_ERR)( |$)'"
   done
 }
 
