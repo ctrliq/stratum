@@ -71,8 +71,24 @@ func ValidateHandler(name, path string) error {
 // CheckHandlerBinary reports whether path is an executable regular file on
 // this host. writeHandlers only warns when it fails, since the binary may be
 // mid-reinstall and the node's other pods must keep running; a caller that
-// can still refuse the node, before it joins, checks it itself.
+// can still refuse the node, before it joins, checks it itself. gVisor's runsc
+// also needs its shim and its sandbox program beside it.
 func CheckHandlerBinary(path string) error {
+	if err := checkExecutable(path); err != nil {
+		return err
+	}
+	if !isGVisor(path) {
+		return nil
+	}
+	for _, p := range []string{gvisorShim(path), gvisorSentry(path)} {
+		if err := checkExecutable(p); err != nil {
+			return fmt.Errorf("gVisor's %s needs the other files of its release beside it: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func checkExecutable(path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -86,7 +102,8 @@ func CheckHandlerBinary(path string) error {
 // renderHandlers renders the drop-in declaring each handler as a runc
 // v2 shim running its own binary in a pod sandbox like runc's, with the
 // cgroup driver kubelet and containerd share, and CDI on so device plugins can
-// inject devices.
+// inject devices. A gVisor handler runs under gVisor's own shim instead, which
+// takes its options only from a file.
 func renderHandlers(handlers map[string]string, cgroup string) string {
 	var b strings.Builder
 	b.WriteString(handlersMarker)
@@ -95,6 +112,11 @@ func renderHandlers(handlers map[string]string, cgroup string) string {
 		strings.Join(cdiSpecDirs, "', '"))
 	for _, name := range slices.Sorted(maps.Keys(handlers)) {
 		table := "plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes." + name
+		if isGVisor(handlers[name]) {
+			fmt.Fprintf(&b, "\n[%s]\n  runtime_type = 'io.containerd.runsc.v1'\n  runtime_path = '%s'\n  sandboxer = 'podsandbox'\n\n  [%s.options]\n    TypeUrl = 'io.containerd.runsc.v1.options'\n    ConfigPath = '%s'\n",
+				table, gvisorShim(handlers[name]), table, newGVisorFiles(handlers[name], cgroup).config)
+			continue
+		}
 		fmt.Fprintf(&b, "\n[%s]\n  runtime_type = 'io.containerd.runc.v2'\n  sandboxer = 'podsandbox'\n\n  [%s.options]\n    BinaryName = '%s'\n    SystemdCgroup = %t\n",
 			table, table, handlers[name], cgroup == "systemd")
 	}
@@ -111,10 +133,13 @@ type handlerConfig struct {
 		Containerd  struct {
 			Runtimes map[string]struct {
 				RuntimeType string `toml:"runtime_type"`
+				RuntimePath string `toml:"runtime_path"`
 				Sandboxer   string `toml:"sandboxer"`
 				Options     struct {
 					BinaryName    string `toml:"BinaryName"`
 					SystemdCgroup bool   `toml:"SystemdCgroup"`
+					TypeURL       string `toml:"TypeUrl"`
+					ConfigPath    string `toml:"ConfigPath"`
 				} `toml:"options"`
 			} `toml:"runtimes"`
 		} `toml:"containerd"`
@@ -144,6 +169,11 @@ func verifyHandlers(rendered string, handlers map[string]string, cgroup string) 
 		switch {
 		case !ok:
 			return fmt.Errorf("rendered runtime handlers do not declare %s", name)
+		case isGVisor(path):
+			if rt.RuntimeType != "io.containerd.runsc.v1" || rt.RuntimePath != gvisorShim(path) || rt.Sandboxer != "podsandbox" ||
+				rt.Options.TypeURL != "io.containerd.runsc.v1.options" || rt.Options.ConfigPath != newGVisorFiles(path, cgroup).config {
+				return fmt.Errorf("rendered runtime handler %s does not run %s through gVisor's shim", name, path)
+			}
 		case rt.RuntimeType != "io.containerd.runc.v2" || rt.Sandboxer != "podsandbox" || rt.Options.BinaryName != path:
 			return fmt.Errorf("rendered runtime handler %s does not run %s through the runc v2 shim", name, path)
 		case rt.Options.SystemdCgroup != (cgroup == "systemd"):
@@ -189,6 +219,9 @@ func writeHandlers(w io.Writer, handlers map[string]string) (bool, error) {
 	cgroup := CgroupDriver()
 	rendered := renderHandlers(handlers, cgroup)
 	if err := verifyHandlers(rendered, handlers, cgroup); err != nil {
+		return false, err
+	}
+	if err := eachGVisor(handlers, cgroup, gvisorFiles.write); err != nil {
 		return false, err
 	}
 	if prevErr == nil && string(prev) == rendered {

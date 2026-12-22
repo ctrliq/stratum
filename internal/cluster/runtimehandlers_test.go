@@ -377,6 +377,28 @@ func TestNodeLabelsFollowOnlyTheHandlersContainerdLoaded(t *testing.T) {
 	}
 }
 
+// A node whose runsc lacks its shim cannot run a gVisor pod, so its label must
+// not draw one.
+func TestNodeLabelsLeaveOutAGVisorHandlerWithoutItsShim(t *testing.T) {
+	runtimeApplyHost(t, &NodeState{Role: "worker", Hostname: "w1"})
+	runsc := filepath.Join(t.TempDir(), "runsc")
+	if err := os.WriteFile(runsc, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var labelled []string
+	reconcileOwnNodeLabels = func(_ context.Context, _ string, _ map[string]string, handlers, _ []string) error {
+		labelled = handlers
+		return nil
+	}
+	st := &NodeState{Hostname: "w1", RuntimeHandlers: map[string]string{"gvisor": runsc, "kata": executable(t)}}
+	if err := reconcileNodeLabels(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(labelled, []string{"kata"}) {
+		t.Errorf("labelled for %v, want only [kata]", labelled)
+	}
+}
+
 // Two applies at once could save one handler set and leave containerd and
 // the labels on the other, so an apply or a restart refuses while another
 // node operation holds the maintenance lock, before it reads or writes
