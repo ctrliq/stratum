@@ -79,6 +79,17 @@
       ],
     },
     {
+      description: "The Pulumi gcp provider pin in the ostests program. Pinned so provisioning \
+        never makes the unauthenticated releases/latest lookup that a rate-limited runner failed. \
+        github-releases names the tag `v10.6.0`; Pulumi's version option takes it without the `v`.",
+      customType: "regex",
+      managerFilePatterns: ["/^tools/ostests/gcp/Pulumi\\.yaml$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version: (?<currentValue>\\S+)",
+      ],
+      extractVersionTemplate: "^v(?<version>.+)$",
+    },
+    {
       description: "Digest-pinned runtime images",
       customType: "regex",
       managerFilePatterns: ["/^build/images\\.txt$/"],

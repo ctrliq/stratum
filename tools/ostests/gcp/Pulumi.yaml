@@ -88,6 +88,23 @@ variables:
   sshKeys: "${sshUser}:${sshPublicKey}"
 
 resources:
+  # Pins the gcp provider for every gcp:* resource below. Unpinned, `pulumi up`
+  # asks api.github.com for the latest plugin version, which is unauthenticated
+  # and rate-limited on shared runner IPs; a pinned version downloads straight
+  # from get.pulumi.com. Renovate bumps the pin.
+  #
+  # An explicit default provider does not read stack config, so project is
+  # passed through by hand (gcp.sh sets gcp:project). Zone needs no such
+  # step: each instance takes it as a resource property.
+  gcpProvider:
+    type: pulumi:providers:gcp
+    defaultProvider: true
+    properties:
+      project: ${gcp:project}
+    options:
+      # renovate: datasource=github-releases depName=pulumi/pulumi-gcp
+      version: 10.6.0
+
   network:
     type: gcp:compute:Network
     properties:

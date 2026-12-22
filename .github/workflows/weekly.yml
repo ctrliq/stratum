@@ -233,6 +233,9 @@ jobs:
       - name: e2e
         env:
           PULUMI_CONFIG_PASSPHRASE: ${{ secrets.OSTESTS_PULUMI_PASSPHRASE }}
+          # Authenticates the pulumi plugin download; unauthenticated runner IPs hit
+          # GitHub's 60/hr API limit.
+          GITHUB_TOKEN: ${{ github.token }}
           BRANCH: ${{ matrix.branch }}
         run: tools/ostests/run-suite.sh "$GITHUB_WORKSPACE/.branch-src/dist/stratum"
 
@@ -402,6 +405,9 @@ jobs:
       - name: cross-architecture checks
         env:
           PULUMI_CONFIG_PASSPHRASE: ${{ secrets.OSTESTS_PULUMI_PASSPHRASE }}
+          # Authenticates the pulumi plugin download; unauthenticated runner IPs hit
+          # GitHub's 60/hr API limit.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # Plain assignment first: under set -e a failing substitution inside
