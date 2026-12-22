@@ -91,7 +91,9 @@ resources:
   # Pins the gcp provider for every gcp:* resource below. Unpinned, `pulumi up`
   # asks api.github.com for the latest plugin version, which is unauthenticated
   # and rate-limited on shared runner IPs; a pinned version downloads straight
-  # from get.pulumi.com. Renovate bumps the pin.
+  # from get.pulumi.com. The version is gcp_provider_version in build/versions.mk,
+  # copied here because resource options take literals only; Renovate moves both
+  # together and tools/test-ostests-backends.sh fails if they differ.
   #
   # An explicit default provider does not read stack config, so project is
   # passed through by hand (gcp.sh sets gcp:project). Zone needs no such

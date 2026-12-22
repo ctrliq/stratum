@@ -207,6 +207,15 @@ mkdocs_version = 1.6.1
 # renovate: datasource=pypi depName=mkdocs-material
 mkdocs_material_version = 9.8.2
 
+# The Pulumi gcp provider behind the ostests program. Pinned so `pulumi up` never
+# resolves "latest" through api.github.com, which is unauthenticated and
+# rate-limited on shared runner IPs. Pulumi YAML resource options take literals
+# only, so tools/ostests/gcp/Pulumi.yaml carries a copy next to the same
+# annotation: Renovate bumps both in one PR (renovate.json5 groups them by
+# name), and tools/test-ostests-backends.sh fails if the two disagree.
+# renovate: datasource=github-releases depName=pulumi/pulumi-gcp
+gcp_provider_version = 10.6.0
+
 # --- SKE's own version ------------------------------------------------------
 # Full version string is v$(kubernetes_version)-stratum.<N>, derived by
 # tools/version.sh from git tags.

@@ -79,15 +79,14 @@
       ],
     },
     {
-      description: "The Pulumi gcp provider pin in the ostests program. Pinned so provisioning \
-        never makes the unauthenticated releases/latest lookup that a rate-limited runner failed. \
-        github-releases names the tag `v10.6.0`; Pulumi's version option takes it without the `v`.",
+      description: "The Pulumi gcp provider's second home: Pulumi YAML resource options take \
+        literals, so tools/ostests/gcp/Pulumi.yaml carries a copy of gcp_provider_version in \
+        build/versions.mk. The packageRule that groups pulumi/pulumi-gcp moves both in one PR.",
       customType: "regex",
       managerFilePatterns: ["/^tools/ostests/gcp/Pulumi\\.yaml$/"],
       matchStrings: [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version: (?<currentValue>\\S+)",
       ],
-      extractVersionTemplate: "^v(?<version>.+)$",
     },
     {
       description: "Digest-pinned runtime images",
@@ -171,6 +170,16 @@
       minimumReleaseAge: "1 day",
       groupName: "pnpm",
       groupSlug: "pnpm",
+    },
+    {
+      description: "pulumi/pulumi-gcp in ONE PR across both places it appears: gcp_provider_version \
+        in build/versions.mk and the copy in tools/ostests/gcp/Pulumi.yaml. \
+        tools/test-ostests-backends.sh asserts the two agree, so a PR that moved only one \
+        would fail its own lint. Matching by name with no matchManagers is what puts both \
+        under one branch.",
+      matchPackageNames: ["pulumi/pulumi-gcp"],
+      groupName: "pulumi gcp provider",
+      groupSlug: "pulumi-gcp",
     },
     {
       description: "The revisioned pins in build/versions.mk track github-tags. The \
