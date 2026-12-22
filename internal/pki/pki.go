@@ -1807,9 +1807,10 @@ type CARotation struct {
 	// two while a rotation has widened trust to old‖new, one at rest.
 	BundleCAs int
 	// Anchor is the basename of the root CA certificate a new pin must be
-	// computed from: the staged root while its certificate is on disk —
-	// finalize renames it over the live ca.crt — and the live root
-	// otherwise.
+	// computed from: the staged root while Staged — sign-new renames it over
+	// the live ca.crt — and the live root otherwise. A staged certificate
+	// without its key is not in the published trust bundle, so it is never
+	// pinned.
 	Anchor string
 	// Err is set when the trust bundle could not be read or parsed. Only
 	// os.ErrNotExist is a benign read (no bundle written yet); every other
@@ -1830,8 +1831,8 @@ func ReadCARotation() CARotation {
 		Promoted: fileExists(filepath.Join(version.PKIDir, "ca.pre-carotate.crt")),
 		Anchor:   "ca",
 	}
-	if fileExists(path("ca-new", "crt")) {
-		rot.Anchor = "ca-new"
+	if rot.Staged {
+		rot.Anchor = StagedRootCAName
 	}
 	rot.BundleCAs, rot.Err = CABundleCertCount("ca")
 	return rot
