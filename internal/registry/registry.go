@@ -32,6 +32,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -393,14 +394,10 @@ func Apply() (Result, error) {
 			mode = 0o600
 		}
 		hp := filepath.Join(dir, "hosts.toml")
-		if err := os.WriteFile(hp, []byte(content), mode); err != nil {
-			return r, err
-		}
-		// os.WriteFile does NOT change an existing file's mode, so a hosts.toml that
-		// gains (or loses) a credential on re-apply would keep its old perms — force
-		// it, since a credentialed hosts.toml must be 0600.
-		if err := os.Chmod(hp, mode); err != nil {
-			return r, err
+		// Atomic, and the mode is set before the file takes its name: a credential
+		// is never in a wider-mode file, and containerd never reads a torn one.
+		if err := atomicfile.WriteFile(hp, []byte(content), mode); err != nil {
+			return r, fmt.Errorf("write %s: %w", hp, err)
 		}
 		keep[dirName] = true                     // prune matches on the certs.d dir name
 		r.Registries = append(r.Registries, reg) // report the configured key
@@ -427,8 +424,8 @@ func writeConfd() (bool, error) {
 	if b, err := os.ReadFile(version.ContainerdConfD); err == nil && string(b) == confdDropin() {
 		return false, nil
 	}
-	if err := os.WriteFile(version.ContainerdConfD, []byte(confdDropin()), 0o644); err != nil {
-		return false, err
+	if err := atomicfile.WriteFile(version.ContainerdConfD, []byte(confdDropin()), 0o644); err != nil {
+		return false, fmt.Errorf("write %s: %w", version.ContainerdConfD, err)
 	}
 	return true, nil
 }

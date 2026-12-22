@@ -453,6 +453,12 @@ func nodeFileOwners() map[string]string {
 		// written by internal/cluster.
 		CiliumSettingsPath:         "internal/cluster",
 		K8sConfDir + "/components": "internal/cluster",
+
+		// containerd's registry configuration: the hosts.toml files, which
+		// can carry credentials and are read live on every pull, and the
+		// drop-in that points containerd at them.
+		CertsDir:        "internal/registry",
+		ContainerdConfD: "internal/registry",
 	}
 }
 

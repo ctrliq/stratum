@@ -29,6 +29,7 @@ func TestNodeFileOwnersCoverTheWriterPackages(t *testing.T) {
 		"internal/host",
 		"internal/cluster",
 		"internal/etcdsnap",
+		"internal/registry",
 	}
 	owned := make(map[string]bool, len(NodeFileOwners))
 	for _, pkg := range NodeFileOwners {
