@@ -42,6 +42,13 @@ K="/var/lib/stratum/bin/kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.c
 log() { echo "check-selinux: $*" >&2; }
 die() { echo "check-selinux: $*" >&2; exit 1; }
 
+# The diagnostics' time limits feed shell arithmetic, where 0.5, 090 or a word
+# aborts it, and set -u can take the whole run with it: anything but a plain
+# decimal integer is replaced by the default before it gets there.
+seconds='^(0|[1-9][0-9]{0,5})$'
+[[ $DIAG_TIMEOUT =~ $seconds ]] || { log "DIAG_TIMEOUT='$DIAG_TIMEOUT' is not a whole number of seconds — using 90"; DIAG_TIMEOUT=90; }
+[[ $DIAG_BUDGET =~ $seconds ]] || { log "DIAG_BUDGET='$DIAG_BUDGET' is not a whole number of seconds — using 900"; DIAG_BUDGET=900; }
+
 [[ -r $OUT/nodes ]] || die "no node list at $OUT/nodes (run provision.sh first)"
 [[ -r $BACKEND_FILE ]] || die "no backend at $BACKEND_FILE"
 # shellcheck source=/dev/null
@@ -73,11 +80,24 @@ done <"$OUT/nodes"
 # shapes (bootstrap token, 64-hex key, JWT, PEM block). Plain -E and basic
 # commands only, so GNU and BSD sed read it alike. A PEM block is several lines:
 # the range keeps the BEGIN line, as a marker, and drops the rest, so a block
-# with no END line drops everything after it, which fails closed. It also runs
-# on the node (see last_lines), so it may use nothing but sed. LC_ALL=C: a byte
-# that is not valid in the session's locale must not get a line past the rules.
+# with no END line drops everything after it, which fails closed. A keyed value
+# can also be a YAML block (token: | or >), which the awk stage drops first:
+# every line indented deeper than the key's, and blank ones, journalctl's line
+# prefix set aside. It also runs on the node (see last_lines), so it may use
+# nothing but awk and sed. LC_ALL=C: a byte that is not valid in the session's
+# locale must not get a line past the rules.
 redact() {
-  LC_ALL=C sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
+  LC_ALL=C awk '{
+    body = $0
+    if (match(body, /^[A-Z][a-z][a-z] +[0-9]+ [0-9:]+ [^ ]+ [^ ]+: ?/)) body = substr(body, RLENGTH + 1)
+    match(body, /^[ \t]*/)
+    if (block && (RLENGTH == length(body) || RLENGTH > depth)) next
+    block = 0
+    if (body ~ /(client-key-data|client-certificate-data|token)"?:[ \t]*[|>][-+0-9]*[ \t]*(#.*)?$/) {
+      match(body, /^[ \t]*(- )?/); depth = RLENGTH; block = 1
+    }
+    print
+  }' | LC_ALL=C sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
          -e 's/--certificate-key[ =][^ ]*/--certificate-key REDACTED/g' \
          -e 's/(client-key-data|client-certificate-data|token)"?: *"?[^ ",]+/\1: REDACTED/g' \
          -e 's/[Bb][Ee][Aa][Rr][Ee][Rr] +[^ "'"'"',]+/Bearer REDACTED/g' \

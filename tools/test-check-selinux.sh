@@ -29,6 +29,22 @@ cut_key() {
   echo "last $1 line"
 }
 
+# yaml_blocks: every redacted key as a block value, literal and folded, bare and
+# behind journalctl's prefix, each followed by a line that must survive.
+yaml_blocks() {
+  local key mark pre n=0
+  for key in token client-key-data client-certificate-data; do
+    for mark in '|' '>-'; do
+      for pre in '' 'Dec 22 10:00:00 n1 stratum[1]: '; do
+        n=$((n + 1))
+        printf '%s\n' "$pre  $key: $mark" "$pre    s3cr3tblk-$n-first" "$pre" "$pre    s3cr3tblk-$n-second" "$pre  next-$n: survives"
+      done
+    done
+  done
+  # one multi-line message: journalctl pads the lines after the first
+  printf '%s\n' 'Dec 22 10:00:00 n1 stratum[1]: - token: |' '                                  s3cr3tblk-padded' 'Dec 22 10:00:01 n1 stratum[1]: next-padded: survives'
+}
+
 fake_log() { # <handle> <source>
   case $2 in
     /var/log/stratum-up.log)
@@ -47,6 +63,7 @@ fake_log() { # <handle> <source>
         'after-pem line survives' \
         '{"k":"-----BEGIN PRIVATE KEY-----\\ns3cr3tonelinepem\\n-----END PRIVATE KEY-----"}' \
         'after-oneline-pem line survives'
+      yaml_blocks
       echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})"
       [[ -z ${STUB_PEM_OPEN:-} ]] || printf '%s\n' '-----BEGIN PRIVATE KEY-----' 's3cr3tunterminatedbody'
       [[ -z ${STUB_CUT:-} ]] || cut_key journal 500 ;;
@@ -95,7 +112,7 @@ backend_ssh() {
     *"jsonpath='{.spec.nodeName}'"*|*"hostname -s"*) echo node1 ;;
     *"get pvc probe"*) echo pv1 ;;
     *"ls -dZ /opt/local-path-provisioner"*) echo system_u:object_r:container_file_t:s0 ;;
-    *"ausearch"*) ;;
+    *"ausearch"*) [[ -z ${STUB_DENIAL:-} ]] || echo 'type=AVC msg=audit(9.9:9): avc: denied path="/var/lib/stratum/x"' ;;
     *) ;;
   esac
 }
@@ -247,6 +264,30 @@ out=$(OUT=$TEST_TMP/out2 DIAG_BUDGET=15 STUB_GC_PID=$TEST_TMP/gc.pid STUB_HANG_N
 (( SECONDS - start < 70 )) || fail "a dump outlived the collection's deadline: $((SECONDS - start))s"
 [[ -s $TEST_TMP/gc.pid ]] || fail "the dump under the deadline never started"
 grep -q '^skipped: the 15s deadline' "$TEST_TMP/diag/node-node2.txt" || fail "node2's dumps were not marked skipped"
+
+# A keyed value spread over a YAML block leaves none of its lines behind, and
+# the line after each block survives.
+rm -rf "$TEST_TMP/diag"
+STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
+d=$TEST_TMP/diag/node-node1.txt
+if grep -q 's3cr3tblk-' "$d"; then fail "a block value survived redaction: $(grep 's3cr3tblk-' "$d" | head -5)"; fi
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 padded; do
+  grep -q "next-$n: survives" "$d" || fail "the line after block $n was dropped"
+done
+
+# A time limit that is not a whole number is warned about and replaced: the
+# diagnostics are still written, the checks after the CoreDNS wait still run (the
+# denial scan is the last one) and the summary and exit status are the normal ones.
+for var in DIAG_BUDGET DIAG_TIMEOUT; do
+  for value in 0.5 090 soon; do
+    rm -rf "$TEST_TMP/diag"; rc=0
+    out=$(export "$var=$value"; STUB_DENIAL=1 STUB_DNS_NOT_READY=1 run release-1.35) || rc=$?
+    [[ $rc == 1 ]] || fail "$var=$value: exit status $rc: $out"
+    grep -q "$var='$value' is not a whole number" <<<"$out" || fail "$var=$value: no warning: $out"
+    grep -q '2 check(s) failed on 1 SELinux node(s)' <<<"$out" || fail "$var=$value: the checks or summary after the diagnostics were lost: $out"
+    grep -q '^stub journal' "$TEST_TMP/diag/node-node1.txt" || fail "$var=$value: no diagnostics written"
+  done
+done
 
 # the Ready wait itself keeps its own deadline; every dump has the short one
 bare=$(grep -E 'get nodes -o wide|describe pods|get events|get deploy,rs,pods' "$cmds" | grep -vc 'timeout 60 .*--request-timeout=20s' || true)
