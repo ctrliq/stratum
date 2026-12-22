@@ -86,7 +86,8 @@ log "image $IMAGE"
 for i in "${!ARCHES[@]}"; do
   pod=$(kubectl -n kube-system get pods -l k8s-app=cilium --field-selector "spec.nodeName=${NODE[$i]}" -o name | head -1)
   [[ -n $pod ]] || { fail "no Cilium agent on ${NODE[$i]}"; continue; }
-  line=$(kubectl -n kube-system exec "$pod" -c cilium-agent -- cilium-dbg status 2>/dev/null | grep -m1 '^KubeProxyReplacement:' || true)
+  status=$(kubectl -n kube-system exec "$pod" -c cilium-agent -- cilium-dbg status 2>/dev/null || true)
+  line=$(grep -m1 '^KubeProxyReplacement:' <<<"$status" || true)
   log "${ARCHES[$i]}: cilium on ${NODE[$i]}: ${line:-status unavailable}"
 done
 
