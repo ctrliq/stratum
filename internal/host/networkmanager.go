@@ -266,13 +266,14 @@ func matchesDeviceElement(e, iface string) (match, known bool) {
 	if e == "*" {
 		return true, true
 	}
-	if strings.HasPrefix(e, "&") || strings.HasPrefix(e, "|") {
+	// A backslash escapes a separator, so the split pieces are not whole names.
+	if strings.HasPrefix(e, "&") || strings.HasPrefix(e, "|") || strings.Contains(e, `\`) {
 		return false, false
 	}
 	name, ok := strings.CutPrefix(e, "interface-name:")
 	if !ok {
 		// Only interface-name: globs; a bare name is literal.
-		if strings.ContainsAny(e, `:\`) {
+		if strings.Contains(e, ":") {
 			return false, false
 		}
 		return e == iface, true
@@ -281,7 +282,7 @@ func matchesDeviceElement(e, iface string) (match, known bool) {
 		return exact == iface, true
 	}
 	name = strings.TrimPrefix(name, "~")
-	if name == "" || strings.ContainsAny(name, `[\`) {
+	if name == "" || strings.Contains(name, "[") {
 		return false, false
 	}
 	m, err := path.Match(name, iface)
