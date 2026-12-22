@@ -72,12 +72,10 @@ type allowEntry struct {
 // package: a writer that belongs on the shared atomic writer gets no entry
 // here.
 var allowlist = map[string]allowEntry{
-	// The CA rotation's scratch: the zero-byte carotate progress markers and
-	// the .pre-carotate backups are written once mid-rotation and read only
-	// by the rotation itself; the live file behind every backup is replaced
-	// by an atomic rename. A torn marker or backup costs a rotation step,
+	// The CA rotation's progress markers: zero-byte, written mid-rotation and
+	// read only by the rotation itself. A torn marker costs a rotation step,
 	// never a bring-up.
-	"internal/pki/pki.go": {reason: "CA-rotation scratch, deliberately not start-critical: zero-byte carotate markers and .pre-carotate backups written and read only by the rotation; the live file behind each backup is replaced by an atomic rename", want: 5},
+	"internal/pki/pki.go": {reason: "CA-rotation scratch, deliberately not start-critical: zero-byte carotate markers written and read only by the rotation", want: 3},
 
 	// The carotate run id is best-effort by design: its writer already
 	// downgrades a failure to a WARN, because it only schedules the

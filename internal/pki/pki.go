@@ -1197,7 +1197,9 @@ func removeObsoleteBackups(force bool) error {
 }
 
 // promotePair backs up the live {name}.crt/.key to {name}.pre-carotate.* and
-// atomically renames {name}-new.* into place (same-fs rename is atomic).
+// atomically renames {name}-new.* into place (same-fs rename is atomic). Each
+// backup is written durably first: after the rename it is the only copy of the
+// old file, and a power cut must not leave it empty.
 func promotePair(name string) error {
 	for _, ext := range []string{"crt", "key"} {
 		if b, err := os.ReadFile(path(name, ext)); err == nil {
@@ -1205,7 +1207,7 @@ func promotePair(name string) error {
 			if ext == "key" {
 				mode = 0o600
 			}
-			if err := os.WriteFile(filepath.Join(version.PKIDir, name+".pre-carotate."+ext), b, mode); err != nil {
+			if err := atomicfile.WriteFileWith(filepath.Join(version.PKIDir, name+".pre-carotate."+ext), b, mode, writeSeams); err != nil {
 				return err
 			}
 		}
@@ -1287,7 +1289,7 @@ func PromoteSA() error {
 			if ext == "key" {
 				mode = 0o600
 			}
-			if err := os.WriteFile(filepath.Join(version.PKIDir, "sa.pre-carotate."+ext), b, mode); err != nil {
+			if err := atomicfile.WriteFileWith(filepath.Join(version.PKIDir, "sa.pre-carotate."+ext), b, mode, writeSeams); err != nil {
 				return err
 			}
 		}
