@@ -112,9 +112,9 @@ func writeKeyPEM(name string, key *rsa.PrivateKey) error {
 // signing key and its public half — as two atomic single-file writes. When
 // the first write reports ErrNotDurable the new file is already in place and
 // only its durability failed; stopping there strands a mismatched or
-// incomplete pair that the next start refuses to repair: EnsureCA refuses a
-// partial CA pair, Issue skips a leaf whose SANs already match, and
-// EnsureSAKeypair skips whenever the key exists. The second half is written
+// incomplete pair: EnsureCA refuses a partial CA pair, Issue repairs a
+// mismatched leaf only when it next runs, and EnsureSAKeypair skips whenever
+// the key exists. The second half is written
 // anyway, from the same in-memory material, so the pair on disk ends up
 // complete and matching, and the durability error still goes out — a power
 // loss can still bring the replaced half's old bytes back.
@@ -278,9 +278,6 @@ func (ca *CA) issueWithWriter(w io.Writer, s CertSpec, force bool) error {
 		if err != nil {
 			return err
 		}
-		if len(missing) == 0 {
-			return nil
-		}
 		// An existing leaf that no longer covers what its spec requires is
 		// reissued. Skip-if-exists alone meant a SAN added to
 		// the spec never reached a node that already had the cert: a cluster
@@ -289,7 +286,18 @@ func (ca *CA) issueWithWriter(w io.Writer, s CertSpec, force bool) error {
 		// kubernetes.default kept failing. The same applies to a joined control
 		// plane that predates the VIP SAN. A superset is left alone, so a SAN
 		// that drops out of the spec never churns certificates.
-		fmt.Fprintf(w, "stratum: %s.crt does not cover %s; reissuing it\n", s.Name, strings.Join(missing, ", "))
+		//
+		// A reissue renames the .crt and then the .key, so a crash between the
+		// two leaves a new certificate beside the old key: SANs that match, and
+		// a component that cannot start. Such a pair is reissued too.
+		switch {
+		case len(missing) > 0:
+			fmt.Fprintf(w, "stratum: %s.crt does not cover %s; reissuing it\n", s.Name, strings.Join(missing, ", "))
+		case !keyMatches(path(s.Name, "crt"), path(s.Name, "key")):
+			fmt.Fprintf(w, "stratum: %s.key does not match %s.crt; reissuing both\n", s.Name, s.Name)
+		default:
+			return nil
+		}
 	}
 	der, key, err := ca.signLeaf(s)
 	if err != nil {
