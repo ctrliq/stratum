@@ -124,13 +124,14 @@ coredns_diag() {
       bounded backend_ssh "$handle" "tail -n 200 /var/log/stratum-up.log 2>&1" </dev/null || true
       echo "### journalctl -u stratum -b -n 500"
       bounded backend_ssh "$handle" "journalctl -u stratum -b --no-pager -n 500 2>&1" </dev/null || true
-      # Only the AVC-type records, which auditd may prefix with node=: a
+      # Only the AVC-type records, which auditd may prefix with node=, and not
+      # their AVC_PATH siblings (the type must end at a space or the line): a
       # PROCTITLE record carries the process's argv, join token included.
       # ausearch's stderr stays out of the grep, so a read error shows up in
       # the report instead of passing for a clean boot. --input-logs: there is
       # no stdin to read over ssh.
       echo "### AVC since boot"
-      bounded backend_ssh "$handle" "ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts boot | grep -E '^(node=[^ ]+ )?type=(AVC|USER_AVC|SELINUX_ERR)'" </dev/null || true
+      bounded backend_ssh "$handle" "ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts boot | grep -E '^(node=[^ ]+ )?type=(AVC|USER_AVC|SELINUX_ERR)( |$)'" </dev/null || true
     } 2>&1 | redact >"$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt" || log "cannot write the diagnostics for $handle"
   done
 }

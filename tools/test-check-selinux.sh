@@ -13,8 +13,9 @@ trap 'rm -rf -- "$TEST_TMP"' EXIT
 mkdir -p "$TEST_TMP/out"
 printf 'controller node1\n' >"$TEST_TMP/out/nodes"
 
-# An inherited DIAG_DIR would send the diagnostics away from $TEST_TMP/diag.
-unset DIAG_DIR
+# Inherited, these would aim run() at a real cluster's node list, send the
+# diagnostics away from $TEST_TMP/diag, or change the dump deadline.
+unset DIAG_DIR OUT DIAG_TIMEOUT
 
 cat >"$TEST_TMP/backend.sh" <<'STUB'
 backend_ssh() {
@@ -28,6 +29,8 @@ backend_ssh() {
         printf '%s\n' 'type=AVC msg=audit(1.1:1): avc: denied { read } for pid=1' \
           'node=n1 type=USER_AVC msg=audit(1.2:2): pid=2' \
           'type=SELINUX_ERR msg=audit(1.3:3): op=x' \
+          'type=AVC_PATH msg=audit(1.1:1): item=0 path="/not-an-avc"' \
+          'node=n1 type=AVC_PATH msg=audit(1.2:2): item=0 path="/not-an-avc"' \
           'type=PROCTITLE msg=audit(1.1:1): proctitle=stratum up --token pqrstu.0123456789abcdef'
         echo "ausearch: error reading the audit log --token ghijkl.0123456789abcdef" >&2
       }
@@ -89,7 +92,7 @@ rm -rf "$TEST_TMP/diag"
 cmds=$TEST_TMP/cmds
 STUB_CMD_LOG=$cmds STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
 grep -q 'ausearch --input-logs ' "$cmds" || fail "ausearch does not read the audit logs directly"
-grep -q "grep -E '^(node=\[^ \]+ )?type=(AVC|USER_AVC|SELINUX_ERR)'" "$cmds" || fail "the AVC dump is not filtered to AVC-type records"
+grep -q "grep -E '^(node=\[^ \]+ )?type=(AVC|USER_AVC|SELINUX_ERR)( |\$)'" "$cmds" || fail "the AVC dump is not filtered to AVC-type records"
 grep -q 'journalctl -u stratum -b ' "$cmds" || fail "the journal is not limited to the current boot"
 # AVC-type records survive with and without a node= prefix, an ausearch read
 # error survives (redacted), and PROCTITLE, which carries argv, does not.
@@ -101,6 +104,7 @@ grep -q '^node=n1 type=USER_AVC' "$d" || fail "a node= prefixed record was dropp
 grep -q '^type=SELINUX_ERR' "$d" || fail "a SELINUX_ERR record was dropped"
 grep -q 'ausearch: error reading the audit log --token REDACTED' "$d" || fail "the ausearch read error was lost or not redacted: $(cat "$d")"
 if grep -q 'PROCTITLE\|pqrstu' "$d"; then fail "a PROCTITLE record reached the node file"; fi
+if grep -q 'AVC_PATH' "$d"; then fail "an AVC_PATH record reached the node file"; fi
 
 # A hung dump costs its own report only: node1's up-log read hangs, and the
 # deadline moves on to its journal, its AVC dump and node2's reports. The
@@ -116,7 +120,9 @@ if out=$(OUT=$TEST_TMP/out2 DIAG_TIMEOUT=1 STUB_GC_PID=$TEST_TMP/gc.pid STUB_HAN
 (( SECONDS - start < 100 )) || fail "a hung dump held the run for $((SECONDS - start))s"
 grep -q '1 check(s) failed on 2 SELinux node(s)' <<<"$out" || fail "failure summary lost to the hung dump: $out"
 gc=$(cat "$TEST_TMP/gc.pid") || fail "the hung dump never started"
-if kill -0 "$gc" 2>/dev/null; then kill "$gc"; fail "the hung dump's grandchild $gc outlived its deadline"; fi
+# kill -0 also succeeds for an exited, unreaped process: only a live one counts
+st=$(ps -o stat= -p "$gc" 2>/dev/null || true)
+if [[ -n $st && $st != Z* ]]; then kill "$gc"; fail "the hung dump's grandchild $gc outlived its deadline"; fi
 grep -q '^type=AVC msg' "$TEST_TMP/diag/node-node1.txt" || fail "the hung dump took node1's later reports with it"
 grep -q 'stub journal' "$TEST_TMP/diag/node-node2.txt" || fail "the hung dump took node2's report with it"
 # the Ready wait itself keeps its own deadline; every dump has the short one
