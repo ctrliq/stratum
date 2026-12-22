@@ -259,7 +259,7 @@ func TestNodeClientPassFailsClosedOnLookupErrors(t *testing.T) {
 	const tok = "system:bootstrap:abc123"
 	now := time.Now()
 	for _, tc := range []struct{ verb, resource string }{
-		{"get", "secrets"}, {"list", "nodes"}, {"list", "configmaps"},
+		{"get", "secrets"}, {"get", "nodes"}, {"list", "nodes"}, {"list", "configmaps"},
 	} {
 		t.Run(tc.verb+" "+tc.resource, func(t *testing.T) {
 			cs := fake.NewSimpleClientset(joinToken("abc123", now.Add(time.Hour)),
@@ -272,6 +272,28 @@ func TestNodeClientPassFailsClosedOnLookupErrors(t *testing.T) {
 				t.Fatalf("CSR decision = %q when %s %s fails; want it left pending", got, tc.verb, tc.resource)
 			}
 		})
+	}
+}
+
+// The Node list runs every pass on every controller, so the watch cache serves
+// it. That cache can lag, so an approval reads the name fresh.
+func TestNodeClientPassListsNodesFromTheWatchCache(t *testing.T) {
+	now := time.Now()
+	cs := fake.NewSimpleClientset(makeNode("w1", "10.0.0.5", "w1"), joinToken("abc123", now.Add(time.Hour)),
+		bootstrapCSR("w1", "system:bootstrap:abc123", nodeClientUsages, nodeClientPEM(t, "system:node:w1", []string{"system:nodes"}, nil)))
+	var versions []string
+	cs.PrependReactor("list", "nodes", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		versions = append(versions, a.(k8stesting.ListActionImpl).ListOptions.ResourceVersion)
+		return true, &corev1.NodeList{}, nil // a cache that has not seen w1 yet
+	})
+
+	reconcileNodeClientCSRs(context.Background(), cs, now)
+
+	if len(versions) != 1 || versions[0] != "0" {
+		t.Errorf("Node list resourceVersions = %q, want one list at \"0\"", versions)
+	}
+	if got := approvalOf(t, cs, "w1"); got != "" {
+		t.Errorf("CSR decision = %q for a registered node the cached list missed; want it left pending", got)
 	}
 }
 
