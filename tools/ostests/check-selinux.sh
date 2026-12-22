@@ -7,6 +7,8 @@
 #   $CLUSTER_NAME   the run provision.sh brought up
 #   $OUT            provision.sh's per-cluster dir (default _output/ostests/$CLUSTER_NAME)
 #   $PROVISION_BACKEND, or $BACKEND_FILE to source a backend directly
+#   $DIAG_DIR       where a failed CoreDNS wait leaves its diagnostics (default
+#                   $REPO/_output/selinux-diag/$CLUSTER_NAME)
 #   $BRANCH         the branch under test; release-1.35 does not confine
 #                   containers, so the two confinement assertions are skipped
 #
@@ -29,6 +31,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 : "${CLUSTER_NAME:?CLUSTER_NAME is required — it names the run provision.sh brought up}"
 OUT=${OUT:-$REPO/_output/ostests/$CLUSTER_NAME}
 BACKEND_FILE=${BACKEND_FILE:-$REPO/tools/ostests/backends/${PROVISION_BACKEND:-gcp}.sh}
+DIAG_DIR=${DIAG_DIR:-$REPO/_output/selinux-diag/$CLUSTER_NAME}
 K="/var/lib/stratum/bin/kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf"
 
 log() { echo "check-selinux: $*" >&2; }
@@ -56,6 +59,31 @@ while read -r role handle _; do
   ROLES+=("$role") HANDLES+=("$handle")
 done <"$OUT/nodes"
 (( ${#HANDLES[@]} > 0 )) || die "no nodes in $OUT/nodes"
+
+# coredns_diag: what a CoreDNS wait that timed out needs to be explained after
+# the cluster is gone: where each pod ran, why one is not Ready, and what each
+# node's stratum unit and audit log say. Best effort: every command may fail.
+coredns_diag() {
+  local handle c
+  mkdir -p "$DIAG_DIR"
+  log "CoreDNS diagnostics in $DIAG_DIR"
+  {
+    for c in "get deploy,rs,pods -o wide" "describe pods -l k8s-app=kube-dns" "get events --sort-by=.lastTimestamp"; do
+      echo "### kubectl -n kube-system $c"
+      backend_ssh "$cp1" "$K -n kube-system $c 2>&1" </dev/null || true
+    done
+    echo "### kubectl get nodes -o wide"
+    backend_ssh "$cp1" "$K get nodes -o wide 2>&1" </dev/null || true
+  } >"$DIAG_DIR/coredns.txt" 2>&1
+  for handle in "${HANDLES[@]}"; do
+    {
+      echo "### journalctl -u stratum -n 500"
+      backend_ssh "$handle" "journalctl -u stratum --no-pager -n 500 2>&1" </dev/null || true
+      echo "### AVC since boot"
+      backend_ssh "$handle" "ausearch -m AVC,USER_AVC,SELINUX_ERR -ts boot 2>&1" </dev/null || true
+    } >"$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt" 2>&1
+  done
+}
 
 # domain <handle> <comm>: the SELinux types the node's processes named comm run
 # as, one per line.
@@ -119,7 +147,7 @@ fi
 [[ -n $cp1 ]] || die "no controller in $OUT/nodes"
 
 backend_ssh "$cp1" "$K -n kube-system wait --for=condition=Ready pod -l k8s-app=kube-dns --timeout=180s >/dev/null" </dev/null \
-  || fail "CoreDNS never became Ready"
+  || { fail "CoreDNS never became Ready"; coredns_diag; }
 coredns=""
 for handle in "${HANDLES[@]}"; do
   coredns+=$(backend_ssh "$handle" "ps -eo label=,comm= | awk '\$2 == \"coredns\" { print \$1 }'" </dev/null)$'\n'

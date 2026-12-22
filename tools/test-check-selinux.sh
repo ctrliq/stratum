@@ -18,6 +18,9 @@ backend_ssh() {
   local cmd=$2
   cat >/dev/null
   case $cmd in
+    *"wait --for=condition=Ready pod -l k8s-app=kube-dns"*) [[ -z ${STUB_DNS_NOT_READY:-} ]] ;;
+    *"describe pods -l k8s-app=kube-dns"*) echo "stub describe: coredns-x not Ready" ;;
+    *"journalctl -u stratum"*) echo "stub journal" ;;
     *"/sys/fs/selinux/enforce"*) echo Enforcing ;;
     *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo "${STUB_RUNTIME_DOMAIN:-container_runtime_t}" ;;
     *"awk -v c=etcd "*|*"awk -v c=kube-apiserver "*) echo spc_t ;;
@@ -38,7 +41,7 @@ STUB
 
 run() { # run <branch|""> -> check-selinux output on stderr, exit status
   if [[ -n $1 ]]; then export BRANCH=$1; else unset BRANCH; fi
-  CLUSTER_NAME=t OUT=$TEST_TMP/out BACKEND_FILE=$TEST_TMP/backend.sh tools/ostests/check-selinux.sh 2>&1
+  CLUSTER_NAME=t OUT=$TEST_TMP/out DIAG_DIR=$TEST_TMP/diag BACKEND_FILE=$TEST_TMP/backend.sh tools/ostests/check-selinux.sh 2>&1
 }
 
 out=$(run release-1.35) || fail "release-1.35 should skip the confinement checks: $out"
@@ -51,4 +54,10 @@ for b in release-1.36 main ""; do
   grep -q 'does not set enable_selinux = true' <<<"$out" || fail "branch '$b': no enable_selinux failure: $out"
   grep -q 'CoreDNS process runs outside container_t' <<<"$out" || fail "branch '$b': no CoreDNS failure: $out"
 done
+# A CoreDNS wait that times out fails the check and leaves its diagnostics.
+[[ ! -e $TEST_TMP/diag ]] || fail "diagnostics written although CoreDNS was Ready"
+if out=$(STUB_DNS_NOT_READY=1 run release-1.35); then fail "passed with CoreDNS never Ready"; fi
+grep -q 'FAIL CoreDNS never became Ready' <<<"$out" || fail "no CoreDNS failure: $out"
+grep -q 'stub describe: coredns-x not Ready' "$TEST_TMP/diag/coredns.txt" || fail "no pod description in coredns.txt"
+grep -q 'stub journal' "$TEST_TMP/diag/node-node1.txt" || fail "no stratum journal in the node file"
 echo "test-check-selinux: ok"

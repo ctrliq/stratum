@@ -246,6 +246,16 @@ jobs:
           path: _output/conformance/
           if-no-files-found: ignore
 
+      # check-selinux.sh writes these only when its CoreDNS wait times out: the
+      # pods, events and per-node journal and AVC records that say why one was
+      # not Ready, which are gone once teardown runs.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: selinux-diag-${{ strategy.job-index }}-${{ matrix.provider }}-${{ matrix.os }}-${{ matrix.goarch }}
+          path: _output/selinux-diag/
+          if-no-files-found: ignore
+
       # Re-mint the federated credential for teardown: WIF access tokens live
       # about an hour and certified-conformance runs about four, so the token
       # from the auth step above is long dead by now — and the credential file
