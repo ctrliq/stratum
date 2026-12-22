@@ -209,7 +209,9 @@ mkdocs_material_version = 9.8.2
 
 # The Pulumi gcp provider behind the ostests program. Pinned so `pulumi up` never
 # resolves "latest" through api.github.com, which is unauthenticated and
-# rate-limited on shared runner IPs. Pulumi YAML resource options take literals
+# rate-limited on shared runner IPs. The pinned plugin download still tries GitHub
+# first, authenticated by the workflows' GITHUB_TOKEN, and falls back to
+# get.pulumi.com. Pulumi YAML resource options take literals
 # only, so tools/ostests/gcp/Pulumi.yaml carries a copy next to the same
 # annotation: Renovate bumps both in one PR (renovate.json5 groups them by
 # name), and tools/test-ostests-backends.sh fails if the two disagree.

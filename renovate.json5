@@ -180,6 +180,9 @@
       matchPackageNames: ["pulumi/pulumi-gcp"],
       groupName: "pulumi gcp provider",
       groupSlug: "pulumi-gcp",
+      // Not :automergeMinor's default: this pin feeds a real-cloud run that only
+      // the weekly matrix exercises, so a bump waits for a human.
+      automerge: false,
     },
     {
       description: "The revisioned pins in build/versions.mk track github-tags. The \
