@@ -22,10 +22,20 @@ backend_ssh() {
   cat >/dev/null
   [[ -z ${STUB_CMD_LOG:-} ]] || echo "$cmd" >>"$STUB_CMD_LOG"
   case $cmd in
+    # the real remote pipeline, run against a fake ausearch: records on stdout, a read error on stderr
+    *"ausearch --input-logs"*)
+      ausearch() {
+        printf '%s\n' 'type=AVC msg=audit(1.1:1): avc: denied { read } for pid=1' \
+          'node=n1 type=USER_AVC msg=audit(1.2:2): pid=2' \
+          'type=SELINUX_ERR msg=audit(1.3:3): op=x' \
+          'type=PROCTITLE msg=audit(1.1:1): proctitle=stratum up --token pqrstu.0123456789abcdef'
+        echo "ausearch: error reading the audit log --token ghijkl.0123456789abcdef" >&2
+      }
+      eval "$cmd" ;;
     *"wait --for=condition=Ready pod -l k8s-app=kube-dns"*) [[ -z ${STUB_DNS_NOT_READY:-} ]] ;;
     *"describe pods -l k8s-app=kube-dns"*) echo "stub describe: coredns-x not Ready" ;;
     *"journalctl -u stratum -b "*) echo "stub journal"; echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})" ;;
-    *"tail -n 200 /var/log/stratum-up.log"*) echo "stub up log"; echo "joining with --token ghijkl.0123456789abcdef" ;;
+    *"tail -n 200 /var/log/stratum-up.log"*) [[ ${STUB_HANG_NODE:-} != "$1" ]] || sleep 120; echo "stub up log"; echo "joining with --token ghijkl.0123456789abcdef" ;;
     *"/sys/fs/selinux/enforce"*) echo Enforcing ;;
     *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo "${STUB_RUNTIME_DOMAIN:-container_runtime_t}" ;;
     *"awk -v c=etcd "*|*"awk -v c=kube-apiserver "*) echo spc_t ;;
@@ -46,7 +56,7 @@ STUB
 
 run() { # run <branch|""> -> check-selinux output on stderr, exit status
   if [[ -n $1 ]]; then export BRANCH=$1; else unset BRANCH; fi
-  CLUSTER_NAME=t OUT=$TEST_TMP/out DIAG_DIR=${DIAG_DIR:-$TEST_TMP/diag} BACKEND_FILE=$TEST_TMP/backend.sh tools/ostests/check-selinux.sh 2>&1
+  CLUSTER_NAME=t OUT=${OUT:-$TEST_TMP/out} DIAG_DIR=${DIAG_DIR:-$TEST_TMP/diag} BACKEND_FILE=$TEST_TMP/backend.sh tools/ostests/check-selinux.sh 2>&1
 }
 
 out=$(run release-1.35) || fail "release-1.35 should skip the confinement checks: $out"
@@ -79,8 +89,28 @@ rm -rf "$TEST_TMP/diag"
 cmds=$TEST_TMP/cmds
 STUB_CMD_LOG=$cmds STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
 grep -q 'ausearch --input-logs ' "$cmds" || fail "ausearch does not read the audit logs directly"
-grep -q "grep -E '^type=(AVC|USER_AVC|SELINUX_ERR)'" "$cmds" || fail "the AVC dump is not filtered to AVC-type records"
+grep -q "grep -E '^(node=\[^ \]+ )?type=(AVC|USER_AVC|SELINUX_ERR)'" "$cmds" || fail "the AVC dump is not filtered to AVC-type records"
 grep -q 'journalctl -u stratum -b ' "$cmds" || fail "the journal is not limited to the current boot"
+# AVC-type records survive with and without a node= prefix, an ausearch read
+# error survives (redacted), and PROCTITLE, which carries argv, does not.
+rm -rf "$TEST_TMP/diag"
+STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
+d=$TEST_TMP/diag/node-node1.txt
+grep -q '^type=AVC msg' "$d" || fail "a plain AVC record was dropped"
+grep -q '^node=n1 type=USER_AVC' "$d" || fail "a node= prefixed record was dropped"
+grep -q '^type=SELINUX_ERR' "$d" || fail "a SELINUX_ERR record was dropped"
+grep -q 'ausearch: error reading the audit log --token REDACTED' "$d" || fail "the ausearch read error was lost or not redacted: $(cat "$d")"
+if grep -q 'PROCTITLE\|pqrstu' "$d"; then fail "a PROCTITLE record reached the node file"; fi
+
+# A hung dump costs its own report only: node1's up-log read hangs, and the
+# deadline moves on to its journal, its AVC dump and node2's reports.
+rm -rf "$TEST_TMP/diag" "$TEST_TMP/out2"; mkdir "$TEST_TMP/out2"
+printf 'controller node1\nworker node2\n' >"$TEST_TMP/out2/nodes"
+start=$SECONDS
+OUT=$TEST_TMP/out2 DIAG_TIMEOUT=1 STUB_HANG_NODE=node1 STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
+(( SECONDS - start < 60 )) || fail "a hung dump held the run for $((SECONDS - start))s"
+grep -q '^type=AVC msg' "$TEST_TMP/diag/node-node1.txt" || fail "the hung dump took node1's later reports with it"
+grep -q 'stub journal' "$TEST_TMP/diag/node-node2.txt" || fail "the hung dump took node2's report with it"
 # the Ready wait itself keeps its own deadline; every dump has the short one
 bare=$(grep -E 'get nodes -o wide|describe pods|get events|get deploy,rs,pods' "$cmds" | grep -vc 'timeout 60 .*--request-timeout=20s' || true)
 [[ $bare == 0 ]] || fail "$bare diagnostic kubectl call(s) have no deadline"

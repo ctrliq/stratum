@@ -9,6 +9,7 @@
 #   $PROVISION_BACKEND, or $BACKEND_FILE to source a backend directly
 #   $DIAG_DIR       where a failed CoreDNS wait leaves its diagnostics (default
 #                   $REPO/_output/selinux-diag/$CLUSTER_NAME)
+#   $DIAG_TIMEOUT   seconds each diagnostic dump may take (default 90)
 #   $BRANCH         the branch under test; release-1.35 does not confine
 #                   containers, so the two confinement assertions are skipped
 #
@@ -32,6 +33,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${OUT:-$REPO/_output/ostests/$CLUSTER_NAME}
 BACKEND_FILE=${BACKEND_FILE:-$REPO/tools/ostests/backends/${PROVISION_BACKEND:-gcp}.sh}
 DIAG_DIR=${DIAG_DIR:-$REPO/_output/selinux-diag/$CLUSTER_NAME}
+DIAG_TIMEOUT=${DIAG_TIMEOUT:-90}
 K="/var/lib/stratum/bin/kubectl --kubeconfig /var/lib/stratum/kubeconfig/admin.conf"
 
 log() { echo "check-selinux: $*" >&2; }
@@ -71,13 +73,33 @@ redact() {
          -e 's/[0-9a-f]{64}/REDACTED/g'
 }
 
+# bounded <command…>: run it, and kill it and its children once DIAG_TIMEOUT
+# seconds have passed. timeout(1) cannot run backend_ssh, a function, and one
+# that runs on the node starts only after ssh has connected and does not cover
+# a hung connection. The watchdog's stdio is closed so its sleep cannot hold a
+# pipe open after the command is done.
+bounded() {
+  local pid wd rc
+  "$@" &
+  pid=$!
+  { sleep "$DIAG_TIMEOUT"; pkill -TERM -P "$pid"; kill -TERM "$pid"; } >/dev/null 2>&1 &
+  wd=$!
+  wait "$pid"
+  rc=$?
+  pkill -TERM -P "$wd" >/dev/null 2>&1 || true
+  kill "$wd" >/dev/null 2>&1 || true
+  { wait "$wd"; } 2>/dev/null || true # reaps it quietly: bash reports a killed job
+  return "$rc"
+}
+
 # coredns_diag: what a CoreDNS wait that timed out needs to be explained after
 # the cluster is gone: where each pod ran, why one is not Ready, and what each
 # node's stratum log and audit log say. Best effort: a dump that fails, an
 # unwritable $DIAG_DIR included, must not stop the checks after it, so the
 # caller runs this under `||` (which suspends set -e inside it) and every
-# write below is guarded as well. Every kubectl call has a deadline, so a hung
-# API server cannot hold up the dumps after it, the upload or the teardown.
+# write below is guarded as well. Every dump has a deadline of its own, so a
+# hung API server or node costs one report, not the dumps after it, the upload
+# or the teardown. Everything goes through redact, stderr included.
 coredns_diag() {
   local handle c kc="timeout 60 $K --request-timeout=20s"
   mkdir -p "$DIAG_DIR" || { log "cannot create $DIAG_DIR — no diagnostics"; return 0; }
@@ -85,7 +107,7 @@ coredns_diag() {
   {
     for c in "-n kube-system get deploy,rs,pods -o wide" "-n kube-system describe pods -l k8s-app=kube-dns" "-n kube-system get events --sort-by=.lastTimestamp" "get nodes -o wide"; do
       echo "### kubectl $c"
-      backend_ssh "$cp1" "$kc $c 2>&1" </dev/null || true
+      bounded backend_ssh "$cp1" "$kc $c 2>&1" </dev/null || true
     done
   } 2>&1 | redact >"$DIAG_DIR/coredns.txt" || log "cannot write $DIAG_DIR/coredns.txt"
   for handle in "${HANDLES[@]}"; do
@@ -93,13 +115,16 @@ coredns_diag() {
       # stratum up's output before the unit took over is in its log file
       # (provision.sh's NODE_LOG), not the journal.
       echo "### tail /var/log/stratum-up.log"
-      backend_ssh "$handle" "tail -n 200 /var/log/stratum-up.log 2>&1" </dev/null || true
+      bounded backend_ssh "$handle" "tail -n 200 /var/log/stratum-up.log 2>&1" </dev/null || true
       echo "### journalctl -u stratum -b -n 500"
-      backend_ssh "$handle" "journalctl -u stratum -b --no-pager -n 500 2>&1" </dev/null || true
-      # Only the AVC-type records: a PROCTITLE record carries the process's
-      # argv, join token included. --input-logs: no stdin to read over ssh.
+      bounded backend_ssh "$handle" "journalctl -u stratum -b --no-pager -n 500 2>&1" </dev/null || true
+      # Only the AVC-type records, which auditd may prefix with node=: a
+      # PROCTITLE record carries the process's argv, join token included.
+      # ausearch's stderr stays out of the grep, so a read error shows up in
+      # the report instead of passing for a clean boot. --input-logs: there is
+      # no stdin to read over ssh.
       echo "### AVC since boot"
-      backend_ssh "$handle" "ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts boot 2>&1 | grep -E '^type=(AVC|USER_AVC|SELINUX_ERR)'" </dev/null || true
+      bounded backend_ssh "$handle" "ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts boot | grep -E '^(node=[^ ]+ )?type=(AVC|USER_AVC|SELINUX_ERR)'" </dev/null || true
     } 2>&1 | redact >"$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt" || log "cannot write the diagnostics for $handle"
   done
 }
