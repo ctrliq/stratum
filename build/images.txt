@@ -46,7 +46,7 @@ quay.io/cilium/operator-generic:v1.20.6@sha256:f921e4fa5085f5b9f4d58778e41abe523
 # by the generated manifest (tools/gen-cilium-manifest.sh); listed here so the
 # airgap payload contains it. Bump lands with each cilium manifest regeneration.
 # renovate: datasource=docker depName=quay.io/cilium/cilium-envoy
-quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1b870359@sha256:bdef13043ebaa7b9dcd8e3a86be41080bb5369e017cd759a12daf89e2b8fafe7
+quay.io/cilium/cilium-envoy:v1.39.6-1797429936-be3ad306cce229ce1db92133f22896ce20ebaae8@sha256:1e8c95f83ea8b4837790e8277d0cacf585e8dfca29bcb0807967bc1a2c6e8411
 
 # Default StorageClass provisioner.
 # renovate: datasource=docker depName=rancher/local-path-provisioner
