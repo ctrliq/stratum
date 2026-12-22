@@ -45,10 +45,20 @@ func gvisorOnDisk(t *testing.T) (gvisorFiles, string) {
 }
 
 func TestGVisorScriptClearsOnlyTheProcessLabel(t *testing.T) {
-	const spec = `{"ociVersion":"1.2.0","process":{"args":["sh","-c","echo \"selinuxLabel\":\"kept\""],"env":["A=é b"],"selinuxLabel":"%s"},"linux":{"mountLabel":"system_u:object_r:container_file_t:s0:c1,c2"}}`
+	const spec = `{"ociVersion":"1.2.0","process":{"args":["sh","-c","echo \"selinuxLabel\":\"kept\""],"env":["A=é b"],"selinuxLabel":"%s"},"root":{"path":"rootfs"},"linux":{"mountLabel":"system_u:object_r:container_file_t:s0:c1,c2"}}`
 	for name, tc := range map[string]struct{ in, want string }{
 		"labelled":   {fmt.Sprintf(spec, "system_u:system_r:container_t:s0:c1,c2"), fmt.Sprintf(spec, "")},
-		"unlabelled": {`{"process":{"args":["sh"]}}`, `{"process":{"args":["sh"]}}`},
+		"unlabelled": {`{"process":{"args":["sh"]},"root":{"path":"rootfs"}}`, `{"process":{"args":["sh"]},"root":{"path":"rootfs"}}`},
+		"an annotation has the name": {
+			`{"process":{"cwd":"/"},"root":{"path":"rootfs"},"annotations":{"selinuxLabel":"kept"},"linux":{}}`,
+			`{"process":{"cwd":"/"},"root":{"path":"rootfs"},"annotations":{"selinuxLabel":"kept"},"linux":{}}`,
+		},
+		"fields follow the label": {
+			`{"process":{"selinuxLabel":"l","ioPriority":{"class":"c","priority":1},"execCPUAffinity":{"initial":"0"}},"root":{"path":"rootfs"},"annotations":{"selinuxLabel":"kept"}}`,
+			`{"process":{"selinuxLabel":"","ioPriority":{"class":"c","priority":1},"execCPUAffinity":{"initial":"0"}},"root":{"path":"rootfs"},"annotations":{"selinuxLabel":"kept"}}`,
+		},
+		"spaces":         {`{"process": {"selinuxLabel": "l"}, "root": {"path": "rootfs"}}`, `{"process": {"selinuxLabel": ""}, "root": {"path": "rootfs"}}`},
+		"not valid text": {"{\"process\":{\"env\":[\"\xff\"],\"selinuxLabel\":\"l\"},\"root\":{}}", "{\"process\":{\"env\":[\"\xff\"],\"selinuxLabel\":\"\"},\"root\":{}}"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, record := gvisorOnDisk(t)
@@ -62,6 +72,7 @@ func TestGVisorScriptClearsOnlyTheProcessLabel(t *testing.T) {
 			}
 			args := []string{"--root=/run/x", "create", "--bundle", bundle, "--pid-file", "a b", "id"}
 			cmd := exec.Command(f.script, args...)
+			cmd.Env = append(os.Environ(), "PATH="+brokenTools(t), "LC_ALL=en_US.UTF-8")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
@@ -74,6 +85,18 @@ func TestGVisorScriptClearsOnlyTheProcessLabel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// brokenTools is a PATH whose sed and mv fail, as a PATH the caller controls may.
+func brokenTools(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"sed", "mv"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 func TestGVisorScriptWithoutABundleOnlyRunsRunsc(t *testing.T) {
@@ -112,13 +135,13 @@ func TestGVisorFilesLinkTheRealHelpers(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newGVisorFiles(runsc, CgroupDriver())
-	real, err := os.Stat(gvisorSentry(runsc))
+	real, err := os.Stat(gvisorHelpers(runsc)[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	linked, err := os.Stat(gvisorSentry(f.script))
+	linked, err := os.Stat(gvisorHelpers(f.script)[0])
 	if err != nil || !os.SameFile(real, linked) {
-		t.Errorf("%s is not the operator's gvisor_sentry: %v", gvisorSentry(f.script), err)
+		t.Errorf("%s is not the operator's gvisor_sentry: %v", gvisorHelpers(f.script)[0], err)
 	}
 	want := handlersMarker + "binary_name = '" + f.script + "'\nroot = '" + filepath.Join(version.RunDir, "runsc") +
 		"'\n\n[runsc_config]\n  systemd-cgroup = \"" + fmt.Sprint(CgroupDriver() == "systemd") + "\"\n"
@@ -138,16 +161,17 @@ func TestNewGVisorFilesFollowsTheCgroupDriver(t *testing.T) {
 }
 
 func TestCheckHandlerBinaryNeedsGVisorsFiles(t *testing.T) {
-	for _, file := range []func(string) string{gvisorShim, gvisorSentry} {
+	for _, name := range []string{"containerd-shim-runsc-v1", "gvisor-bin/gvisor_sentry", "gvisor-bin/gvisor-sentry-prewarmer", "gvisor-bin/gvisor-proc-umounter"} {
 		runsc := fakeBinary(t, "runsc")
+		file := filepath.Join(filepath.Dir(runsc), name)
 		if err := CheckHandlerBinary(runsc); err != nil {
 			t.Fatalf("a whole gVisor release was refused: %v", err)
 		}
-		if err := os.Remove(file(runsc)); err != nil {
+		if err := os.Remove(file); err != nil {
 			t.Fatal(err)
 		}
-		if err := CheckHandlerBinary(runsc); err == nil || !strings.Contains(err.Error(), file(runsc)) {
-			t.Errorf("err = %v, want one naming %s", err, file(runsc))
+		if err := CheckHandlerBinary(runsc); err == nil || !strings.Contains(err.Error(), file) {
+			t.Errorf("err = %v, want one naming %s", err, file)
 		}
 	}
 }
@@ -253,6 +277,40 @@ func TestApplyHandlersRetriesAGVisorFileItCouldNotSync(t *testing.T) {
 	}
 	if got := findings(CheckHandlers(h), SeverityError); got != "" {
 		t.Errorf("errors after the retry = %q", got)
+	}
+}
+
+func TestWriteHandlersSyncsTheGVisorFilesBeforeTheDropIn(t *testing.T) {
+	path := redirectRuntimeConfD(t)
+	runsc := fakeBinary(t, "runsc")
+	f := newGVisorFiles(runsc, CgroupDriver())
+	dir := filepath.Dir(f.script)
+	var synced map[string]bool
+	syncDir = func(d string) error {
+		if _, err := os.Stat(path); os.IsNotExist(err) && f.check() == nil {
+			synced[d] = true
+		}
+		return nil
+	}
+	t.Cleanup(func() { syncDir = atomicfile.SyncDir })
+	for _, state := range []string{"new", "already written"} {
+		synced = map[string]bool{}
+		if _, err := writeHandlers(io.Discard, map[string]string{"gvisor": runsc}); err != nil {
+			t.Fatal(err)
+		}
+		if !synced[dir] || !synced[filepath.Dir(dir)] {
+			t.Errorf("%s: synced %v before the drop-in, want %s and its parent", state, synced, dir)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failDirSync(t)
+	if _, err := writeHandlers(io.Discard, map[string]string{"gvisor": runsc}); !errors.Is(err, atomicfile.ErrNotDurable) {
+		t.Errorf("err = %v, want ErrNotDurable", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the drop-in was written before its files were durable: %v", err)
 	}
 }
 

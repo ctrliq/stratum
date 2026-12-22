@@ -29,7 +29,7 @@ func fakeBinary(t *testing.T, name string) string {
 	p := filepath.Join(t.TempDir(), name)
 	files := []string{p}
 	if isGVisor(p) {
-		files = append(files, gvisorShim(p), gvisorSentry(p))
+		files = append(append(files, gvisorShim(p)), gvisorHelpers(p)...)
 	}
 	for _, f := range files {
 		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {

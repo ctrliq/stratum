@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
+	"github.com/ctrliq/stratum/internal/toolenv"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -31,15 +32,21 @@ func gvisorShim(path string) string {
 	return filepath.Join(filepath.Dir(path), gvisorShimName)
 }
 
-// gvisorSentry is the program gVisor's sandbox runs, kept beside runsc.
-func gvisorSentry(path string) string {
-	return filepath.Join(filepath.Dir(path), gvisorHelpersDir, "gvisor_sentry")
+// gvisorHelpers are the programs a sandbox cannot start without, kept beside runsc.
+func gvisorHelpers(path string) []string {
+	dir := filepath.Join(filepath.Dir(path), gvisorHelpersDir)
+	return []string{
+		filepath.Join(dir, "gvisor_sentry"),
+		filepath.Join(dir, "gvisor-sentry-prewarmer"),
+		filepath.Join(dir, "gvisor-proc-umounter"),
+	}
 }
 
 // gvisorScript clears the SELinux label containerd puts in every container's
 // spec, which runsc refuses, then becomes runsc. The shim kills and times out
 // its direct child, so the script must exec. The shim reads a failure's reason
-// from the --log file.
+// from the --log file. The pattern runs on to the spec's root, which follows
+// the process, so it cannot match an annotation named selinuxLabel.
 const gvisorScript = `#!/bin/sh
 ` + version.GeneratedMarker + ` (source: spec.node.runtimeHandlers)
 bundle= log= prev=
@@ -50,7 +57,12 @@ for a in "$@"; do
 done
 if [ -n "$bundle" ]; then
   spec=$bundle/config.json
-  if ! { LC_ALL=C sed 's/"selinuxLabel":"[^"]*"/"selinuxLabel":""/' "$spec" >"$spec.nolabel" && mv -f "$spec.nolabel" "$spec"; }; then
+  if ! (
+    PATH=` + toolenv.Path + ` LC_ALL=C
+    export PATH LC_ALL
+    sed 's/\("selinuxLabel": *\)"[^"]*"\(\( *, *"[^"]*": *{[^{}]*}\)* *} *, *"root": *{\)/\1""\2/' "$spec" >"$spec.nolabel" &&
+      mv -f "$spec.nolabel" "$spec"
+  ); then
     if [ -n "$log" ]; then
       echo '{"level":"error","msg":"stratum could not clear the SELinux label in the container spec"}' >>"$log"
     fi
@@ -115,10 +127,24 @@ func checkContent(path, want string, perm fs.FileMode) error {
 	return nil
 }
 
+// write syncs the directories even when the files are already there: an
+// earlier write may have failed before its sync.
 func (f gvisorFiles) write() error {
-	if f.check() == nil {
-		return nil
+	if f.check() != nil {
+		if err := f.replace(); err != nil {
+			return err
+		}
 	}
+	dir := filepath.Dir(f.script)
+	for _, d := range []string{dir, filepath.Dir(dir)} {
+		if err := syncDir(d); err != nil {
+			return fmt.Errorf("%w: %w", atomicfile.ErrNotDurable, err)
+		}
+	}
+	return nil
+}
+
+func (f gvisorFiles) replace() error {
 	if err := os.MkdirAll(filepath.Dir(f.script), 0o755); err != nil {
 		return err
 	}

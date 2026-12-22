@@ -227,10 +227,10 @@ configuration file to a pod that runs `nvidia-smi`.
 
 ### gVisor
 
-Install a [gVisor release](https://gvisor.dev/docs/user_guide/install/) from
-July 2026 or later, and keep `runsc`, `containerd-shim-runsc-v1` and the
-`gvisor-bin` directory together in one directory. Then declare `runsc` by its
-path in that directory, not through a link elsewhere:
+Install [gVisor](https://gvisor.dev/docs/user_guide/install/)
+`release-20261019.0` or later, and keep `runsc`, `containerd-shim-runsc-v1` and
+the `gvisor-bin` directory together in one directory. Then declare `runsc` by
+its path in that directory, not through a link elsewhere:
 
 ```yaml
 spec:
@@ -251,11 +251,11 @@ script removes it before it runs `runsc`. Other handlers keep their labels. For
 what this means on an SELinux host, see
 [Containers](../installation/configuration.md#containers).
 
-A handler counts as missing its binary while the shim or
-`gvisor-bin/gvisor_sentry` is not beside `runsc`: a worker join and
-`stratum runtime apply` refuse it, `stratum runtime check` exits 1, and the node
-loses the handler's label. Once the files are there, run
-`stratum runtime apply` to restore the label.
+A handler counts as missing its binary while the shim, or `gvisor_sentry`,
+`gvisor-sentry-prewarmer` or `gvisor-proc-umounter` in `gvisor-bin`, is not
+beside `runsc`: a worker join and `stratum runtime apply` refuse it,
+`stratum runtime check` exits 1, and the node loses the handler's label. Once
+the files are there, run `stratum runtime apply` to restore the label.
 
 gVisor's shim also reads `/run/containerd/runsc/config.toml`, or else
 `/etc/containerd/runsc/config.toml`, if the host has one. Its `grouping` and

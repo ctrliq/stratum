@@ -72,7 +72,7 @@ func ValidateHandler(name, path string) error {
 // this host. writeHandlers only warns when it fails, since the binary may be
 // mid-reinstall and the node's other pods must keep running; a caller that
 // can still refuse the node, before it joins, checks it itself. gVisor's runsc
-// also needs its shim and its sandbox program beside it.
+// also needs its shim and its sandbox programs beside it.
 func CheckHandlerBinary(path string) error {
 	if err := checkExecutable(path); err != nil {
 		return err
@@ -80,7 +80,7 @@ func CheckHandlerBinary(path string) error {
 	if !isGVisor(path) {
 		return nil
 	}
-	for _, p := range []string{gvisorShim(path), gvisorSentry(path)} {
+	for _, p := range append(gvisorHelpers(path), gvisorShim(path)) {
 		if err := checkExecutable(p); err != nil {
 			return fmt.Errorf("gVisor's %s needs the other files of its release beside it: %w", path, err)
 		}
