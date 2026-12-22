@@ -92,7 +92,7 @@ rm -rf "$TEST_TMP/diag"
 cmds=$TEST_TMP/cmds
 STUB_CMD_LOG=$cmds STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
 grep -q 'ausearch --input-logs ' "$cmds" || fail "ausearch does not read the audit logs directly"
-grep -q "grep -E '^(node=\[^ \]+ )?type=(AVC|USER_AVC|SELINUX_ERR)( |\$)'" "$cmds" || fail "the AVC dump is not filtered to AVC-type records"
+grep -qF -- "^(node=[^ ]+ )?type=(AVC|USER_AVC|SELINUX_ERR)( |\$)" "$cmds" || fail "the AVC dump is not filtered to AVC-type records"
 grep -q 'journalctl -u stratum -b ' "$cmds" || fail "the journal is not limited to the current boot"
 # AVC-type records survive with and without a node= prefix, an ausearch read
 # error survives (redacted), and PROCTITLE, which carries argv, does not.
