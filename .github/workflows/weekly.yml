@@ -256,6 +256,8 @@ jobs:
           name: selinux-diag-${{ strategy.job-index }}-${{ matrix.provider }}-${{ matrix.os }}-${{ matrix.goarch }}-${{ github.run_attempt }}
           path: _output/selinux-diag/
           if-no-files-found: ignore
+          # An unmasked artifact in a public repo: keep it a week, not the default 90 days.
+          retention-days: 7
 
       # Re-mint the federated credential for teardown: WIF access tokens live
       # about an hour and certified-conformance runs about four, so the token

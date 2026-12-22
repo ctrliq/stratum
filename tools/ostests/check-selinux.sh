@@ -64,11 +64,24 @@ done <"$OUT/nodes"
 
 # redact: the diagnostics are uploaded and GitHub masks nothing in them, and
 # stratum's own log and journal can carry a join token or certificate-key from
-# `stratum up`'s argv. Same two layers as provision.sh's token dump: flag-keyed
-# rules, then the generators' own shapes (bootstrap token, 64-hex key).
+# `stratum up`'s argv, or a kubeconfig, service-account token, Authorization
+# header or private key from a describe or a log line. Same two layers as
+# provision.sh's token dump: flag- and key-keyed rules, then the secrets' own
+# shapes (bootstrap token, 64-hex key, JWT, PEM block). Plain -E and basic
+# commands only, so GNU and BSD sed read it alike. A PEM block is several lines:
+# the range keeps the BEGIN line, as a marker, and drops the rest, so a block
+# with no END line drops everything after it, which fails closed.
 redact() {
   sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
          -e 's/--certificate-key[ =][^ ]*/--certificate-key REDACTED/g' \
+         -e 's/(client-key-data|client-certificate-data|token)"?: *"?[^ ",]+/\1: REDACTED/g' \
+         -e 's/[Bb][Ee][Aa][Rr][Ee][Rr] +[^ "'"'"',]+/Bearer REDACTED/g' \
+         -e 's/eyJ[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]*)*/REDACTED/g' \
+         -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/[REDACTED PRIVATE KEY]/' \
+         -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/{' \
+         -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/!d' \
+         -e 's/.*/[REDACTED PRIVATE KEY]/' \
+         -e '}' \
          -e 's/[a-z0-9]{6}\.[a-z0-9]{16}/REDACTED/g' \
          -e 's/[0-9a-f]{64}/REDACTED/g'
 }

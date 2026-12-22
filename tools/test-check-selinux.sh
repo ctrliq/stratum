@@ -37,7 +37,15 @@ backend_ssh() {
       eval "$cmd" ;;
     *"wait --for=condition=Ready pod -l k8s-app=kube-dns"*) [[ -z ${STUB_DNS_NOT_READY:-} ]] ;;
     *"describe pods -l k8s-app=kube-dns"*) echo "stub describe: coredns-x not Ready" ;;
-    *"journalctl -u stratum -b "*) echo "stub journal"; echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})" ;;
+    *"journalctl -u stratum -b "*) echo "stub journal"; printf '%s\n' \
+        'sa=eyJhbGciOiJSUzI1NiIsImtpZCI6Inh4eCJ9.eyJpc3MiOiJrdWJlcm5ldGVzL3NlcnZpY2VhY2NvdW50In0.c2lnbmF0dXJl' \
+        'Authorization: Bearer s3cr3tbearervalue' \
+        '    client-key-data: LS0tLS1CRUdJTmNsaWVudGtleWJvZHk=' \
+        '    token: s3cr3ttokenvalue' \
+        '-----BEGIN RSA PRIVATE KEY-----' 'MIIEowIBAAKCAQEAs3cr3tpemline1' 's3cr3tpemline2' '-----END RSA PRIVATE KEY-----' \
+        'after-pem line survives' \
+        '{"k":"-----BEGIN PRIVATE KEY-----\\ns3cr3tonelinepem\\n-----END PRIVATE KEY-----"}' \
+        'after-oneline-pem line survives'; echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})" ;;
     *"tail -n 200 /var/log/stratum-up.log"*) [[ ${STUB_HANG_NODE:-} != "$1" ]] || bash -c 'trap "" TERM; sleep 120 & echo $! >"$0"; wait' "$STUB_GC_PID"; echo "stub up log"; echo "joining with --token ghijkl.0123456789abcdef" ;;
     *"/sys/fs/selinux/enforce"*) echo Enforcing ;;
     *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo "${STUB_RUNTIME_DOMAIN:-container_runtime_t}" ;;
@@ -88,6 +96,13 @@ d=$TEST_TMP/diag/node-node1.txt
 grep -q 'stub up log' "$d" || fail "no stratum-up.log tail in the node file"
 if grep -Eq 'abcdef\.0123|ghijkl\.0123|aaaaaaaaaaaaaaaa' "$d"; then fail "a join credential reached the node file: $(cat "$d")"; fi
 grep -q 'REDACTED' "$d" || fail "the node file was not redacted"
+for secret in eyJhbGciOiJSUzI1NiIs c2lnbmF0dXJl s3cr3tbearervalue LS0tLS1CRUdJTmNsaWVudGtleWJvZHk= s3cr3ttokenvalue MIIEowIBAAKCAQEA s3cr3tpemline s3cr3tonelinepem; do
+  if grep -qF -- "$secret" "$d"; then fail "'$secret' survived redaction: $(cat "$d")"; fi
+done
+markers=$(grep -c 'REDACTED PRIVATE KEY' "$d" || true)
+[[ $markers == 2 ]] || fail "want one marker per PEM block (2), got $markers: $(cat "$d")"
+grep -q 'after-pem line survives' "$d" || fail "a line after a PEM block was dropped"
+grep -q 'after-oneline-pem line survives' "$d" || fail "a line after a one-line PEM was dropped"
 rm -rf "$TEST_TMP/diag"
 cmds=$TEST_TMP/cmds
 STUB_CMD_LOG=$cmds STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
