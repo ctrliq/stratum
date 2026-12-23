@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/ctrliq/stratum/internal/k8sutil"
 )
@@ -78,7 +79,8 @@ func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, no
 		undecided = append(undecided, csr)
 		if named {
 			if err := p.holdRegistered(ctx, csr, name); err != nil {
-				log.Printf("stratum-operator: move node name %s from CSR %s to its registered node: %v", name, csr.Name, err)
+				log.Printf("stratum-operator: move node name %s from CSR %s to its registered node (claim ConfigMap kube-system/%s): %v",
+					name, csr.Name, nodeClientClaimName(name), err)
 				return
 			}
 			p.claims[name]++
@@ -178,24 +180,27 @@ func (p *nodeClientPass) holdRegistered(ctx context.Context, csr *certv1.Certifi
 		return nil
 	}
 	client := p.cs.CoreV1().ConfigMaps(metav1.NamespaceSystem)
-	claim, err := client.Get(ctx, nodeClientClaimName(name), metav1.GetOptions{})
-	if err != nil {
-		return err
-	}
-	// The pass's claim list may be behind, so the claim says who holds it.
-	if claim.Data["nodeName"] != name {
-		return fmt.Errorf("node-client claim %s has unexpected node name %q", claim.Name, claim.Data["nodeName"])
-	}
-	p.owners[name], p.claimRead[name] = claim.Data["csrUID"], true
-	if claim.Data["csrUID"] != string(csr.UID) {
+	// A conflict is tried again here: a later pass may no longer find the Node.
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		claim, err := client.Get(ctx, nodeClientClaimName(name), metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		// The pass's claim list may be behind, so the claim says who holds it.
+		if claim.Data["nodeName"] != name {
+			return fmt.Errorf("node-client claim %s has unexpected node name %q", claim.Name, claim.Data["nodeName"])
+		}
+		p.owners[name], p.claimRead[name] = claim.Data["csrUID"], true
+		if claim.Data["csrUID"] != string(csr.UID) {
+			return nil
+		}
+		claim.Data["csrName"], claim.Data["csrUID"] = name, owner
+		if _, err := client.Update(ctx, claim, metav1.UpdateOptions{}); err != nil {
+			return err
+		}
+		p.owners[name] = owner
 		return nil
-	}
-	claim.Data["csrName"], claim.Data["csrUID"] = name, owner
-	if _, err := client.Update(ctx, claim, metav1.UpdateOptions{}); err != nil {
-		return err
-	}
-	p.owners[name] = owner
-	return nil
+	})
 }
 
 // recordNodeClientPending writes the node a pending CSR asks for and why it
