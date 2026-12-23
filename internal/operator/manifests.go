@@ -70,6 +70,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -1122,11 +1123,12 @@ func (d *manifestDeployer) updateLooseOwnership(inv *pruneInventory, current map
 // object still stands.
 //
 // The delete is conditional on the object the label was read from. Any write in
-// between, a status update included, is a conflict and the object is read again.
-// One that conflicts on every attempt stays recorded for the next pass.
+// between, a status update included, is a conflict and the object is read again,
+// three times in all with no wait. After that the ref stays recorded and the
+// next pass retries.
 func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource, shared bool) (deleted bool, err error) {
 	ri := d.dyn.Resource(gvr).Namespace(id.namespace)
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	err = retry.RetryOnConflict(wait.Backoff{Steps: 3}, func() error {
 		obj, err := ri.Get(ctx, id.name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			deleted = true // no delete: one by name could take a replacement

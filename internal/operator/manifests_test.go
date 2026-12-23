@@ -267,12 +267,9 @@ func (r *manifestReactor) resolveAPIServer(ctx context.Context, vip, selfIP stri
 	return r.d.resolveAPIServer(ctx, vip, selfIP)
 }
 
-// store keeps what a stack applied, so that a later read finds it. It does not
-// model a loose file's apply, which takes the stack label off a real object.
+// store keeps what a pass applied, so that a later read finds it. A loose
+// file's apply takes the stack label off, as it does on a real apiserver.
 func (r *manifestReactor) store(pa clienttesting.PatchActionImpl, obj *unstructured.Unstructured) error {
-	if obj.GetLabels()[group+"/stack"] == "" {
-		return nil
-	}
 	stored := obj.DeepCopy()
 	stored.SetNamespace(pa.GetNamespace())
 	err := r.fakeDyn.Tracker().Create(pa.GetResource(), stored, pa.GetNamespace())
@@ -1443,13 +1440,13 @@ func TestPruneDeletesOnlyTheObjectItRead(t *testing.T) {
 		name      string
 		conflicts int  // deletes the apiserver refuses before it accepts one
 		relabel   bool // the change behind the first refusal is a relabel
-		attempts  int  // deletes sent; 0 means as many as the pass tries
+		attempts  int  // deletes sent
 		wantKept  bool // the ref stays recorded
 	}{
 		{name: "unchanged", attempts: 1},
 		{name: "changed twice", conflicts: 2, attempts: 3},
 		{name: "relabelled", conflicts: 1, relabel: true, attempts: 1},
-		{name: "changes every time", conflicts: 1000, wantKept: true},
+		{name: "changes every time", conflicts: 1000, attempts: 3, wantKept: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := labelled("v1", "ConfigMap", "kube-system", "data", "old")
@@ -1478,7 +1475,7 @@ func TestPruneDeletesOnlyTheObjectItRead(t *testing.T) {
 				t.Errorf("prune complete = %v, want %v", got, !tc.wantKept)
 			}
 
-			if tc.attempts != 0 && len(r.deletes) != tc.attempts {
+			if len(r.deletes) != tc.attempts {
 				t.Errorf("%d deletes sent, want %d", len(r.deletes), tc.attempts)
 			}
 			for _, d := range r.deletes {
