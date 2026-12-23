@@ -114,6 +114,12 @@ const NodeMarkPolicy = "stratum-node-uninstall-mark"
 // plane's supervisor puts them in place.
 const ControlPlaneLabelPolicy = "stratum-node-control-plane-label"
 
+// CiliumLeasePolicy names the ValidatingAdmissionPolicy, and its binding, that
+// hold the Cilium agent, whose token is on every node, to its own L2
+// announcement Leases (internal/addons/manifests/cilium-lease-policy.yaml).
+// Every control plane's supervisor puts them in place.
+const CiliumLeasePolicy = "stratum-cilium-agent-leases"
+
 // JoinFencePolicy names the ValidatingAdmissionPolicy, and its binding, that
 // hold a control-plane join token to its own maintenance fence
 // (internal/addons/manifests/join-fence-policy.yaml): it may write only the
