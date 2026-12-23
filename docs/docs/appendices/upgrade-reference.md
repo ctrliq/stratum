@@ -1063,12 +1063,7 @@ every other port and rule as it is.
 | `endPort` lower than `port` | Omit `endPort`. | Same access |
 | Named port under `egress` or `egressDeny` | Keep the name and omit `endPort`. | Same access |
 | Named port under `ingress` | Keep the name and omit `endPort`. | Narrower: only the named port stays open |
-| Named port under `ingressDeny` | Keep the name and omit `endPort`. If the lowest number any selected pod gives the name is below `endPort`, also add an entry to the same rule with that number as `port`, the old `endPort` and the same `protocol`, if one is set. | Same or broader block. Without the added entry, the rest of the range opens. |
-
-If an `ingress` entry needs its whole range, use a number only when every pod the
-policy selects gives the name the same number and the same protocol. Then use
-that number, keep `endPort`, and set `protocol` to that protocol. Otherwise, add
-numeric entries for the extra ports you need.
+| Named port under `ingressDeny` | Keep the name and omit `endPort`. If the lowest number any selected pod gives the name is below `endPort`, also add an entry to the same rule with that number as `port`, the old `endPort` and the same `protocol`, if one is set. Make both changes in one edit. | Same or broader block. This can block traffic that worked before, including UDP if you omitted `protocol`. Test required connections before upgrading. Without the added entry, the rest of the range opens. |
 
 A single-node test covered these fixes. It tested an `endPort` lower than `port`
 under `ingress` only. Versions before v1.20.5 were not tested.
