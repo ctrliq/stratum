@@ -109,6 +109,8 @@ func TestHeldClusterStackKeepsItsObjectsWhileOtherStacksPrune(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := deployFixture(t, cp("cp1", "10.0.0.11"))
+			r.live(t, "alpha", "b")
+			r.live(t, "gpu", "g-old")
 			seedRecord(t, r.dir, map[string][]objRef{
 				"gpu":   {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "g-old"}},
 				"alpha": {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "a"}, {GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "b"}},
@@ -144,6 +146,7 @@ func TestHeldClusterStackKeepsItsObjectsWhileOtherStacksPrune(t *testing.T) {
 
 func TestClusterStackRenderingNothingPrunesItsObjects(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "gpu", "g-old")
 	seedRecord(t, r.dir, map[string][]objRef{"gpu": {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "g-old"}}})
 	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
 	var got ClusterStackOutcome
@@ -175,6 +178,7 @@ func TestClusterStackIsNotPrunedWhileADeleteWaitsForARetry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := deployFixture(t)
+			r.live(t, "gpu", "g-old")
 			seed(t, r)
 			writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
 			r.failNextDeleteOf = "g-old"
@@ -197,6 +201,7 @@ func TestClusterStackIsNotPrunedWhileADeleteWaitsForARetry(t *testing.T) {
 
 func TestStagedDirectoryNamedForAClusterStackIsSkipped(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "gpu", "g-old")
 	seedRecord(t, r.dir, map[string][]objRef{"gpu": {kubeCM("staged"), kubeCM("g-old")}})
 	writeManifest(t, filepath.Join(r.dir, "gpu", "staged.yaml"), configMap("staged", "kube-system"))
 	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}, nil)})
@@ -363,6 +368,7 @@ func TestClusterStackOutcomeNamesNoDocumentBody(t *testing.T) {
 
 func TestOneHeldClusterStackDoesNotStopAnother(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "gpu", "g-old")
 	seedRecord(t, r.dir, map[string][]objRef{"bad": {kubeCM("b-old")}, "gpu": {kubeCM("g-old")}})
 	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
 	var gpu ClusterStackOutcome
@@ -486,6 +492,7 @@ func TestClusterStackStateKeysDoNotCollideWithStagedFiles(t *testing.T) {
 func TestHeldClusterStackKeepsWhatAnyNodeRecordedInTheClusterInventory(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
+	r.live(t, "alpha", "b")
 	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
 		"cp1": {"alpha": {kubeCM("a"), kubeCM("b")}},
 		"cp2": {"gpu": {kubeCM("g-old")}},

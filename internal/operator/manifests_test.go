@@ -100,7 +100,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	fakeDyn.PrependReactor("patch", "widgets", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		pa := a.(clienttesting.PatchActionImpl)
@@ -109,7 +109,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	// Deployments and StorageClasses record like the others: the sentinel rows
 	// apply the CoreDNS Deployment and the local-path StorageClass.
@@ -120,7 +120,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	fakeDyn.PrependReactor("patch", "storageclasses", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		pa := a.(clienttesting.PatchActionImpl)
@@ -129,7 +129,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	fakeDyn.PrependReactor("patch", "runtimeclasses", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		pa := a.(clienttesting.PatchActionImpl)
@@ -138,7 +138,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	fakeDyn.PrependReactor("delete", "runtimeclasses", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		r.deletes = append(r.deletes, a.(clienttesting.DeleteAction))
@@ -265,6 +265,31 @@ func (r *manifestReactor) restart() { r.d.state = map[string]manifestFileState{}
 // deployer's dynamic client.
 func (r *manifestReactor) resolveAPIServer(ctx context.Context, vip, selfIP string) (addons.APIServer, error) {
 	return r.d.resolveAPIServer(ctx, vip, selfIP)
+}
+
+// store keeps what a stack applied, so that a later read finds it. It does not
+// model a loose file's apply, which takes the stack label off a real object.
+func (r *manifestReactor) store(pa clienttesting.PatchActionImpl, obj *unstructured.Unstructured) error {
+	if obj.GetLabels()[group+"/stack"] == "" {
+		return nil
+	}
+	stored := obj.DeepCopy()
+	stored.SetNamespace(pa.GetNamespace())
+	err := r.fakeDyn.Tracker().Create(pa.GetResource(), stored, pa.GetNamespace())
+	if apierrors.IsAlreadyExists(err) {
+		err = r.fakeDyn.Tracker().Update(pa.GetResource(), stored, pa.GetNamespace())
+	}
+	return err
+}
+
+// live puts into the cluster ConfigMaps that stack applied before the test.
+func (r *manifestReactor) live(t *testing.T, stack string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := r.fakeDyn.Tracker().Add(labelled("v1", "ConfigMap", "kube-system", name, stack)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func (r *manifestReactor) reset() { r.patches, r.deletes = nil, nil }
@@ -443,6 +468,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("an apply that errors prunes nothing", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "stack.yaml"),
@@ -473,6 +499,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("a file that does not parse prunes nothing", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "stack.yaml"), configMap("a", "kube-system"))
@@ -500,6 +527,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("an unresolved apiserver sentinel prunes nothing", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "")) // labelled control plane with no address
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "cilium.yaml"),
@@ -527,6 +555,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("an empty stack file prunes nothing", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		// `helm template > stack.yaml` truncates the file before it writes.
@@ -554,6 +583,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("an empty directory makes no API call", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		r.fakeDyn.ClearActions()
@@ -586,6 +616,7 @@ func TestPruneKeepsAFailedDeleteInTheRecord(t *testing.T) {
 
 	t.Run("a server error keeps b in the record for a retry", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "b")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "stack.yaml"), configMap("a", "kube-system"))
@@ -611,6 +642,7 @@ func TestPruneKeepsAFailedDeleteInTheRecord(t *testing.T) {
 
 	t.Run("NotFound is done: b is dropped at once", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "b")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "stack.yaml"), configMap("a", "kube-system"))
@@ -781,6 +813,7 @@ func TestReconcileManifestsARestartedDeployerReappliesOnce(t *testing.T) {
 // declaring is deleted, the one it keeps stays.
 func TestPruneReadsTheRecordFormatThisReleaseWrites(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "alpha", "b")
 	dir := r.dir
 	golden, err := os.ReadFile(filepath.Join("testdata", "applied.json"))
 	if err != nil {
@@ -848,6 +881,7 @@ func TestReconcileManifestsCorruptRecordRequiresExplicitRecovery(t *testing.T) {
 // resync window: change detection reads the deployer's apply state, never the record.
 func TestPruneRecordWriteFailureIsRetriedNextPass(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "alpha", "old")
 	dir := r.dir
 	seed := map[string][]objRef{"alpha": {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "old"}}}
 	b, err := json.Marshal(seed)
@@ -1194,6 +1228,7 @@ func TestPruneKeepsLooseObjectsWithoutOwningThem(t *testing.T) {
 func TestPruneIsDrivenByTheClusterInventory(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
+	r.live(t, "alpha", "old")
 	dir := r.dir
 	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
 		"cp1": {"alpha": {kubeCM("old")}},  // this node's entry, from the old controller
@@ -1374,6 +1409,91 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 	}
 }
 
+// seedHandDropped records data under cp1's hand-dropped stack "old".
+func seedHandDropped(t *testing.T, r *manifestReactor) {
+	t.Helper()
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {"old": {kubeCM("data")}}}})
+	if _, err := r.fakeCs.CoreV1().Nodes().Create(context.Background(), cpNode("cp1"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A delete by name after a read found nothing would take a replacement created
+// in between.
+func TestPruneSendsNoDeleteForAMissingObject(t *testing.T) {
+	r := deployFixture(t)
+	seedHandDropped(t, r)
+
+	if !r.d.pruneStacks(context.Background(), map[string][]objRef{}, nil, nil) {
+		t.Error("prune reported incomplete")
+	}
+
+	if len(r.deletes) != 0 {
+		t.Errorf("deletes %v, want none", r.deleteNames())
+	}
+	if refs := clusterInventory(t, r.fakeCs).union(); len(refs) != 0 {
+		t.Errorf("the inventory still records %+v", refs)
+	}
+}
+
+// The delete is conditional on the object the label was read from. A conflict
+// re-reads it, so a status write costs a retry and a relabel keeps the object.
+func TestPruneDeletesOnlyTheObjectItRead(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		conflicts int  // deletes the apiserver refuses before it accepts one
+		relabel   bool // the change behind the first refusal is a relabel
+		attempts  int  // deletes sent; 0 means as many as the pass tries
+		wantKept  bool // the ref stays recorded
+	}{
+		{name: "unchanged", attempts: 1},
+		{name: "changed twice", conflicts: 2, attempts: 3},
+		{name: "relabelled", conflicts: 1, relabel: true, attempts: 1},
+		{name: "changes every time", conflicts: 1000, wantKept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := labelled("v1", "ConfigMap", "kube-system", "data", "old")
+			obj.SetUID("uid-1")
+			obj.SetResourceVersion("7")
+			r := deployFixture(t, obj)
+			seedHandDropped(t, r)
+			refused := 0
+			r.fakeDyn.PrependReactor("delete", "configmaps", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				if refused >= tc.conflicts {
+					return false, nil, nil
+				}
+				refused++
+				r.deletes = append(r.deletes, a.(clienttesting.DeleteAction))
+				if tc.relabel {
+					moved := obj.DeepCopy()
+					moved.SetLabels(map[string]string{group + "/stack": "myapp"})
+					if err := r.fakeDyn.Tracker().Update(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, moved, "kube-system"); err != nil {
+						t.Error(err)
+					}
+				}
+				return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "data", errors.New("precondition failed"))
+			})
+
+			if got := r.d.pruneStacks(context.Background(), map[string][]objRef{}, nil, nil); got == tc.wantKept {
+				t.Errorf("prune complete = %v, want %v", got, !tc.wantKept)
+			}
+
+			if tc.attempts != 0 && len(r.deletes) != tc.attempts {
+				t.Errorf("%d deletes sent, want %d", len(r.deletes), tc.attempts)
+			}
+			for _, d := range r.deletes {
+				p := d.(clienttesting.DeleteActionImpl).DeleteOptions.Preconditions
+				if p == nil || p.UID == nil || *p.UID != "uid-1" || p.ResourceVersion == nil || *p.ResourceVersion != "7" {
+					t.Fatalf("delete preconditions = %+v, want the UID and resourceVersion read", p)
+				}
+			}
+			if got := len(clusterInventory(t, r.fakeCs).union()) == 1; got != tc.wantKept {
+				t.Errorf("ref kept = %v, want %v", got, tc.wantKept)
+			}
+		})
+	}
+}
+
 // TestPruneSuspendsWhileAControlPlaneHasNotContributed: the migration opens
 // only when every control-plane node in cluster state has published its
 // inventory entry. Pruning before cp2's contribution would delete the objects
@@ -1386,6 +1506,7 @@ func TestPruneSuspendsWhileAControlPlaneHasNotContributed(t *testing.T) {
 
 	t.Run("a missing contribution suspends pruning", func(t *testing.T) {
 		r := deployFixture(t)
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
 			"cp1": {"alpha": {kubeCM("old")}}, // cp2 has not contributed
@@ -1423,6 +1544,7 @@ func TestPruneSuspendsWhileAControlPlaneHasNotContributed(t *testing.T) {
 
 	t.Run("an explicit recovery entry closes the migration", func(t *testing.T) {
 		r := deployFixture(t)
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedInventory(t, r.fakeCs, pruneInventory{
 			Nodes: map[string]map[string][]objRef{
@@ -1612,6 +1734,7 @@ func TestDesiredWithoutARecordAppliesAsToday(t *testing.T) {
 
 	t.Run("an inventory without a desired record", func(t *testing.T) {
 		r := deployFixture(t)
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode("cp1"), metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
@@ -1753,6 +1876,7 @@ func TestDesiredHandDroppedStackIsApplyOnly(t *testing.T) {
 func TestDesiredEmptyGenerationPrunesTheLastStack(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
+	r.live(t, "alpha", "last-stack", "second")
 	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode("cp1"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -2201,6 +2325,8 @@ func TestSentinelUnresolvableSuspendsPruning(t *testing.T) {
 
 	t.Run("a missing record skips the file and suspends pruning", func(t *testing.T) {
 		r := deployFixture(t)
+		r.live(t, "coredns", "old-coredns")
+		r.live(t, "beta", "old-beta")
 		dir := r.dir
 		seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
 			"cp1": {

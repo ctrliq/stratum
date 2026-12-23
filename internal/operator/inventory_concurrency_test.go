@@ -21,6 +21,7 @@ import (
 func TestPrunePreservesConcurrentMigrationContribution(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
+	r.live(t, "legacy", "only-legacy-remembers")
 	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {}}})
 	legacy := kubeCM("only-legacy-remembers")
 	seedRecord(t, r.dir, map[string][]objRef{"legacy": {legacy}})
@@ -54,6 +55,7 @@ func TestClusterInventoryRelinquishesLooseOnlyObjects(t *testing.T) {
 		t.Run(map[bool]string{false: "loose only", true: "also stack owned"}[stackOwned], func(t *testing.T) {
 			ctx := context.Background()
 			r := deployFixture(t)
+			r.live(t, "old-stack", "moved")
 			moved := kubeCM("moved")
 			seedInventory(t, r.fakeCs, pruneInventory{Recovery: true, Nodes: map[string]map[string][]objRef{
 				"cp1": {}, "cp2": {"old-stack": {moved}},

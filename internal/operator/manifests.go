@@ -76,6 +76,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/ctrliq/stratum/internal/addons"
 	"github.com/ctrliq/stratum/internal/k8sutil"
@@ -1119,33 +1120,34 @@ func (d *manifestDeployer) updateLooseOwnership(inv *pruneInventory, current map
 // control plane's hand-dropped stack records it. An object left in place loses
 // only this ref. deleted is false for it, and another stack's ref to the same
 // object still stands.
+//
+// The delete is conditional on the object the label was read from. Any write in
+// between, a status update included, is a conflict and the object is read again.
+// One that conflicts on every attempt stays recorded for the next pass.
 func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource, shared bool) (deleted bool, err error) {
-	obj, err := d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		return false, err
-	default:
+	ri := d.dyn.Resource(gvr).Namespace(id.namespace)
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj, err := ri.Get(ctx, id.name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			deleted = true // no delete: one by name could take a replacement
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		if label := obj.GetLabels()[group+"/stack"]; label != stack && (label != "" || shared || d.isClusterStack(stack)) {
 			log.Printf("manifests: %s %s/%s is recorded for stack %s and does not carry its label, so it is left in place", id.gr, id.namespace, id.name, stack)
-			return false, nil
+			return nil
 		}
-	}
-	if err := d.deleteRef(ctx, id, gvr); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// deleteRef deletes the object a resolved ref stands for, at the effective
-// namespace its identity carries — the one the pass applied it to.
-func (d *manifestDeployer) deleteRef(ctx context.Context, id objIdentity, gvr schema.GroupVersionResource) error {
-	ri := d.dyn.Resource(gvr).Namespace(id.namespace)
-	err := ri.Delete(ctx, id.name, metav1.DeleteOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil // already gone — pruning is idempotent
-	}
-	return err
+		uid, version := obj.GetUID(), obj.GetResourceVersion()
+		err = ri.Delete(ctx, id.name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
 }
 
 // clusterInputsDataKey holds the cluster-inputs document inside the inventory

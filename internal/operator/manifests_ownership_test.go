@@ -374,6 +374,7 @@ func TestRuntimeClassStackLeavesAClassItDidNotCreate(t *testing.T) {
 		t.Run(handler, func(t *testing.T) {
 			ctx := context.Background()
 			r := deployFixture(t, cp("cp1", "10.0.0.11"), runtimeClass("nvidia", handler, map[string]string{"app.kubernetes.io/managed-by": "gpu-operator"}))
+			r.live(t, "coredns", "orphan")
 			seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {"coredns": {kubeCM("orphan")}}}})
 			stack := filepath.Join(r.dir, addons.RuntimeClassStack)
 			writeManifest(t, filepath.Join(stack, "runtime-classes.yaml"), string(addons.RenderRuntimeClasses([]string{"gvisor", "nvidia"})))
