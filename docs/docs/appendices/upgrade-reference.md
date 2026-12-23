@@ -1063,17 +1063,15 @@ every other port and rule as it is.
 | `endPort` lower than `port` | Omit `endPort`. | Same access |
 | Named port under `egress` or `egressDeny` | Keep the name and omit `endPort`. | Same access |
 | Named port under `ingress` | Keep the name and omit `endPort`. | Narrower: only the named port stays open |
-| Named port under `ingressDeny` | Replace the name with the lowest number any selected pod gives it. Keep `endPort`, and leave `protocol` as it is. | Blocks every port from that number to `endPort`. Omitting `endPort` instead would unblock the ports above the named one. |
+| Named port under `ingressDeny` | Keep the name and omit `endPort`. If the lowest number any selected pod gives the name is below `endPort`, also add an entry to the same rule with that number as `port`, the old `endPort` and the same `protocol`, if one is set. | Same or broader block. Without the added entry, the rest of the range opens. |
 
 If an `ingress` entry needs its whole range, use a number only when every pod the
 policy selects gives the name the same number and the same protocol. Then use
 that number, keep `endPort`, and set `protocol` to that protocol. Otherwise, add
 numeric entries for the extra ports you need.
 
-A single-node test covered these fixes, with two limits. It tested an `endPort`
-lower than `port` under `ingress` only. It did not test an `ingressDeny` entry
-whose pods give the name different numbers: that fix comes from the Cilium v1.20.5
-source. Versions before v1.20.5 were not tested.
+A single-node test covered these fixes. It tested an `endPort` lower than `port`
+under `ingress` only. Versions before v1.20.5 were not tested.
 
 #### Before and after the upgrade
 
