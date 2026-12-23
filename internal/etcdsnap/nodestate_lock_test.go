@@ -59,4 +59,11 @@ func TestNodeStateLockWaitsThenGivesUp(t *testing.T) {
 	if took := time.Since(start); !errors.Is(err, context.Canceled) || took >= lockWait/2 {
 		t.Errorf("a cancelled save returned %v after %s, want context.Canceled well before the %s wait", err, took, lockWait)
 	}
+	// Only a held lock is waited for.
+	version.NodeUpgradeLockPath = filepath.Join(t.TempDir(), "absent", "node.lock")
+	start = time.Now()
+	_, err = nodeStateLock(context.Background())
+	if took := time.Since(start); err == nil || took >= lockWait/2 {
+		t.Errorf("an unopenable lock returned %v after %s, want its error at once", err, took)
+	}
 }

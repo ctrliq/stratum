@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
@@ -94,8 +95,9 @@ var (
 	lockEvery = 2 * time.Second
 )
 
-// waitForLock retries acquire until it succeeds, lockWait has passed or ctx
-// ends, and then returns the last refusal or ctx's error.
+// waitForLock retries acquire while the lock is held, until lockWait has passed
+// or ctx ends, and then returns the last refusal or ctx's error. Any other
+// failure is returned at once.
 func waitForLock(ctx context.Context, acquire func() (func(), error)) (func(), error) {
 	deadline := time.Now().Add(lockWait)
 	for {
@@ -103,7 +105,7 @@ func waitForLock(ctx context.Context, acquire func() (func(), error)) (func(), e
 		if err == nil {
 			return release, nil
 		}
-		if time.Now().After(deadline) {
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
 			return nil, err
 		}
 		select {

@@ -56,8 +56,8 @@ func Acquire(op string) (release func(), err error) {
 				holding = h.op
 			}
 		}
-		return nil, fmt.Errorf("stratum %s: %s is already running on this node (%s holds %s); nothing was changed",
-			op, holding, by, version.NodeUpgradeLockPath)
+		return nil, heldError(fmt.Sprintf("stratum %s: %s is already running on this node (%s holds %s); nothing was changed",
+			op, holding, by, version.NodeUpgradeLockPath))
 	}
 	// Best effort: the recorded holder only improves a refusal's message, and
 	// the lock is held whether or not that write succeeds.
@@ -78,6 +78,15 @@ func Acquire(op string) (release func(), err error) {
 		})
 	}, nil
 }
+
+// heldError is the refusal of a lock another operation holds. It unwraps to
+// syscall.EWOULDBLOCK, so a caller that can wait tells it from a lock it could
+// not take at all.
+type heldError string
+
+func (e heldError) Error() string { return string(e) }
+
+func (heldError) Unwrap() error { return syscall.EWOULDBLOCK }
 
 // holder is what a lock file records about the operation holding it: its
 // operation and pid. op is empty when the holder recorded only its pid, the

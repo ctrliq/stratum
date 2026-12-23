@@ -177,7 +177,7 @@ func snapshotRestore(t *testing.T, restoreErr error) (destructiveOut, error) {
 	t.Helper()
 	fakeStratumHost(t)
 	withDestructiveDeps(t, func(deps *destructiveDeps) {
-		deps.restoreLocalSeed = func(_ io.Writer, _ string) error { return restoreErr }
+		deps.restoreLocalSeed = func(context.Context, io.Writer, string) error { return restoreErr }
 	})
 	_, out, err := SnapshotRestoreHandler()(context.Background(), nil, SnapshotRestoreIn{Snapshot: "/var/backups/etcd/x.db"})
 	return out, err
@@ -1349,7 +1349,10 @@ func recordingDeps(fired *[]string) destructiveDeps {
 			*fired = append(*fired, "migrateEtcdCACluster")
 			return nil
 		},
-		restoreLocalSeed: func(io.Writer, string) error { *fired = append(*fired, "restoreLocalSeed"); return nil },
+		restoreLocalSeed: func(context.Context, io.Writer, string) error {
+			*fired = append(*fired, "restoreLocalSeed")
+			return nil
+		},
 		removeRestoreCopies: func(shown []etcdsnap.RestoreCopy) ([]etcdsnap.RestoreCopy, error) {
 			*fired = append(*fired, "removeRestoreCopies")
 			return nil, nil
@@ -1659,7 +1662,11 @@ func TestDestructiveHandlers_PassTheValidatedOptions(t *testing.T) {
 		var fired []string
 		deps := recordingDeps(&fired)
 		var got string
-		deps.restoreLocalSeed = func(_ io.Writer, p string) error { fired = append(fired, "restoreLocalSeed"); got = p; return nil }
+		deps.restoreLocalSeed = func(_ context.Context, _ io.Writer, p string) error {
+			fired = append(fired, "restoreLocalSeed")
+			got = p
+			return nil
+		}
 		setDestructiveDeps(t, deps)
 
 		for _, tc := range []struct {

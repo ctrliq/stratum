@@ -62,6 +62,7 @@ func NewServer(o Options) *sdk.Server {
 // Serve runs the server on the configured transport until ctx is done.
 func Serve(ctx context.Context, srv *sdk.Server, o Options) error {
 	log := o.NewLogger()
+	srv.AddReceivingMiddleware(carryServerContext(ctx))
 	switch o.Transport {
 	case "", "stdio":
 		log.Info("serving MCP over stdio",
@@ -161,6 +162,36 @@ func Serve(ctx context.Context, srv *sdk.Server, o Options) error {
 	default:
 		return fmt.Errorf("unknown transport %q: want stdio or http", o.Transport)
 	}
+}
+
+type serverContextKey struct{}
+
+// carryServerContext puts the server's own context on every request. The SDK
+// leaves a running handler's context alone when the server stops, so a handler
+// that has to notice asks untilServerStops.
+func carryServerContext(server context.Context) sdk.Middleware {
+	return func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			return next(context.WithValue(ctx, serverContextKey{}, server), method, req)
+		}
+	}
+}
+
+// untilServerStops is the request context ctx, also cancelled when the server
+// serving it is told to stop.
+func untilServerStops(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	server, ok := ctx.Value(serverContextKey{}).(context.Context)
+	if !ok {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(server, cancel)
+	// AfterFunc runs cancel on its own goroutine; a server already stopping
+	// has to show at once.
+	if server.Err() != nil {
+		cancel()
+	}
+	return ctx, func() { stop(); cancel() }
 }
 
 // addrIsLoopback reports whether a bound listener is reachable only from

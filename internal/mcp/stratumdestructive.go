@@ -148,7 +148,7 @@ type destructiveDeps struct {
 	// refuses a cluster run before it, and the flag validator owns that
 	// refusal, so no handler path reaches a nil field.
 	migrateKubeletCACluster func(context.Context, io.Writer, certs.KubeletCAOptions) error
-	restoreLocalSeed        func(io.Writer, string) error
+	restoreLocalSeed        func(context.Context, io.Writer, string) error
 	removeRestoreCopies     func([]etcdsnap.RestoreCopy) ([]etcdsnap.RestoreCopy, error)
 	rejoinEtcd              func(context.Context, io.Writer, string, bool) error
 	nodeRepoint             func(io.Writer, string) ([]string, error)
@@ -212,9 +212,7 @@ func destructiveDepsFor(buildClient func() (kubernetes.Interface, error)) destru
 		migrateKubeletCACluster: func(ctx context.Context, w io.Writer, o certs.KubeletCAOptions) error {
 			return certs.MigrateKubeletClientCAClusterContext(ctx, w, o, buildClient)
 		},
-		restoreLocalSeed: func(w io.Writer, path string) error {
-			return etcdsnap.RestoreLocalSeed(w, path)
-		},
+		restoreLocalSeed:    etcdsnap.RestoreLocalSeedContext,
 		removeRestoreCopies: etcdsnap.RemoveRestoreCopies,
 		rejoinEtcd:          ha.RejoinEtcd,
 		nodeRepoint: func(w io.Writer, vip string) ([]string, error) {
@@ -709,7 +707,7 @@ const snapshotRestoreNext = "This node is now a single-member cluster seeded fro
 // this node's super-admin.conf, not the server's credential: RBAC neither enables nor
 // limits it.
 func SnapshotRestoreHandler() sdk.ToolHandlerFor[SnapshotRestoreIn, destructiveOut] {
-	return func(_ context.Context, _ *sdk.CallToolRequest, in SnapshotRestoreIn) (*sdk.CallToolResult, destructiveOut, error) {
+	return func(ctx context.Context, _ *sdk.CallToolRequest, in SnapshotRestoreIn) (*sdk.CallToolResult, destructiveOut, error) {
 		if in.Snapshot == "" {
 			return nil, destructiveOut{}, fmt.Errorf(
 				"snapshot is required: the path to a .db file on this node. snapshot_list reports what " +
@@ -722,8 +720,12 @@ func SnapshotRestoreHandler() sdk.ToolHandlerFor[SnapshotRestoreIn, destructiveO
 			return nil, destructiveOut{}, err
 		}
 
+		// Cancelled by the client or by the server stopping, a restore still
+		// waiting for its locks changes nothing.
+		ctx, cancel := untilServerStops(ctx)
+		defer cancel()
 		out, err := run("restore etcd from snapshot "+path, func(w io.Writer) ([]string, error) {
-			return nil, destructiveOps.restoreLocalSeed(w, path)
+			return nil, destructiveOps.restoreLocalSeed(ctx, w, path)
 		})
 		// otherNodes is what is left once the node's own data is restored, besides
 		// rejoining the other control planes (snapshotRejoinNext), rendered from the

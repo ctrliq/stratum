@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ctrliq/stratum/internal/nodelock"
 	"github.com/ctrliq/stratum/internal/version"
@@ -178,6 +179,7 @@ func TestRestoreLocalSeedRefusesWhileAMaintenanceOperationHoldsTheNodeLock(t *te
 	redirectNodeLock(t)
 	n.fx.restoreAcquireNodeLock = func() (func(), error) { return nodelock.Acquire("etcd restore") }
 	holdNodeLock(t, "upgrade")
+	swap(t, &lockWait, 50*time.Millisecond)
 
 	err := RestoreLocalSeed(io.Discard, snap)
 	if err == nil || !strings.Contains(err.Error(), "already running on this node") ||
