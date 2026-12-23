@@ -80,6 +80,17 @@ management network only. See
 and
 [Limit who can reach the API server](../installation/index.md#limit-who-can-reach-the-api-server).
 
+A joining worker now checks the CA it is told to accept kubelet clients from.
+`stratum token create` puts the SHA-256 of the kubelet client CA bundle in the
+signed `cluster-info`, and the join refuses a bundle that does not match it.
+Before, whoever could write the ConfigMap `stratum-kubelet-client-ca` in
+`kube-public` could choose that CA. On a cluster whose kubelets trust their own
+client CA, a worker on this release also refuses a `cluster-info` that an
+earlier release published: upgrade the control planes
+first, then run `stratum token create` on one of them. The MCP server no longer
+writes or deletes that ConfigMap or `cluster-info`, at any tier. See
+[The kubelet's client trust](../cluster-admin/hardening.md#the-kubelets-client-trust).
+
 Every cluster has two user roles, ClusterRoles to bind to people:
 `stratum:operator-l2`, which reads most objects and can cordon, taint, drain,
 hold and release nodes, and `stratum:viewer`, which only reads. Neither can

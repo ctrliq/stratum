@@ -19,17 +19,21 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
-func TestAuthenticatedKubeletClientCAMode(t *testing.T) {
+func TestAuthenticatedKubeletClientTrust(t *testing.T) {
 	tok := mustToken(t, testID+"."+testSecret)
+	digest := "sha256:" + strings.Repeat("0a", 32)
 	for _, tc := range []struct {
 		name, marker string
-		wantSplit    bool
+		want         KubeletClientTrust
 		wantErr      bool
 	}{
-		{name: "split", marker: `{"mode":"split"}`, wantSplit: true},
+		{name: "split", marker: `{"mode":"split","bundleSHA256":"` + digest + `"}`, want: KubeletClientTrust{Split: true, BundleSHA256: digest}},
+		{name: "split from an earlier release", marker: `{"mode":"split"}`, want: KubeletClientTrust{Split: true}},
 		{name: "legacy", marker: `{"mode":"legacy"}`},
 		{name: "older cluster-info has no marker"},
 		{name: "unknown mode", marker: `{"mode":"other"}`, wantErr: true},
+		{name: "malformed digest", marker: `{"mode":"split","bundleSHA256":"sha256:0a"}`, wantErr: true},
+		{name: "digest of another type", marker: `{"mode":"split","bundleSHA256":7}`, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := clientcmdapi.NewConfig()
@@ -41,25 +45,51 @@ func TestAuthenticatedKubeletClientCAMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			auth, err := Authenticate(signed(string(raw), testID, testSecret), tok)
+			data := signed(string(raw), testID, testSecret)
+			auth, err := Authenticate(data, tok)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := auth.KubeletClientCASplit()
-			if (err != nil) != tc.wantErr || got != tc.wantSplit {
-				t.Fatalf("split=%t, err=%v; want split=%t, error=%t", got, err, tc.wantSplit, tc.wantErr)
+			got, err := auth.KubeletClientTrust()
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Fatalf("trust=%+v, err=%v; want %+v, error=%t", got, err, tc.want, tc.wantErr)
 			}
-			if tc.marker == `{"mode":"split"}` {
-				cfg.Extensions[KubeletClientCAModeExtension] = &runtime.Unknown{Raw: []byte(`{"mode":"legacy"}`)}
-				tampered, err := clientcmd.Write(*cfg)
-				if err != nil {
-					t.Fatal(err)
+			for old, changed := range map[string]string{"split": "legacy", "0a0a": "0b0b"} {
+				tampered := strings.Replace(string(raw), old, changed, 1)
+				if tampered == string(raw) {
+					continue
 				}
-				data := signed(string(raw), testID, testSecret)
-				data[KubeConfigKey] = string(tampered)
+				data[KubeConfigKey] = tampered
 				if _, err := Authenticate(data, tok); err == nil {
-					t.Fatal("accepted a mode change without a new cluster-info signature")
+					t.Fatalf("accepted %s changed to %s without a new cluster-info signature", old, changed)
 				}
+			}
+		})
+	}
+	if _, err := (Authenticated{}).KubeletClientTrust(); err == nil {
+		t.Error("read the kubelet client trust of an unauthenticated value")
+	}
+}
+
+func TestKubeletClientTrustCheckBundle(t *testing.T) {
+	// The SHA-256 of "abc", from FIPS 180-2.
+	const abc = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	if err := (KubeletClientTrust{Split: true, BundleSHA256: abc}).CheckBundle([]byte("abc")); err != nil {
+		t.Errorf("the signed bundle was refused: %v", err)
+	}
+	const remedy = "run `stratum token create` on a control plane"
+	for _, tc := range []struct {
+		name, digest, bundle, want string
+	}{
+		{"another bundle", abc, "abd", "is not the one the signed cluster-info names"},
+		{"extra bytes", abc, "abc\n", "is not the one the signed cluster-info names"},
+		{"empty bundle", abc, "", "is not the one the signed cluster-info names"},
+		{"no signed digest", "", "abc", "carries no digest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := KubeletClientTrust{Split: true, BundleSHA256: tc.digest}.CheckBundle([]byte(tc.bundle))
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(strings.ToLower(err.Error()), remedy) {
+				t.Fatalf("CheckBundle = %v, want a refusal with %q and the command that republishes", err, tc.want)
 			}
 		})
 	}
