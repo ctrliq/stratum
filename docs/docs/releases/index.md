@@ -250,6 +250,13 @@ chart without the Secret values and drops the field, during a rolling upgrade
 or after a rollback. See
 [HelmCharts that take values from Secrets](../appendices/upgrade-reference.md#helmcharts-that-take-values-from-secrets).
 
+A `HelmChart`'s `spec.timeout` is capped at 30 minutes; the operator treats a
+longer value as `30m` and logs it. A chart that fails to load now waits 60
+seconds before the next attempt, as a failed install does. Before, the operator
+fetched it again on every pass, and one chart with a long timeout could hold up
+every other `HelmChart`. See
+[Timeouts and retries](../cluster-admin/hardening.md#timeouts-and-retries).
+
 A cluster upgrade no longer leaves an unconfined node behind. Before it drains
 any node, it checks every Ready node that still needs this build for the
 container-selinux, policycoreutils, policycoreutils-python-utils and
