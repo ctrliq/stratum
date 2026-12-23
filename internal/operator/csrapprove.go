@@ -10,14 +10,20 @@
 // complete a TLS handshake with it → cluster-wide kubectl logs/exec/top +
 // metrics outage. This reconciler is what makes serverTLSBootstrap
 // safe: it approves a serving CSR ONLY when the requester is the node itself and
-// every SAN it asks for is an address that node legitimately owns.
+// every SAN it asks for is an address that node legitimately owns, and none is
+// the API server's unless the node is a control plane.
 package operator
 
 import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"log"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -25,6 +31,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/ctrliq/stratum/internal/k8sutil"
+	"github.com/ctrliq/stratum/internal/version"
 )
 
 func reconcileServingCSRs(ctx context.Context, cs kubernetes.Interface) {
@@ -119,7 +128,92 @@ func servingCSRVerdict(ctx context.Context, cs kubernetes.Interface, csr *certv1
 			return pending, "IP SAN " + ip.String() + " not (yet) among node addresses"
 		}
 	}
+	return apiServerNamesVerdict(ctx, cs, node, req)
+}
+
+// apiServerNamesVerdict keeps a certificate for a name or address the API
+// server answers on from every node but a control plane. A node writes its own
+// status addresses, so listing one there proves nothing. The control-plane
+// label alone does not prove a control plane either: it lands on whichever Node
+// has the name, and a join token may have been given that name's certificate
+// first.
+func apiServerNamesVerdict(ctx context.Context, cs kubernetes.Interface, node *corev1.Node, req *x509.CertificateRequest) (verdict, string) {
+	if node.Labels[k8sutil.ControlPlaneLabel] == "true" {
+		claim, err := k8sutil.NodeClaim(ctx, cs, node.Name)
+		if err != nil {
+			return pending, "cannot read who holds control plane " + node.Name + "'s name: " + err.Error()
+		}
+		if claim == nil {
+			return pending, "nothing claims control plane " + node.Name + "'s name yet"
+		}
+		if k8sutil.NodeClaimHeldByToken(claim.Data[k8sutil.NodeClaimOwnerKey]) {
+			return pending, "node " + node.Name + " is a control plane, but a client certificate issued to a join token holds its name " +
+				"(ConfigMap kube-system/" + claim.Name + ")"
+		}
+		return approve, ""
+	}
+	apiNames, err := apiServerNames(ctx, cs)
+	if err != nil {
+		return pending, "cannot rule out the API server's names: " + err.Error()
+	}
+	sans := slices.Clone(req.DNSNames)
+	for _, ip := range req.IPAddresses {
+		sans = append(sans, ip.String())
+	}
+	for _, san := range sans {
+		if strings.Contains(san, "*") {
+			return pending, "SAN " + san + " is a wildcard, which can cover the API server's names"
+		}
+		if apiNames[canonicalSAN(san)] {
+			return pending, "SAN " + san + " is one the API server answers on, and node " + node.Name + " is not a control plane"
+		}
+	}
 	return approve, ""
+}
+
+// apiServerNames are the names and addresses in this control plane's API
+// server certificate, and those of every Node labelled a control plane.
+func apiServerNames(ctx context.Context, cs kubernetes.Interface) (map[string]bool, error) {
+	raw, err := os.ReadFile(filepath.Join(version.PKIDir, "apiserver.crt"))
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return nil, errors.New("apiserver.crt holds no PEM block")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("apiserver.crt: %w", err)
+	}
+	nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{LabelSelector: k8sutil.ControlPlaneLabel + "=true"})
+	if err != nil {
+		return nil, fmt.Errorf("list control planes: %w", err)
+	}
+	names := map[string]bool{}
+	for _, d := range cert.DNSNames {
+		names[canonicalSAN(d)] = true
+	}
+	for _, ip := range cert.IPAddresses {
+		names[canonicalSAN(ip.String())] = true
+	}
+	for i := range nodes.Items {
+		dns, ips := nodeAddresses(&nodes.Items[i])
+		for _, a := range slices.Concat([]string{nodes.Items[i].Name}, dns, ips) {
+			names[canonicalSAN(a)] = true
+		}
+	}
+	return names, nil
+}
+
+// canonicalSAN gives every spelling a TLS client treats as one name or address
+// the same form: case, a trailing dot, and an IP written another way.
+func canonicalSAN(s string) string {
+	s = strings.ToLower(strings.TrimRight(s, "."))
+	if ip := net.ParseIP(s); ip != nil {
+		return ip.String()
+	}
+	return s
 }
 
 // usagesAreServingOnly requires server auth and permits only the signing/encipherment

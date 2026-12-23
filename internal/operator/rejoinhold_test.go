@@ -304,7 +304,7 @@ func TestRejoinHoldPlacedByOneLeaderIsRecordedNotRepeatedByTheNext(t *testing.T)
 	}
 }
 
-// The CSR approver claims every registered name, but on its own tick. A
+// The CSR approver claims the name for the approved CSR, but on its own tick. A
 // leader's step that runs before it makes the claim itself, as the approver
 // would, so the hold neither waits for that pass nor goes unrecorded.
 func TestRejoinHoldDoesNotWaitForTheCSRPassToClaimTheName(t *testing.T) {
@@ -322,8 +322,8 @@ func TestRejoinHoldDoesNotWaitForTheCSRPassToClaimTheName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cm.Data[rejoinHeldKey] != "uid-rejoin" || cm.Data["csrUID"] != registeredNodeOwner(node) {
-		t.Errorf("claim owner %q records %q, want the registered Node's claim with the hold recorded", cm.Data["csrUID"], cm.Data[rejoinHeldKey])
+	if cm.Data[rejoinHeldKey] != "uid-rejoin" || cm.Data["csrUID"] != "uid-rejoin" {
+		t.Errorf("claim owner %q records %q, want the approved CSR to own the claim, with the hold recorded", cm.Data["csrUID"], cm.Data[rejoinHeldKey])
 	}
 	// The approver's next pass reads that claim as its own.
 	reconcileNodeClientCSRs(context.Background(), cs, now.Add(10*time.Second))
