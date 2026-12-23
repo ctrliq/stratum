@@ -131,9 +131,46 @@ stack labeled, run the second:
 
     Use other names for your own stacks.
 
+### Manifests in an HA cluster
+
 Only the operator's leader applies the directory, and it reads its own node's
 copy. In an HA cluster, put the same files on every control plane, or apply
 them with `kubectl` instead.
+
+The operator records which stacks each control plane applied while it led. For
+a stack you added, that decides what a leader without the files does:
+
+- **It never applied the stack:** it leaves the stack's objects running, and
+  neither updates nor deletes them.
+- **It applied the stack before:** it deletes the stack's objects, even if
+  another control plane still has the files.
+
+To delete a stack, remove its directory from every control plane. The objects go
+when a control plane that applied the stack leads. If the current leader never
+applied it, they stay until then.
+
+If the only control plane that applied the stack has left the cluster, nothing
+deletes its objects. On each pass the leader logs them to
+`/var/lib/stratum/log/operator.log`:
+
+```text
+manifests: kept <kind> <namespace>/<name>: only control plane <node>, which has left the cluster, recorded it; delete it by hand if it is not wanted (label stratum.ciq.com/stack=<stack>)
+```
+
+Delete the objects you do not want with `stratum kubectl delete`. The message
+stops once they are gone.
+
+!!! warning "Put your stacks back before a reinstalled control plane rejoins"
+    A control plane that is reinstalled and joins again under the same name
+    keeps its record, but `stratum uninstall` deleted its files. When it leads,
+    it deletes every stack it had applied, including any PersistentVolumeClaims
+    and namespaces in them, and their data with them. Copies on other control
+    planes do not prevent this.
+
+    Before you uninstall it, copy your own stack directories from
+    `/var/lib/stratum/manifests/` to another machine. If the node is already
+    lost, take them from a backup or another control plane. Put them back in
+    `/var/lib/stratum/manifests/` before you run `stratum up --join`.
 
 Do not confuse this directory with `/var/lib/stratum/config/manifests`, which
 holds the control-plane static pod manifests that the kubelet runs.

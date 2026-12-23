@@ -484,10 +484,16 @@ high-availability (HA) cluster:
 1. From a remaining control plane, find this node's etcd member with
    `stratum etcdctl member list` and remove it with
    `stratum etcdctl member remove <member-id>`.
-2. On this node, run `sudo /usr/local/bin/stratum uninstall --yes`. Without `--yes` it only
+2. On this node, copy any manifest stacks you added out of
+   `/var/lib/stratum/manifests/`, which uninstall deletes. Then run
+   `sudo /usr/local/bin/stratum uninstall --yes`. Without `--yes` it only
    lists what it would remove and keeps the node's old state, certificates and
    etcd data.
-3. Join the node again with its new IP.
+3. If you added manifest stacks, put them back in
+   `/var/lib/stratum/manifests/`. Otherwise this node can delete them from the
+   cluster after it joins; see
+   [Manifests in an HA cluster](../cluster-admin/index.md#manifests-in-an-ha-cluster).
+4. Join the node again with its new IP.
 
 To recover a failed or interrupted join on the same node and address, run
 `stratum up --join` again; see

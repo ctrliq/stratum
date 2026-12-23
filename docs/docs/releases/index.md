@@ -262,6 +262,15 @@ when it next starts. `upgrade --check` reports the same refusal as exit code
 11. See
 [SELinux confinement](../appendices/upgrade-reference.md#selinux-confinement).
 
+A change of the operator's leader no longer deletes a manifest stack you added
+on only some control planes. Before, a new leader without the files deleted the
+stack's objects, PersistentVolumeClaims and their data included. Now only a
+control plane that applied the stack deletes it. If that control plane has left
+the cluster, the objects stay, and the leader logs them so you can delete them
+by hand. A control plane reinstalled under the same name still needs its stacks
+put back before it rejoins. See
+[Manifests in an HA cluster](../cluster-admin/index.md#manifests-in-an-ha-cluster).
+
 The dashboard's node shell is on by default. A cluster whose config leaves out
 `spec.dashboard.enableNodeShell` offers a root shell on its nodes to any
 dashboard user whose RBAC can create privileged pods, the `cluster-admin`
