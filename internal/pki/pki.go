@@ -614,7 +614,8 @@ func GenerateAllWithWriter(w io.Writer, host, nodeIP string, sans *APISANs) erro
 	if err := ensureKubeletClientTrust(); err != nil {
 		return fmt.Errorf("kubelet client-CA bundle: %w", err)
 	}
-	kubeletClientCA, err := kubeletClientSigner(ca)
+	// Reissuer, so that repairing a damaged leaf keeps the CA that signed it.
+	kubeletClientCA, err := kubeletClientReissuer(ca)
 	if err != nil {
 		return err
 	}
@@ -645,7 +646,13 @@ func GenerateAllWithWriter(w io.Writer, host, nodeIP string, sans *APISANs) erro
 		etcdSigner = etcdCA
 	}
 	for _, l := range etcdLeaves {
-		if err := etcdSigner.issueWithWriter(w, l, false); err != nil {
+		signer := etcdSigner
+		// The bundle carries the root until drop-root, so a repair takes a
+		// migrated leaf's signer from the leaf, never back to the root.
+		if ok, _ := leafChainsTo(l.Name, EtcdCAName); ok {
+			signer = etcdCA
+		}
+		if err := signer.issueWithWriter(w, l, false); err != nil {
 			return fmt.Errorf("issue %s: %w", l.Name, err)
 		}
 	}
