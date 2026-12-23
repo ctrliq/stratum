@@ -1054,45 +1054,26 @@ $ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | select(any(.. | objects | 
 Cilium reads a port with a leading zero as octal (`0100` is 64), but this command
 reads it as decimal, so check any such port by hand before you change it.
 
-Fix every rule in each policy it lists, in the manifest or chart the policy
-comes from. Which fix keeps the access you have depends on the rule. In this
-table `http` is 8080/TCP:
+Fix each listed policy in the manifest or chart it comes from. Change only the
+entries where `endPort` is lower than `port` or sits beside a named port. Leave
+every other port and rule as it is.
 
-| Rule | What Cilium v1.20.5 applied it to | Fix |
+| Entry to change | Fix | Effect, compared with Cilium v1.20.5 |
 |---|---|---|
-| Reversed range: `port: "8080"`, `endPort: 8000` | port 8080 only | Omit `endPort`. |
-| Named port under `egress` or `egressDeny`: `port: http`, `endPort: 8100` | port 8080 only | Keep the name and omit `endPort`. A number with `endPort` opens, or denies, the whole range. |
-| Named port under `ingress` or `ingressDeny`: `port: http`, `endPort: 8100` | TCP ports 8080 to 8100 | Replace the name with its number, keep `endPort`, and set `protocol` to the one the pod declares for that port. Without `protocol`, a number matches UDP as well as TCP. |
+| `endPort` lower than `port` | Omit `endPort`. | Same access |
+| Named port under `egress` or `egressDeny` | Keep the name and omit `endPort`. | Same access |
+| Named port under `ingress` | Keep the name and omit `endPort`. | Narrower: only the named port stays open |
+| Named port under `ingressDeny` | Replace the name with the lowest number any selected pod gives it. Keep `endPort`, and leave `protocol` as it is. | Blocks every port from that number to `endPort`. Omitting `endPort` instead would unblock the ports above the named one. |
 
-Do not omit `endPort` from a named port under `ingressDeny`. That denies port
-8080 alone and lets traffic through to 8081 to 8100. Under `ingress`, it narrows
-the access to port 8080.
+If an `ingress` entry needs its whole range, use a number only when every pod the
+policy selects gives the name the same number and the same protocol. Then use
+that number, keep `endPort`, and set `protocol` to that protocol. Otherwise, add
+numeric entries for the extra ports you need.
 
-These results come from a single-node test that probed TCP and UDP on ports
-inside and outside each range. The reversed range was tested under `ingress`
-only. Versions before v1.20.5 were not tested.
-
-If you meant a reversed range to cover every port between the two numbers, swap
-them. That allows, or denies, more ports than before.
-
-#### Pods that give a port name different numbers
-
-An `ingress` or `ingressDeny` rule applies to every pod its policy selects. If
-those pods give the name different numbers, or some do not define it, split the
-policy instead of adding rules to it.
-
-!!! warning "A pod that no policy selects becomes open to all traffic"
-    Before you delete the old policy, make sure the new policies together select
-    every pod it selected, including pods that do not define the port name.
-
-1. Write one policy for each group of pods that shares a number. Give it an
-   `endpointSelector` that matches only that group, the fixed rule from the table
-   with that group's number, and a copy of the old policy's other rules.
-2. Write one more policy for the pods that do not define the name, with the old
-   policy's other rules. If that leaves no ingress rule, use `ingress: [{}]`,
-   which keeps those pods closed to incoming traffic.
-3. Apply all the new policies, and check that each shows `True` under `VALID`.
-4. Delete the old policy.
+A single-node test covered these fixes, with two limits. It tested an `endPort`
+lower than `port` under `ingress` only. It did not test an `ingressDeny` entry
+whose pods give the name different numbers: that fix comes from the Cilium v1.20.5
+source. Versions before v1.20.5 were not tested.
 
 #### Before and after the upgrade
 
