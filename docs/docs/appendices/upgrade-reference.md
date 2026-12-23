@@ -1081,12 +1081,15 @@ Cilium v1.20.5 can apply the `endPort` from one named entry to every `ingress`
 and `ingressDeny` entry with the same name on the same pods, even in another
 policy. If any of those entries has an `endPort`, give every `ingressDeny` entry
 for that name the numeric entry described above, including valid entries in
-policies the command does not list. Use the highest `endPort` among them. This
-can also block traffic that worked before.
+policies the command does not list. Use the highest `endPort` across all
+`ingress` and `ingressDeny` entries with that name on those pods, even if it
+comes from an allow. Compare the lowest mapped number with this `endPort` to
+decide whether the numeric entry is needed. This can also block traffic that
+worked before.
 
 For a shared name, add the numeric entries first, in every policy. Only then
-remove any `endPort`. This order replaces "Make both changes in one edit" in the
-table.
+remove `endPort` from the affected named entries. Keep it on the new numeric
+entries. This order replaces "Make both changes in one edit" in the table.
 
 The `jq` command does not list valid entries. Search all your
 `CiliumNetworkPolicy` and `CiliumClusterwideNetworkPolicy` objects for
