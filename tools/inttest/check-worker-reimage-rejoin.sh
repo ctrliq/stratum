@@ -34,7 +34,8 @@ annotation() { on cp1 "$K get node cp2 -o jsonpath='{.metadata.annotations.strat
 node_uid() { on cp1 "$K get node cp2 -o jsonpath='{.metadata.uid}'" 2>/dev/null; }
 unreadable() { fail "could not read $1"; done_testing; exit 1; }
 
-# worker_join_line — a fresh worker token and the CA pin, as TOKEN and CAHASH.
+# worker_join_line — a fresh worker token, copied to cp2, and the CA pin, as
+# TOKEN_FILE and CAHASH.
 worker_join_line() {
   local out line _
   for _ in 1 2 3 4 5 6; do
@@ -43,11 +44,12 @@ worker_join_line() {
   done
   line=$(grep -F -- '--worker' <<<"$out" | head -1 || true)
   [[ -n $line ]] || { fail "token create never succeeded: $out"; done_testing; exit 1; }
-  read -r TOKEN CAHASH < <(python3 -c '
+  read -r TOKEN_FILE CAHASH < <(python3 -c '
 import shlex, sys
 a = shlex.split(sys.stdin.read())
-print(a[a.index("--token") + 1], a[a.index("--discovery-token-ca-cert-hash") + 1])
+print(a[a.index("--token-file") + 1], a[a.index("--discovery-token-ca-cert-hash") + 1])
 ' <<<"$line") || { fail "no parseable worker join line in token output"; done_testing; exit 1; }
+  copy_secret "$TOKEN_FILE" cp1 cp2
 }
 
 # pending_rejoin — the name of the undecided bootstrap CSR the operator
@@ -82,7 +84,7 @@ wait_for "the VIP to answer" 300 api_via "$HA_VIP" cp1 || { node_log cp1; exit 1
 pass "cp1 up"
 
 worker_join_line
-node_up cp2 --worker --server "https://$HA_VIP:6443" --token "$TOKEN" \
+node_up cp2 --worker --server "https://$HA_VIP:6443" --token-file "$TOKEN_FILE" \
   --discovery-token-ca-cert-hash "$CAHASH" --node-ip "$(ip_of cp2)"
 wait_for "the worker to start" 600 node_started cp2 || { node_log cp2; exit 1; }
 wait_for "2 nodes Ready" 600 ready_at_least cp1 2 || { on cp1 "$K get nodes -o wide" || true; exit 1; }
@@ -106,7 +108,7 @@ assert_eq "the reinstalled worker's Node is still registered" "$uid_before" "$(n
 # The rejoin declares the startup taint, as a build with default join taints
 # does for a join that names none.
 worker_join_line
-node_up cp2 --worker --server "https://$HA_VIP:6443" --token "$TOKEN" \
+node_up cp2 --worker --server "https://$HA_VIP:6443" --token-file "$TOKEN_FILE" \
   --discovery-token-ca-cert-hash "$CAHASH" --node-ip "$(ip_of cp2)" \
   --node-taint "$TAINT=true:NoSchedule"
 wait_for "the rejoin's CSR to be left pending" 300 has_pending_rejoin || { node_log cp2; on cp1 "$K get csr" || true; exit 1; }

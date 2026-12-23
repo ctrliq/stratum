@@ -73,7 +73,7 @@ fi
 
 # --- join token ---------------------------------------------------------------
 tok=$($W token create 2>&1 || true)
-assert_contains "token create prints a join command" "--token" "$tok"
+assert_contains "token create prints a join command" "--token-file" "$tok"
 assert_contains "token pins the CA" "sha256:" "$tok"
 
 # --- node client approval ---------------------------------------------------
@@ -84,7 +84,9 @@ assert_contains "token pins the CA" "sha256:" "$tok"
 subjects=$($K get clusterrolebinding stratum-csr-autoapprove -o jsonpath='{.subjects}')
 assert_eq "the upstream node-client auto-approval binding has no subjects" "" "$subjects"
 
-jt=$(grep -oE -- '--token [a-z0-9]{6}\.[a-z0-9]{16}' <<<"$tok" | head -1 | cut -d' ' -f2)
+jt_file=$(sed -nE "s/.* --token-file '([^']+)' .*/\1/p" <<<"$tok" | head -1)
+jt=$(cat -- "$jt_file" 2>/dev/null || true)
+if [[ -n $jt && $tok != *"$jt"* ]]; then pass "token create does not print the token"; else fail "token create printed the token, or wrote no file"; fi
 node=$($K get nodes -o jsonpath='{.items[0].metadata.name}')
 srv=$($K config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 bootconf=$(mktemp)
@@ -108,7 +110,7 @@ YAML
   rm -f "$key" "$req"
 }
 if [[ -z $jt ]]; then
-  fail "no join token in the token create output"
+  fail "no join token in the file token create names"
 else
   submit_node_csr inttest-takeover "$node" >/dev/null || fail "the join token could not submit a CSR"
   submit_node_csr inttest-new-name inttest-unused-node >/dev/null || fail "the join token could not submit a CSR"

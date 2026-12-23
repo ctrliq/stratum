@@ -88,6 +88,7 @@ func newTokenCreateCommand() *cobra.Command {
 		Use:   "create",
 		Short: "Mint a join token",
 		Long: "Mints a join token and prints the join command for a new node.\n" +
+			"The token goes to a file only root can read, which the join command names. Copy it to the new node.\n" +
 			"It acts through --kubeconfig, else $KUBECONFIG, else ~/.kube/config, else this control plane's\n" +
 			"admin.conf, so the API server checks the person who runs it against their own role. It refuses a\n" +
 			"kubeconfig for another cluster, because it publishes this node's CA and certificates.\n" +
@@ -129,11 +130,12 @@ func newTokenCreateCommand() *cobra.Command {
 				uploadCerts: func(certKey string, owner *metav1.OwnerReference, confirm func(context.Context) error) error {
 					return ha.UploadCertsWith(cs, certKey, owner, confirm)
 				},
-				writeKeyFile: writeHACertKeyFile,
-				revoke:       func(tok string, cause error) error { return token.RevokeOnFailureWith(cs, tok, cause) },
-				out:          os.Stdout,
-				workerExtra:  extra,
-				joinExtra:    joinExtra,
+				writeTokenFile: writeJoinTokenFile,
+				writeKeyFile:   writeHACertKeyFile,
+				revoke:         func(tok string, cause error) error { return token.RevokeOnFailureWith(cs, tok, cause) },
+				out:            os.Stdout,
+				workerExtra:    extra,
+				joinExtra:      joinExtra,
 			})
 			return callerRefused(err, kubeconfig, tokenAdminRole)
 		},
@@ -238,6 +240,11 @@ type tokenCmd struct {
 	maintenanceFence func() (*k8sutil.MaintenanceLease, error)
 	newCertKey       func() (string, error)
 	uploadCerts      func(certKey string, owner *metav1.OwnerReference, confirm func(context.Context) error) error
+	// writeTokenFile persists the join token to a 0600 file and returns its
+	// path. `stratum up` stays running as the node's supervisor, so a token in
+	// its arguments is readable by every local user until the node restarts.
+	// Injected for testing.
+	writeTokenFile func(tok string) (path string, err error)
 	// writeKeyFile persists the shared-cert decryption key to a 0600 file and
 	// returns its path, so the join command can reference the file instead of
 	// printing the key to stdout. Injected for testing.
@@ -304,21 +311,32 @@ var profileJoinFlag = func() (string, error) {
 	return "", nil
 }
 
-// writeHACertKeyFile writes the shared-cert decryption key to a fresh 0600 file
-// (os.CreateTemp is 0600 and unique) and returns its path. It runs only for
-// `token create --control-plane`, which has to run on a control plane (it
-// uploads that node's CA material; see ha.UploadCerts).
-// The caller prints the path, not the key. On any failure it leaves no partial
-// file behind.
+// writeJoinTokenFile writes the join token to a fresh 0600 file, which the
+// printed join line names with --token-file.
+func writeJoinTokenFile(tok string) (string, error) {
+	return writeSecretFile("stratum-join-token-*", tok)
+}
+
+// writeHACertKeyFile writes the shared-cert decryption key to a fresh 0600
+// file. It runs only for `token create --control-plane` and `certs rotate
+// --rekey-shared`, which have to run on a control plane (they upload that
+// node's CA material; see ha.UploadCerts).
 func writeHACertKeyFile(certKey string) (string, error) {
+	return writeSecretFile("stratum-ha-certificate-key-*", certKey)
+}
+
+// writeSecretFile writes secret to a fresh file named by pattern
+// (os.CreateTemp is 0600 and unique) and returns its path. The caller prints
+// the path, not the secret. On any failure it leaves no partial file behind.
+func writeSecretFile(pattern, secret string) (string, error) {
 	if strings.ContainsAny(os.TempDir(), "\r\n") {
 		return "", fmt.Errorf("temporary directory must not contain line breaks (join commands use a single-line handoff)")
 	}
-	f, err := os.CreateTemp("", "stratum-ha-certificate-key-*")
+	f, err := os.CreateTemp("", pattern)
 	if err != nil {
 		return "", err
 	}
-	if _, err := f.WriteString(certKey + "\n"); err != nil {
+	if _, err := f.WriteString(secret + "\n"); err != nil {
 		f.Close()
 		_ = os.Remove(f.Name())
 		return "", err
@@ -354,18 +372,20 @@ func shellQuote(value string) string {
 // token.RevokeOnFailureWith, on the caller's client) and delivers the grant by
 // printing the join instructions. Ownership follows the delivery Issue
 // reports: while nothing has reached the operator the failing command's
-// rollback revokes the minted token, and once the token itself has been
-// printed the credential stays — revoking a token already on the terminal
-// would replace a stranded credential with output that lies.
+// rollback revokes the minted token, and once the path of the token's file has
+// been printed the credential stays — revoking a token whose file is already
+// named on the terminal would replace a stranded credential with output that
+// lies.
 //
 // The join flags are rendered before the mint (workerExtra and joinExtra,
 // from token.LoadJoinFlags), so a cluster whose network configuration cannot
 // be read fails before a token exists.
 //
-// ttl is the token lifetime (0 = never expires). On the --control-plane path
-// the grant's certificate key is written to a 0600 file and only the PATH is
-// printed; the upload that makes it usable runs before the handover, so the
-// printed line never names a file nothing can decrypt.
+// ttl is the token lifetime (0 = never expires). The token, and on the
+// --control-plane path the grant's certificate key, are each written to a 0600
+// file and only the PATHS are printed; the upload that makes the key usable
+// runs before the handover, so the printed line never names a key that
+// decrypts nothing.
 func createToken(url string, controlPlane bool, ttl time.Duration, c tokenCmd) error {
 	var lease *k8sutil.MaintenanceLease
 	// Every mint republishes cluster trust from this node's local PKI
@@ -394,9 +414,8 @@ func createToken(url string, controlPlane bool, ttl time.Duration, c tokenCmd) e
 }
 
 // printJoinInstructions renders the grant into the join instructions and
-// writes them in one write. It reports whether the credential itself — the
-// token — reached the writer, which is the delivery token.Issue holds
-// ownership on.
+// writes them in one write. It reports whether the path of the token's file
+// reached the writer, which is the delivery token.Issue holds ownership on.
 //
 // The print order is load-bearing, not an accident. Issue runs the
 // certificate phase before the handover, so a failure in that phase exits
@@ -409,29 +428,34 @@ func createToken(url string, controlPlane bool, ttl time.Duration, c tokenCmd) e
 // os.Exit-ing directly, every failure below must RETURN — the callback's
 // reported delivery is the only signal that decides the rollback.
 func printJoinInstructions(grant token.Grant, controlPlane bool, ttl time.Duration, c tokenCmd) (tokenHandedOver bool, err error) {
-	tok, hash := grant.Token, grant.CACertHash
-	var certKeyPath string
-	if controlPlane {
-		// Write the key to a 0600 file and hand over the PATH, never the key
-		// itself, so the CA-decrypting certificate-key stays out of stdout, CI
-		// logs and scrollback. Done before any handover so a failure
-		// rolls the token back like every other pre-handover error.
-		var werr error
-		if certKeyPath, werr = c.writeKeyFile(grant.CertKey); werr != nil {
-			return false, fmt.Errorf("write certificate-key file: %w", werr)
-		}
-	}
-	// The key file exists only so the join line can name it. If the write
-	// fails before the path itself reached the operator, the file holds a key
-	// nobody knows about: remove it rather than leave it undisclosed.
+	// Each secret goes to a 0600 file and only its PATH is handed over, so the
+	// token and the CA-decrypting certificate-key stay out of process
+	// arguments, stdout, CI logs and scrollback. A file exists only so the join
+	// line can name it: one whose path did not reach the operator holds a
+	// secret nobody knows about, so a failure removes it.
+	var tokenPath, certKeyPath string
 	var keyHandedOver bool
 	defer func() {
-		if err != nil && certKeyPath != "" && !keyHandedOver {
-			if cleanupErr := os.Remove(certKeyPath); cleanupErr != nil && !os.IsNotExist(cleanupErr) {
-				err = errors.Join(err, fmt.Errorf("remove undisclosed certificate-key file %s: %w", certKeyPath, cleanupErr))
-			}
+		if err == nil {
+			return
+		}
+		if !tokenHandedOver {
+			err = errors.Join(err, removeUndisclosed("join-token", tokenPath))
+		}
+		if !keyHandedOver {
+			err = errors.Join(err, removeUndisclosed("certificate-key", certKeyPath))
 		}
 	}()
+	// Written before any handover, so a failure rolls the token back like
+	// every other pre-handover error.
+	if tokenPath, err = c.writeTokenFile(grant.Token); err != nil {
+		return false, fmt.Errorf("write join-token file: %w", err)
+	}
+	if controlPlane {
+		if certKeyPath, err = c.writeKeyFile(grant.CertKey); err != nil {
+			return false, fmt.Errorf("write certificate-key file: %w", err)
+		}
+	}
 
 	// The verbs here are the ones the root command actually dispatches —
 	// `up --worker` and `up --join`, per each command's usage text.
@@ -440,18 +464,25 @@ func printJoinInstructions(grant token.Grant, controlPlane bool, ttl time.Durati
 	var b bytes.Buffer
 	tokenEnd, keyEnd := 0, 0
 	if !controlPlane {
-		fmt.Fprintf(&b, "\nWorker join:\n\n  stratum up --worker --server %s --token %s", grant.ServerURL, tok)
+		fmt.Fprintf(&b, "\nWorker join:\n\n  stratum up --worker --server %s --token-file %s", grant.ServerURL, shellQuote(tokenPath))
 		tokenEnd = b.Len()
-		fmt.Fprintf(&b, " --discovery-token-ca-cert-hash %s%s%s\n", hash, c.workerExtra, c.joinExtra)
+		fmt.Fprintf(&b, " --discovery-token-ca-cert-hash %s%s%s\n", grant.CACertHash, c.workerExtra, c.joinExtra)
 	} else {
-		fmt.Fprintf(&b, "\nControl-plane (HA) join:\n\n  stratum up --join %s --token %s", grant.ServerURL, tok)
+		fmt.Fprintf(&b, "\nControl-plane (HA) join:\n\n  stratum up --join %s --token-file %s", grant.ServerURL, shellQuote(tokenPath))
 		tokenEnd = b.Len()
-		fmt.Fprintf(&b, " --discovery-token-ca-cert-hash %s --certificate-key-file %s", hash, shellQuote(certKeyPath))
+		fmt.Fprintf(&b, " --discovery-token-ca-cert-hash %s --certificate-key-file %s", grant.CACertHash, shellQuote(certKeyPath))
 		// The key's path is handed over once it is written; what follows it on
 		// the line is not part of that handover.
 		keyEnd = b.Len()
 		b.WriteString(c.joinExtra)
 		fmt.Fprintln(&b)
+	}
+	fmt.Fprintf(&b, "\nThe join token was written to\n"+
+		"  %s\n"+
+		"with mode 0600, and is deliberately NOT printed here so it stays out of process arguments,\n"+
+		"logs and shell history. Before the join, copy that file to the same path on each joining node\n"+
+		"(e.g. scp), readable by root only (mode 0600). Delete every copy once those nodes are Ready.\n", tokenPath)
+	if controlPlane {
 		fmt.Fprintf(&b, "\nThe certificate-key (it decrypts the shared cluster CA material) was written to\n"+
 			"  %s\n"+
 			"with mode 0600, and is deliberately NOT printed here so it stays out of logs and scrollback.\n"+
@@ -462,20 +493,11 @@ func printJoinInstructions(grant token.Grant, controlPlane bool, ttl time.Durati
 	}
 	if ttl <= 0 {
 		fmt.Fprintf(&b, "\nThis token does NOT expire (--ttl 0). Delete it by hand once the join is done:\n"+
-			"  kubectl -n kube-system delete secret %s\n", "bootstrap-token-"+tokenID(tok))
+			"  kubectl -n kube-system delete secret %s\n", "bootstrap-token-"+tokenID(grant.Token))
 	} else {
 		fmt.Fprintf(&b, "\nThis token expires in %s (tokencleaner removes it automatically). "+
 			"See remaining tokens with `stratum token list`.\n", ttl)
 	}
-
-	// Printed for BOTH paths: the worker and the HA join line each carry --token,
-	// so the safe-token guidance must not sit in a worker-only branch — otherwise
-	// copying the printed HA command still leaks the token into ps/shell history.
-	// Both mechanisms named here are wired in pkg/cli/up.go
-	// (resolveToken); tokenEnvVar rather than a literal so this text cannot
-	// outlive the variable it names.
-	fmt.Fprintf(&b, "\n(to keep the token out of `ps`/shell history, pass --token-file <path>,\n"+
-		"or export %s, instead of the --token flag)\n", tokenEnvVar)
 
 	// Rendered once and written once, because the write IS the handover and a
 	// discarded write error would make "the call returned" stand in for "the
@@ -498,11 +520,24 @@ func printJoinInstructions(grant token.Grant, controlPlane bool, ttl time.Durati
 			werr = fmt.Errorf("%w\nCertificate-key file retained at %s; securely copy it if needed and delete it after joining or abandoning this join", werr, certKeyPath)
 		}
 		if tokenHandedOver {
-			werr = fmt.Errorf("%w\n\nWARNING: a live bootstrap token was handed over. "+
-				"It stays valid until its expiration (or forever, if minted with --ttl 0); "+
+			werr = fmt.Errorf("%w\n\nWARNING: a live bootstrap token was handed over, in the file %s; "+
+				"delete that file after joining or abandoning this join. "+
+				"The token stays valid until its expiration (or forever, if minted with --ttl 0); "+
 				"find and remove it by hand if abandoning the join:\n\n"+
-				"  kubectl -n kube-system get secrets --field-selector type=bootstrap.kubernetes.io/token\n", werr)
+				"  kubectl -n kube-system get secrets --field-selector type=bootstrap.kubernetes.io/token\n", werr, tokenPath)
 		}
 		return tokenHandedOver, fmt.Errorf("the join command was only partially printed (%d of %d bytes): %w", n, b.Len(), werr)
 	}
+}
+
+// removeUndisclosed removes the secret file at path, whose path never reached
+// the operator. An empty path is a file that was never written.
+func removeUndisclosed(kind, path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove undisclosed %s file %s: %w", kind, path, err)
+	}
+	return nil
 }

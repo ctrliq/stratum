@@ -141,20 +141,20 @@ for each join.
     # /usr/local/bin/stratum token create --control-plane
     ```
 
-    The command prints the controller join command with the token and the CA
-    pin. It writes the *certificate key*, the secret that lets a joining
-    controller decrypt the shared CA material, to a `0600` file, and prints
-    the file's path rather than the key.
+    The command prints the controller join command with the CA pin. It writes
+    the join token, and the *certificate key*, the secret that lets a joining
+    controller decrypt the shared CA material, to two `0600` files, and prints
+    the files' paths rather than the token and the key.
 
-2. Copy the certificate key file to the joining controller, for example with
-   `scp`.
+2. Copy both files to the joining controller, for example with `scp`. Keep them
+   readable by root only (`0600`).
 
-3. On the joining controller, run the printed join command, with the path of
-   the copied key file:
+3. On the joining controller, run the printed join command, with the paths of
+   the copied files:
 
     ```console
     # /usr/local/bin/stratum up --join https://<vip>:6443 \
-      --token <token> \
+      --token-file <path-to-copied-token-file> \
       --discovery-token-ca-cert-hash sha256:<pin> \
       --certificate-key-file <path-to-copied-key-file>
     ```
@@ -170,6 +170,8 @@ for each join.
     ```console
     $ kubectl get nodes
     ```
+
+    Then delete both files from both controllers.
 
 5. Repeat steps 1 to 4 for the third controller. etcd accepts one learner at
     a time. A join started while the previous controller is still a learner

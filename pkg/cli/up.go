@@ -152,20 +152,22 @@ func resolveCertKey(flag, file string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-// tokenEnvVar is the environment variable `stratum token create` tells the
-// operator to export. It is named once here so the flag help, the resolver and
-// the guidance printed by `token create` cannot drift apart — if they did, an
-// operator who followed the advice would get an empty token.
+// tokenEnvVar is the environment variable the --token help tells the operator
+// to export. It is named once here so the flag help and the resolver cannot
+// drift apart — if they did, an operator who followed the advice would get an
+// empty token.
 const tokenEnvVar = "STRATUM_TOKEN"
 
 // resolveToken picks the bootstrap token from the three inputs, most explicit
 // first: --token, then --token-file (trimmed), then $STRATUM_TOKEN. The flag is
-// kept because existing runbooks and the printed join command use it, but both
-// of the others keep the token out of `ps` output and shell history, which the
-// flag cannot.
+// kept because existing runbooks use it, but both of the others keep the token
+// out of `ps` output and shell history, which the flag cannot. The join
+// command `stratum token create` prints uses --token-file.
 //
-// Empty is not an error here — the join paths validate that downstream, and
-// `stratum up` without join material is a legitimate fresh bring-up.
+// An empty file is an error that names it: it is what a copy cut short leaves
+// on the joining node. No input at all is not an error here — the join paths
+// validate that downstream, and `stratum up` without join material is a
+// legitimate fresh bring-up.
 func resolveToken(flag, file string) (string, error) {
 	if flag != "" {
 		return flag, nil
@@ -175,7 +177,11 @@ func resolveToken(flag, file string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("read --token-file %s: %w", file, err)
 		}
-		return strings.TrimSpace(string(b)), nil
+		tok := strings.TrimSpace(string(b))
+		if tok == "" {
+			return "", fmt.Errorf("--token-file %s is empty; copy the file `stratum token create` wrote to this node again", file)
+		}
+		return tok, nil
 	}
 	return strings.TrimSpace(os.Getenv(tokenEnvVar)), nil
 }

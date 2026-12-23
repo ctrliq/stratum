@@ -525,7 +525,7 @@ that sets `clusterDomain`. On a cluster with a non-default domain,
 
 ```console
 # /usr/local/bin/stratum up --worker --server https://<endpoint>:6443 \
-  --token <token> --discovery-token-ca-cert-hash sha256:<pin> \
+  --token-file <path-to-token-file> --discovery-token-ca-cert-hash sha256:<pin> \
   --cluster-domain 'corp.internal'
 ```
 

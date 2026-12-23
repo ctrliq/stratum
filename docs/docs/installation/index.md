@@ -831,13 +831,20 @@ To add more control planes, see [High availability](../cluster-admin/high-availa
 
 ```console
 # /usr/local/bin/stratum up --worker --server https://<endpoint>:6443 \
-  --token <token> --discovery-token-ca-cert-hash sha256:<pin>
+  --token-file <path-to-token-file> --discovery-token-ca-cert-hash sha256:<pin>
 ```
 
-Run `stratum token create` on a control plane to print this command. It puts
-the cluster's virtual IP (VIP) after `--server` when one is configured, and
-otherwise the address of the control plane you run it on. With a VIP, the
-worker still reaches the API server when that control plane fails; see
+Run `stratum token create` on a control plane to print this command. It writes
+the join token to a `0600` file and prints the file's path, not the token. Copy
+the file to the same path on the worker before you run the command, keep it
+readable by root only, and delete it from both nodes once the worker is
+`Ready`. `stratum up` keeps running as the node's supervisor and every local
+user can read its arguments, so do not pass the token itself with `--token`.
+
+The command puts the cluster's virtual IP (VIP) after `--server` when one is
+configured, and otherwise the address of the control plane you run
+`stratum token create` on. With a VIP, the worker still reaches the API server
+when that control plane fails; see
 [High availability](../cluster-admin/high-availability.md#set-the-vip).
 `stratum token create` refuses, rather than prints, a VIP or control-plane
 address that another host cannot dial: a loopback, all-zeros or multicast
@@ -910,7 +917,7 @@ an image's default hostname:
 
 3. On the joining host, join again with its `stratum up --worker` command. If
    the join token has expired, run `stratum token create` on a control plane to
-   print a new command.
+   print a new command, and copy the new token file to the joining host.
 
 4. On a control plane, delete the pending request made under the old name:
 

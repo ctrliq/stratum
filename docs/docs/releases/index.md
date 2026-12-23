@@ -133,6 +133,16 @@ itself is broken. See
 [Releasing and holding a node](../installation/configuration.md#releasing-and-holding-a-node)
 and [Topologies](../installation/index.md#topologies).
 
+`stratum token create` no longer prints the join token. It writes the token to
+a `0600` file, and the join command it prints names that file with
+`--token-file`. Copy the file to the joining node before you run the command, and
+delete it from both nodes afterwards. Before, the command carried the token
+after `--token`, and every local user of the joined node could read it in the
+arguments of `stratum up` until the node restarted. Automation that reads the
+token from the printed command must read it from the file instead. `stratum up`
+still accepts `--token`, and now refuses an empty `--token-file` by name. See
+[Topologies](../installation/index.md#topologies).
+
 A build of Stratum can add a release guard, a check a node must pass before
 `stratum node release` releases it. Stratum itself adds none, so its own
 `release` is unchanged. Where a guard refuses a node or cannot check it,
