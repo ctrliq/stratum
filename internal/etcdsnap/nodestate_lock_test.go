@@ -17,12 +17,12 @@ import (
 // while for the lock, and takes no bundle when an operation holds it past
 // that.
 func TestNodeStateLockWaitsThenGivesUp(t *testing.T) {
-	oldPath, oldWait, oldEvery := version.NodeUpgradeLockPath, nodeStateLockWait, nodeStateLockEvery
+	oldPath, oldWait, oldEvery := version.NodeUpgradeLockPath, lockWait, lockEvery
 	t.Cleanup(func() {
-		version.NodeUpgradeLockPath, nodeStateLockWait, nodeStateLockEvery = oldPath, oldWait, oldEvery
+		version.NodeUpgradeLockPath, lockWait, lockEvery = oldPath, oldWait, oldEvery
 	})
 	version.NodeUpgradeLockPath = filepath.Join(t.TempDir(), "node.lock")
-	nodeStateLockWait, nodeStateLockEvery = 300*time.Millisecond, 20*time.Millisecond
+	lockWait, lockEvery = 300*time.Millisecond, 20*time.Millisecond
 
 	held, err := nodelock.Acquire("certs rotate")
 	if err != nil {
@@ -32,8 +32,8 @@ func TestNodeStateLockWaitsThenGivesUp(t *testing.T) {
 	if _, err := nodeStateLock(context.Background()); err == nil || !strings.Contains(err.Error(), "certs rotate") {
 		t.Fatalf("with the lock held past the wait: error = %v, want one naming the holder", err)
 	}
-	if took := time.Since(start); took < nodeStateLockWait {
-		t.Errorf("gave up after %s, before the %s wait", took, nodeStateLockWait)
+	if took := time.Since(start); took < lockWait {
+		t.Errorf("gave up after %s, before the %s wait", took, lockWait)
 	}
 	go func() {
 		time.Sleep(60 * time.Millisecond)
@@ -46,7 +46,7 @@ func TestNodeStateLockWaitsThenGivesUp(t *testing.T) {
 	release()
 	// A cancelled save stops waiting at once: the wait is long here, so
 	// one that ran it out instead would show in the time taken.
-	nodeStateLockWait = 5 * time.Second
+	lockWait = 5 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	again, err := nodelock.Acquire("certs rotate")
 	if err != nil {
@@ -56,7 +56,7 @@ func TestNodeStateLockWaitsThenGivesUp(t *testing.T) {
 	cancel()
 	start = time.Now()
 	_, err = nodeStateLock(ctx)
-	if took := time.Since(start); !errors.Is(err, context.Canceled) || took >= nodeStateLockWait/2 {
-		t.Errorf("a cancelled save returned %v after %s, want context.Canceled well before the %s wait", err, took, nodeStateLockWait)
+	if took := time.Since(start); !errors.Is(err, context.Canceled) || took >= lockWait/2 {
+		t.Errorf("a cancelled save returned %v after %s, want context.Canceled well before the %s wait", err, took, lockWait)
 	}
 }

@@ -1,7 +1,7 @@
 // Package nodelock excludes concurrent node-maintenance operations — upgrade,
 // rollback, certificate rotation, etcd CA migration, snapshot restore, rejoin,
-// uninstall — on one host: while one such operation holds the lock, the next
-// refuses instead of waiting.
+// uninstall — on one host: while one such operation holds the lock, Acquire
+// refuses the next instead of waiting. A caller that can wait retries it.
 //
 // The lock lives at version.NodeUpgradeLockPath (/run/stratum-upgrade.lock),
 // the path every released binary already fences at, so a new build and a

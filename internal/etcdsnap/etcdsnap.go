@@ -1543,10 +1543,16 @@ func Restore(w io.Writer, o RestoreOptions) error {
 	// every effect's real implementation wired inline, so a second Restore never
 	// inherits the first run's value and no effect stays behind as a package
 	// variable a forgotten stub could fall back to.
+	// Both locks are waited for: a scheduled backup holds each of them briefly,
+	// the node lock to collect its bundle and the data lock to record its result.
+	// No holder of the data lock waits for the node lock, so waiting for the data
+	// lock with the node lock held cannot deadlock.
 	fx := &restoreEffects{
-		etcdDataDir:              version.EtcdDataDir,
-		etcdutlPath:              etcdutl(),
-		restoreAcquireNodeLock:   func() (func(), error) { return nodelock.Acquire("etcd restore") },
+		etcdDataDir: version.EtcdDataDir,
+		etcdutlPath: etcdutl(),
+		restoreAcquireNodeLock: func() (func(), error) {
+			return waitForLock(context.Background(), func() (func(), error) { return nodelock.Acquire("etcd restore") })
+		},
 		restoreStat:              os.Stat,
 		restoreSupervisorRunning: comps.SupervisorRunning,
 		restoreStartLockHeld:     etcddata.StartLockHeld,
@@ -1568,7 +1574,13 @@ func Restore(w io.Writer, o RestoreOptions) error {
 		rolloutWait:              defaultRolloutWait,
 		restartRetry:             defaultRestartRetry,
 	}
-	fx.restoreAcquireDataLock = func() (func(), error) { return etcddata.Lock(fx.etcdDataDir) }
+	fx.restoreAcquireDataLock = func() (func(), error) {
+		release, err := waitForLock(context.Background(), func() (func(), error) { return etcddata.Lock(fx.etcdDataDir) })
+		if err != nil {
+			return nil, fmt.Errorf("etcd restore: %w (gave up after %s; nothing was stopped)", err, lockWait)
+		}
+		return release, nil
+	}
 	// The steps that are themselves built from other effects close over fx: by
 	// the time any of them runs, the value above is complete.
 	fx.seedKubectl = fx.localKubectl
@@ -1590,8 +1602,8 @@ func runRestore(w io.Writer, o RestoreOptions, fx *restoreEffects) error {
 	// The node maintenance lock first, then the data lock: the data lock
 	// fences only other writers of the etcd data dir, and an upgrade, rollback
 	// or CA rotation takes none, so a restore that took it alone would run
-	// beside them. While another maintenance operation holds the lock, the
-	// restore refuses before anything is stopped. A caller that already holds
+	// beside them. A lock another operation still holds after Restore's wait
+	// refuses the restore before anything is stopped. A caller that already holds
 	// it (the restore nested in a rollback) passes NodeLockHeld; the data lock
 	// below is always taken.
 	if !o.NodeLockHeld {
