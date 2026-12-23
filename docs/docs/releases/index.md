@@ -407,3 +407,12 @@ then drops the probes. On a node that was brought up before this release,
 install the package for the running kernel. Cilium then installs its rules, and
 the node needs no restart. See
 [Required packages](../installation/index.md#required-packages).
+
+**Check before upgrading:** Cilium v1.20.6 rejects a `CiliumNetworkPolicy` or
+`CiliumClusterwideNetworkPolicy` that has an `endPort` lower than its `port`, or
+an `endPort` beside a named port. The upgrade can still succeed, but Cilium stops
+enforcing the whole policy, its egress and deny rules included. A workload that
+no other policy selects can become open to all traffic. Find and fix such policies
+before you upgrade from a build with an earlier Cilium. Stratum's own policies
+are not affected. See
+[Cilium policies with an invalid endPort](../appendices/upgrade-reference.md#cilium-policies-with-an-invalid-endport).

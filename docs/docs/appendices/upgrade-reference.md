@@ -1025,3 +1025,60 @@ Before you upgrade, check the config file on every control plane (by default
 instance type from a control plane with `stratum kubectl label node`. On a
 worker that saved one, restart it after the upgrade with `--node-label` giving
 the labels it should keep, or with `--clear-node-labels`.
+
+### Cilium policies with an invalid endPort
+
+This applies when you upgrade from a build whose Cilium is older than v1.20.6.
+`stratum version --components` prints a build's Cilium version. Cilium v1.20.6
+rejects a `CiliumNetworkPolicy` or `CiliumClusterwideNetworkPolicy` when any
+rule in it has one of these:
+
+- a reversed range, where `endPort` is lower than `port`
+- an `endPort` beside a named port, such as `port: http`
+
+!!! warning "A rejected policy stops being enforced, and the upgrade can still succeed"
+    Cilium drops the whole policy, including its valid rules, its egress rules
+    and its deny rules. A workload that no other policy selects can then become
+    open to all traffic. `stratum upgrade` does not check for these policies. In
+    a single-node test it exited 0, and afterwards every TCP port probed to or
+    from the affected workloads was open.
+
+Before you upgrade, list the policies to fix. The command needs `jq`, and prints
+nothing when there are none:
+
+```console
+$ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | select(any(.. | objects | select((.endPort? // 0) > 0); (.port|tostring|test("^[0-9]+$")|not) or ((.port|tonumber) > .endPort))) | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)"'
+```
+
+Fix every rule in each policy it lists, in the manifest or chart the policy
+comes from. The middle column lists what an allow rule let through in a test that
+probed ports 8000, 8050, 8080, 8090 and 9090. Versions before v1.20.5 were not
+tested.
+
+| Rule | Observed on v1.20.5 | Fix |
+|---|---|---|
+| `port: "8080"`, `endPort: 8000` | 8080 open; 8000, 8050, 8090 and 9090 blocked | To target port 8080 alone, omit `endPort`. |
+| `port: http`, `endPort: 8100`, where `http` is 8080 | 8080 and 8090 open; 8000, 8050 and 9090 blocked | Replace the name with its number, `port: "8080"`, and keep `endPort`. Omitting `endPort` instead narrows the rule to the named port. |
+
+If you meant a reversed range to cover every port between the two numbers, swap
+them. That allows, or denies, more ports than before.
+
+Replace a name with one number only if every destination pod the rule covers
+gives the name that number. If the numbers differ, or a pod does not define the
+name, one range can open ports the old rule did not. Write a separate rule for
+each group of pods, and check the access you intend before you upgrade.
+
+Run the command again until it prints nothing, then upgrade. After the upgrade,
+check that Cilium accepted every policy:
+
+```console
+$ kubectl get cnp,ccnp -A
+```
+
+A rejected policy shows `False` under `VALID`, and its `Valid` status condition
+gives the reason, for example `endPort must be greater than or equal to port` or
+`endPort cannot be used with a named port`. Fix the policy, and Cilium enforces
+it again without a restart. If you cannot fix it at once, you can roll back. In a
+single-node test, that restored enforcement of the unchanged policies. A
+rollback can be refused, so read
+[Roll back a node](../cluster-admin/upgrades.md#roll-back-a-node) first.
