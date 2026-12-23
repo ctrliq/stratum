@@ -253,9 +253,11 @@ what this means on an SELinux host, see
 
 A handler counts as missing its binary while the shim, or `gvisor_sentry`,
 `gvisor-sentry-prewarmer` or `gvisor-proc-umounter` in `gvisor-bin`, is not
-beside `runsc`: a worker join and `stratum runtime apply` refuse it,
-`stratum runtime check` exits 1, and the node loses the handler's label. Once
-the files are there, run `stratum runtime apply` to restore the label.
+beside `runsc`: a worker join and `stratum runtime apply` refuse it, and
+`stratum runtime check` exits 1. None of them changes the label of a node that
+already has it, so new gVisor pods can still be scheduled there. The node loses
+the label at its next start or when you run `stratum runtime restart`. Once the
+files are there, run `stratum runtime apply` to restore the label.
 
 gVisor's shim also reads `/run/containerd/runsc/config.toml`, or else
 `/etc/containerd/runsc/config.toml`, if the host has one. Its `grouping` and
