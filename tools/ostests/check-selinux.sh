@@ -72,8 +72,8 @@ while read -r role handle _; do
 done <"$OUT/nodes"
 (( ${#HANDLES[@]} > 0 )) || die "no nodes in $OUT/nodes"
 
-# redact: the diagnostics are uploaded and GitHub masks nothing in them, and
-# stratum's own log and journal can carry a join token or certificate-key from
+# redact: the diagnostics are copied off the runner (upload-diag.sh) with
+# nothing else masking them, and stratum's own log and journal can carry a join token or certificate-key from
 # `stratum up`'s argv, or a kubeconfig, service-account token, Authorization
 # header or private key from a describe or a log line. Same two layers as
 # provision.sh's token dump: flag- and key-keyed rules, then the secrets' own

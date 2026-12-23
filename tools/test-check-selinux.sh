@@ -307,4 +307,45 @@ done
 bare=$(grep -E 'get nodes -o wide|describe pods|get events|get deploy,rs,pods' "$cmds" | grep -vc 'timeout 60 .*--request-timeout=20s' || true)
 [[ $bare == 0 ]] || fail "$bare diagnostic kubectl call(s) have no deadline"
 grep -q 'timeout 60 .*describe pods' "$cmds" || fail "the pod description was not asked for"
+# upload-diag.sh, run from a copy of the tree against a fake gcloud. It must
+# exit 0 whatever gcloud does, because teardown is the next step.
+u=$TEST_TMP/upload
+mkdir -p "$u/tools/ostests" "$u/bin"
+cp tools/ostests/upload-diag.sh "$u/tools/ostests/"
+cat >"$u/bin/gcloud" <<'FAKE'
+#!/usr/bin/env bash
+echo "$*" >>"$GCLOUD_LOG"
+case ${GCLOUD_MODE:-} in
+  fail) echo "ERROR: 403" >&2; exit 1 ;;
+  hang) trap '' TERM; sleep 60 ;;
+esac
+FAKE
+chmod +x "$u/bin/gcloud"
+upload() { # upload <fake gcloud mode> -> output; fails the test on a non-zero exit
+  PATH=$u/bin:$PATH GCLOUD_LOG=$u/gcloud.log GCLOUD_MODE=$1 UPLOAD_TIMEOUT=1 GITHUB_RUN_ATTEMPT=2 \
+    CLUSTER_NAME=ske-1-0 PULUMI_BACKEND_URL=gs://stub-bucket/state "$u/tools/ostests/upload-diag.sh" 2>&1 \
+    || fail "upload-diag.sh ($1) exited $?, which would mark the step failed"
+}
+out=$(upload ok)
+[[ -z $out && ! -e $u/gcloud.log ]] || fail "a run with no report was not skipped quietly: $out"
+mkdir -p "$u/_output/selinux-diag/ske-1-0"
+echo report-body >"$u/_output/selinux-diag/ske-1-0/coredns.txt"
+dest=gs://stub-bucket/selinux-diag/ske-1-0/attempt-2
+out=$(upload ok)
+[[ $out == "SELinux diagnostics uploaded to $dest/" ]] || fail "upload: $out"
+[[ $(cat "$u/gcloud.log") == "storage rsync --recursive _output/selinux-diag/ske-1-0 $dest" ]] \
+  || fail "gcloud was called as: $(cat "$u/gcloud.log")"
+out=$(upload fail)
+grep -q "^::warning::.*$dest/ failed or timed out (exit 1)" <<<"$out" || fail "no warning for a failed upload: $out"
+start=$SECONDS
+out=$(upload hang)
+grep -q "^::warning::.*failed or timed out" <<<"$out" || fail "no warning for a hung upload: $out"
+(( SECONDS - start < 40 )) || fail "a hung upload was not stopped: $((SECONDS - start))s"
+# In the workflow: after the second GCP auth, before teardown, and no artifact.
+steps=$(sed -n '/^  ostests:/,/^  mixed-arch:/p' .github/workflows/weekly.yml \
+  | grep -oE '^ +(- uses: google-github-actions/auth|run: tools/ostests/upload-diag\.sh|- name: teardown)' \
+  | sed -E 's/^ +(- uses: |- name: |run: )?//' | tr '\n' ' ')
+[[ $steps == "google-github-actions/auth google-github-actions/auth tools/ostests/upload-diag.sh teardown " ]] \
+  || fail "weekly.yml's ostests steps are out of order: $steps"
+if grep -q 'name: selinux-diag' .github/workflows/weekly.yml; then fail "the diagnostics are still a public artifact"; fi
 echo "test-check-selinux: ok"
