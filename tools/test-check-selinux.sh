@@ -45,6 +45,36 @@ yaml_blocks() {
   printf '%s\n' 'Dec 22 10:00:00 n1 stratum[1]: - token: |' '                                  s3cr3tblk-padded' 'Dec 22 10:00:01 n1 stratum[1]: next-padded: survives'
 }
 
+# Credential blocks as the components write them. The record shapes were captured
+# from the libraries at the pinned versions (klog v2.140.0 for Kubernetes 1.37.4;
+# containerd/log v0.1.0 on logrus v1.9.4, text format, for containerd 2.3.8).
+# Each is followed by an independent record that must survive.
+kubelet_blocks() {
+  local h='I1222 19:01:04.073204   95578 main.go:30]'
+  # InfoS with a multi-line value: tab-indented between =< and ' >'
+  printf '%s "Loaded kubeconfig" config=<\n' "$h"
+  printf '\t%s\n' 'users:' '- user:' '    client-key-data: |' '      s3cr3tk-kv1' '      s3cr3tk-kv2' '    token: >-' '      s3cr3tk-kv3' 'next: x'
+  printf ' >\n%s "after-kv survives"\n' "$h"
+  # Infof with newlines: continuation lines carry no prefix
+  printf '%s\n' "$h config:" '    token: |' '      s3cr3tk-raw' "$h \"after-raw survives\""
+  # logged line by line, the klog prefix on each, by Infof and by InfoS
+  printf '%s\n' "$h     token: |" "$h       s3cr3tk-perline" "$h " "$h       s3cr3tk-perline2" "$h \"after-perline survives\""
+  printf '%s\n' "$h \"    client-key-data: >-\" file=\"admin.conf\"" "$h \"      s3cr3tk-quoted\"" "$h \"\"" "$h \"      s3cr3tk-quoted2\"" "$h \"after-quoted survives\" pod=\"kube-system/x\""
+  # a newline in the message itself is escaped into one line
+  printf '%s\n' "$h \"bad token: |\\n  s3cr3tk-escaped\"" "$h \"after-escaped survives\""
+  # an ordinary message that mentions a marker, then an indented stack frame
+  printf '%s\n' "$h could not parse token: >" '    at stack frame' "$h \"after-mention survives\""
+}
+
+containerd_blocks() {
+  local t='time="2026-12-22T19:01:04.073254000-05:00" level=error'
+  printf '%s\n' "$t msg=\"users:\\n- user:\\n    client-key-data: |\\n      s3cr3tc-msg\\nnext: x\"" "$t msg=\"after-msg survives\""
+  printf '%s\n' "$t msg=\"failed to load\" error=\"    token: >-\\n      s3cr3tc-field\" id=abc" "$t msg=\"after-field survives\""
+  printf '%s\n' "$t msg=\"{\\\"token\\\": |\\n  s3cr3tc-json\\n}\"" "$t msg=\"after-json survives\""
+  # logged line by line, the logrus prefix on each
+  printf '%s\n' "$t msg=\"    token: |\"" "$t msg=\"      s3cr3tc-perline\"" "$t msg=after-cperline-survives"
+}
+
 fake_log() { # <handle> <source>
   case $2 in
     /var/log/stratum-up.log)
@@ -70,6 +100,7 @@ fake_log() { # <handle> <source>
     /var/lib/stratum/log/*.log)
       local c=${2##*/}; c=${c%.log}
       echo "stub $c log"
+      "${c}_blocks"
       printf 'bad byte \377 before --token mnopqr.0123456789abcdef\n'
       [[ -z ${STUB_CUT:-} ]] || cut_key "$c" 500 ;;
   esac
@@ -274,6 +305,16 @@ if grep -q 's3cr3tblk-' "$d"; then fail "a block value survived redaction: $(gre
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 padded; do
   grep -q "next-$n: survives" "$d" || fail "the line after block $n was dropped"
 done
+
+# The same in the shapes kubelet and containerd write: no value survives, the
+# drop is marked, and the next independent record is still there.
+if grep -q 's3cr3t[kc]-' "$d"; then fail "a component block value survived: $(grep 's3cr3t[kc]-' "$d" | head -5)"; fi
+for n in kv raw perline quoted escaped mention msg field json; do
+  grep -q "after-$n survives" "$d" || fail "the record after the $n block was dropped"
+done
+grep -q 'after-cperline-survives' "$d" || fail "the record after containerd's per-line block was dropped"
+grep -qF '[REDACTED: lines indented under a credential key]' "$d" || fail "dropped lines left no marker"
+grep -qF '[REDACTED RECORD: a credential block in escaped text]' "$d" || fail "a dropped record left no marker"
 
 # A time limit that is not a whole number is warned about and replaced: the
 # diagnostics are still written, the checks after the CoreDNS wait still run (the
