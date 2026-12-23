@@ -293,8 +293,8 @@ What to do depends on the refusal:
   VIP and re-run the join.
 - `the join command was minted by a stratum release that predates the
   member-add fence grant`: run `sudo /usr/local/bin/stratum token create --control-plane` on
-  a controller that runs this release, and re-run the join with the new
-  command.
+  a controller that runs this release, copy the two files it names to the
+  joining node, and re-run the join with the new command.
 - `no other control plane connected to this node's etcd peer URL <url>`:
   usually a firewall blocks port 2380 between the controllers. The refusal
   says when firewalld is running on the joining node. Open 2379-2380/tcp to
