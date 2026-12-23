@@ -140,8 +140,8 @@ unreachable from inside one. Stratum leaves these out:
 A node tells whether its pods have IPv6 from the pod and service ranges it
 recorded. A worker that joined from a release that did not record those ranges
 counts as IPv4-only, and says so when it leaves an IPv6 nameserver out. If such
-a worker needs IPv6 resolvers, rejoin it with the command
-`stratum token create` prints. Stratum keeps an IPv4 link-local resolver, such
+a worker needs IPv6 resolvers, copy the token file that `stratum token create`
+names to it, and rejoin it with the command it prints. Stratum keeps an IPv4 link-local resolver, such
 as the AWS VPC resolver `169.254.169.253`, because the node routes it.
 
 When the choice is not the first row, Stratum logs it at each start: the file

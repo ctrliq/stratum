@@ -917,7 +917,8 @@ an image's default hostname:
 
 3. On the joining host, join again with its `stratum up --worker` command. If
    the join token has expired, run `stratum token create` on a control plane to
-   print a new command, and copy the new token file to the joining host.
+   print a new command, and copy the new token file to the same path on the
+   joining host.
 
 4. On a control plane, delete the pending request made under the old name:
 
