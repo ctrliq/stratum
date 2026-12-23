@@ -110,7 +110,7 @@ func newCertsIssueUserCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&r.Name, "name", "", "the person's user name, the certificate's CN")
 	cmd.Flags().StringArrayVar(&r.Groups, "group", nil, "a group for the certificate's O; repeat for more")
-	cmd.Flags().DurationVar(&r.TTL, "ttl", 0, "how long the certificate lives, at most the cluster maximum")
+	cmd.Flags().DurationVar(&r.TTL, "ttl", 0, "how long the certificate lives, at most the cluster maximum and never over 8760h")
 	cmd.Flags().StringVar(&r.Out, "out", "", "absolute path of the kubeconfig to create; it must not exist")
 	cmd.Flags().StringVar(&r.Server, "server", "", "apiserver URL for the kubeconfig (default: the VIP, else this node's address)")
 	cmd.Flags().BoolVar(&r.AllowSharedGroup, "allow-shared-group", false, "allow a group another person's live certificate carries")

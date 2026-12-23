@@ -53,6 +53,15 @@ refuses rather than letting you find out afterwards.
 
 ### Changes awaiting release
 
+The cluster now signs kubelet client and serving certificates for 365 days
+instead of 10 years, and the kubelets renew them. A certificate signed by an
+earlier release keeps its 10 years until you rotate the cluster CAs. With
+`spec.operator: false` on every control plane, approve each worker's serving
+certificate renewal by hand. A user certificate is also signed for at most 365
+days, even if `maxExpirationSeconds` is higher. Removing a worker still does not
+end its certificate; see
+[Evicting a compromised worker](../cluster-admin/certificates.md#evicting-a-compromised-worker).
+
 A worker that is reinstalled and joins again while its old Node is still
 registered is now held. Its certificate request already waited for you to
 approve it; when you do, the operator adds

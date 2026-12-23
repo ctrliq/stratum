@@ -33,14 +33,12 @@ import (
 
 const (
 	rsaBits = 2048
-	// CAValidity is the lifetime of the root and front-proxy CAs, and the
-	// controller-manager's CSR signing duration, set explicitly so the certs it
-	// signs (workers' kubelet client certs) do not expire after the one-year
-	// default.
+	// CAValidity is the lifetime of the root and front-proxy CAs.
 	CAValidity = 10 * 365 * 24 * time.Hour
 )
 
-// LeafValidity is the lifetime of issued leaf certs. Short (~1yr) so
+// LeafValidity is the lifetime of issued leaf certs, and the longest the
+// controller-manager signs a CSR for (kubelet and user certs). Short (~1yr) so
 // they rotate routinely via `stratum certs rotate` + the renew timer, rather than
 // the old write-once 10-year certs. A var (not const) so tests can shorten it
 // and a future --cert-validity flag can override it.

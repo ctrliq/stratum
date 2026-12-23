@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ske-inttest: topology=ha3
 #
-# A worker renews its own kubelet client certificate.
+# A worker renews its own kubelet client and serving certificates.
 #
 # A worker's client certificate comes from TLS bootstrap, signed for a year by
 # the controller-manager. Without rotateCertificates the kubelet never asked
@@ -26,10 +26,16 @@ wait_for "cp1 to start" 600 node_started cp1 || { node_log cp1; exit 1; }
 wait_for "cp1 Ready" 600 ready_at_least cp1 1 || { on cp1 "$K get nodes -o wide" || true; exit 1; }
 pass "cp1 up"
 
+manifest=$ROOT/config/manifests/kube-controller-manager.yaml
+if [[ $(on cp1 "grep -c -- '--cluster-signing-duration=8760h\$' $manifest") == 1 ]]; then
+  pass "controller-manager signs certificates for a year"
+else
+  fail "controller-manager does not sign for a year: $(on cp1 "grep -- --cluster-signing-duration $manifest")"
+fi
+
 # Short-lived certificates, set before the worker joins so its very first one
 # is short-lived too. The kubelet restarts the static pod when its manifest
 # changes.
-manifest=$ROOT/config/manifests/kube-controller-manager.yaml
 on cp1 "cat > /tmp/signing.sed" <<'EOF'
 s|^\([[:space:]]*- \)--cluster-signing-duration=.*$|\1--cluster-signing-duration=10m|
 EOF
@@ -68,21 +74,29 @@ rotates=$(on cp2 "grep -c '^rotateCertificates: true' $ROOT/config/kubelet.conf"
 if [[ $rotates == 1 ]]; then pass "the worker's kubelet.conf turns on client certificate rotation"; else fail "the worker's kubelet.conf lacks rotateCertificates: true"; fi
 
 # The kubelet keeps each certificate it obtains as its own file and points
-# kubelet-client-current.pem at the newest one.
-current="$ROOT/pki/kubelet/kubelet-client-current.pem"
-first=$(on cp2 "readlink $current")
-[[ -n $first ]] || { fail "the worker has no $current"; done_testing; exit 1; }
-# A failed readlink prints nothing, which also differs from $first: require
-# a successful read of a real target before calling it a renewal.
-renewed() {
+# kubelet-client-current.pem and kubelet-server-current.pem at the newest one.
+target() { on cp2 "readlink $ROOT/pki/kubelet/kubelet-$1-current.pem"; }
+first_client=$(target client)
+[[ -n $first_client ]] || { fail "the worker has no client certificate"; done_testing; exit 1; }
+has_serving() { [[ -n $(target server) ]]; }
+wait_for "the worker's first serving certificate" 120 has_serving || { fail "the worker has no serving certificate"; done_testing; exit 1; }
+first_server=$(target server)
+# A failed readlink prints nothing, which also differs from the first target:
+# require a successful read of a real target before calling it a renewal.
+renewed() {  # client|server first-target
   local now
-  now=$(on cp2 "readlink $current") || return 1
-  [[ -n $now && $now != "$first" ]]
+  now=$(target "$1") || return 1
+  [[ -n $now && $now != "$2" ]]
 }
-if wait_for "the worker to renew its client certificate" 900 renewed; then
-  pass "the worker renewed its client certificate ($first -> $(on cp2 "readlink $current"))"
+if wait_for "the worker to renew its client certificate" 900 renewed client "$first_client"; then
+  pass "the worker renewed its client certificate ($first_client -> $(target client))"
 else
-  fail "the worker never renewed its client certificate (still $first)"
+  fail "the worker never renewed its client certificate (still $first_client)"
+fi
+if wait_for "the worker to renew its serving certificate" 900 renewed server "$first_server"; then
+  pass "the worker renewed its serving certificate ($first_server -> $(target server))"
+else
+  fail "the worker never renewed its serving certificate (still $first_server)"
 fi
 
 # The renewal went through the CSR API as the node itself, and was approved

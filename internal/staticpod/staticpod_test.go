@@ -181,10 +181,9 @@ func TestControllerManagerEnablesBootstrapSigner(t *testing.T) {
 	}
 }
 
-// TestControllerManagerSignsForTheCAValidity pins the controller-manager's CSR
-// signing duration to the CA lifetime, so the kubelet client certs it signs do
-// not expire after the one-year default.
-func TestControllerManagerSignsForTheCAValidity(t *testing.T) {
+// TestControllerManagerSignsForAtMostAYear pins the controller-manager's CSR
+// signing duration, so a kubelet cert does not live as long as the CA.
+func TestControllerManagerSignsForAtMostAYear(t *testing.T) {
 	st := testNode(t)
 	if err := WriteAll(st); err != nil {
 		t.Fatal(err)
@@ -204,8 +203,8 @@ func TestControllerManagerSignsForTheCAValidity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s: %v", got[0], err)
 	}
-	if d != pki.CAValidity {
-		t.Errorf("%s signs for %v, want pki.CAValidity (%v)", got[0], d, pki.CAValidity)
+	if want := 365 * 24 * time.Hour; d != want {
+		t.Errorf("%s signs for %v, want %v", got[0], d, want)
 	}
 }
 
