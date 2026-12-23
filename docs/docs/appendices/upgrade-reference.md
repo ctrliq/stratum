@@ -1087,16 +1087,86 @@ comes from an allow. Compare the lowest mapped number with this `endPort` to
 decide whether the numeric entry is needed. This can also block traffic that
 worked before.
 
-For a shared name, add the numeric entries first, in every policy. Only then
-remove `endPort` from the affected named entries. Keep it on the new numeric
-entries. This order replaces "Make both changes in one edit" in the table.
-
 The `jq` command does not list valid entries. Search all your
 `CiliumNetworkPolicy` and `CiliumClusterwideNetworkPolicy` objects for
 `ingressDeny` entries with that name.
 
+For a shared name, work in this order, which replaces "Make both changes in one
+edit" in the table:
+
+1. Add the numeric entries, in every policy.
+2. Run the check below until it prints `SAFE to remove endPort`.
+3. Remove `endPort` from the affected named entries. Keep it on the new numeric
+   entries.
+
+A Cilium agent can process the removal before the new deny, which opens the
+range on that node until the agent catches up. The check confirms that every
+agent has applied the numeric entries. It only reads from the cluster.
+
+- Only the line `SAFE to remove endPort` is a pass. If you do not see that line,
+  do not remove `endPort`.
+- Every entry you added must appear in the `has` lines. The check compares the
+  agents with the API server, so it cannot tell that an edit was never saved.
+- Any node that is not `Ready` fails the check.
+- A node that has just become unreachable can make the check hang. Stop it with
+  Ctrl-C and treat that as not safe.
+- You need permission to list both policy kinds and nodes, and to `exec` into the
+  Cilium pods.
+- If step 1 needed no numeric entry, skip the check: there is nothing to order.
+  With no numeric `ingressDeny` range in the cluster, it prints `NOT SAFE`.
+
+Save this script as `check.sh` and run it with `bash check.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Run after the numeric denies are applied and before any endPort is removed. Read-only.
+bash <<'CHECK'
+inpod=$(cat <<'POD'
+set -euo pipefail
+want=$(cat)
+have=$(timeout 30 cilium-dbg policy get -o json)
+out=$(printf '%s\n%s\n' "$want" "$have" | jq -rs '
+  def num: select((.endPort // 0) > 0 and (.port | test("^[0-9]+$")));
+  def line($k; $ns; $n): "\($k) \($ns)/\($n) \(.protocol // "ANY") \(.port | tonumber)-\(.endPort)";
+  def tally: reduce .[] as $x ({}; .[$x] += 1);
+  ([.[0].items[] | .kind as $k | (.metadata.namespace // "-") as $ns | .metadata.name as $n
+    | (.spec // empty, .specs[]?) | .ingressDeny[]?.toPorts[]?.ports[]? | num | line($k; $ns; $n)] | tally) as $want
+  | ([.[1].policy | fromjson | .[] | select(.Ingress and .Verdict == 1)
+    | (.Labels | map({(.key): .value}) | add) as $l | .L4[]?.ports[]? | num
+    | line($l["io.cilium.k8s.policy.derived-from"]; $l["io.cilium.k8s.policy.namespace"] // "-"; $l["io.cilium.k8s.policy.name"])] | tally) as $have
+  | if $want == {} then "NONE" else $want | to_entries[] | if ($have[.key] // 0) >= .value then "has \(.key)" else "MISSING \(.key)" end end')
+if [ "$out" = NONE ]; then echo "no numeric ingressDeny range in any policy"; exit 1; fi
+if grep MISSING <<<"$out"; then exit 1; fi
+rev=$(jq .revision <<<"$have")
+timeout 90 cilium-dbg policy wait "$rev" --max-wait-time 60 >/dev/null
+echo "$out"; echo "all endpoints at revision $rev"
+POD
+)
+{ # bash reads the whole block first, so nothing can swallow the rest of the script
+policies=$(kubectl get cnp,ccnp -A -o json) || { echo "NOT SAFE: cannot list policies"; exit 1; }
+nodes=$(kubectl get nodes -o name) && [ -n "$nodes" ] || { echo "NOT SAFE: cannot list nodes"; exit 1; }
+bad=0
+for node in $nodes; do
+  node=${node#node/} out=
+  ready=$(kubectl get node "$node" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}')
+  if [ "$ready" != True ]; then printf 'FAIL %s: node is not Ready\n' "$node"; bad=1; continue; fi
+  pod=$(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector "spec.nodeName=$node" -o name)
+  if [ -n "$pod" ] && out=$(printf '%s' "$policies" | kubectl -n kube-system exec -i "$pod" -c cilium-agent -- bash -c "$inpod" 2>&1); then
+    printf 'ok   %s: %s\n' "$node" "$out"
+  else
+    printf 'FAIL %s: %s\n' "$node" "${out:-no Cilium agent pod}"; bad=1
+  fi
+done
+if [ $bad = 0 ]; then echo "SAFE to remove endPort"; else echo "NOT SAFE: do not remove endPort"; exit 1; fi
+exit 0
+}
+CHECK
+```
+
 The shared-name case was tested on the Cilium v1.20.5 and v1.20.6 policy engines,
 and on a single-node cluster upgraded from v1.20.5 to v1.20.6 and rolled back.
+The check was tested on two nodes running v1.20.5, with a lag forced on one of
+them. A gap between healthy agents was not reproduced.
 
 #### Before and after the upgrade
 
