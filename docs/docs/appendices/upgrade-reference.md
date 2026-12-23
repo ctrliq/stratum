@@ -1040,11 +1040,12 @@ rule in it has one of these:
     Cilium drops the whole policy, including its valid rules, its egress rules
     and its deny rules. A workload that no other policy selects can then become
     open to all traffic. `stratum upgrade` does not check for these policies. In
-    a single-node test it exited 0, and afterwards every TCP port probed to or
-    from the affected workloads was open.
+    a single-node test it exited 0, and afterwards every port probed to or from
+    the affected workloads was open unless another policy blocked it.
 
-Before you upgrade, list the policies to fix. The command needs `jq`, and prints
-nothing when there are none:
+Before you upgrade, list the policies to fix. The command needs `jq`, and
+permission to list both kinds across the cluster. It prints nothing when there
+are none. If it prints an error, the check did not run, even if it exits 0:
 
 ```console
 $ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | select(any(.. | objects | select((.endPort? // 0) > 0); (.port|tostring|test("^[0-9]+$")|not) or ((.port|tonumber) > .endPort))) | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)"'
@@ -1054,35 +1055,73 @@ Cilium reads a port with a leading zero as octal (`0100` is 64), but this comman
 reads it as decimal, so check any such port by hand before you change it.
 
 Fix every rule in each policy it lists, in the manifest or chart the policy
-comes from. The middle column lists what an allow rule let through in a test that
-probed ports 8000, 8050, 8080, 8090 and 9090. Versions before v1.20.5 were not
-tested.
+comes from. Which fix keeps the access you have depends on the rule. In this
+table `http` is 8080/TCP:
 
-| Rule | Observed on v1.20.5 | Fix |
+| Rule | What Cilium v1.20.5 applied it to | Fix |
 |---|---|---|
-| `port: "8080"`, `endPort: 8000` | 8080 open; 8000, 8050, 8090 and 9090 blocked | To target port 8080 alone, omit `endPort`. |
-| `port: http`, `endPort: 8100`, where `http` is 8080 | 8080 and 8090 open; 8000, 8050 and 9090 blocked | Replace the name with its number, `port: "8080"`, and keep `endPort`. Omitting `endPort` instead narrows the rule to the named port. |
+| Reversed range: `port: "8080"`, `endPort: 8000` | port 8080 only | Omit `endPort`. |
+| Named port under `egress` or `egressDeny`: `port: http`, `endPort: 8100` | port 8080 only | Keep the name and omit `endPort`. A number with `endPort` opens, or denies, the whole range. |
+| Named port under `ingress` or `ingressDeny`: `port: http`, `endPort: 8100` | TCP ports 8080 to 8100 | Replace the name with its number, keep `endPort`, and set `protocol` to the one the pod declares for that port. Without `protocol`, a number matches UDP as well as TCP. |
+
+Do not omit `endPort` from a named port under `ingressDeny`. That denies port
+8080 alone and lets traffic through to 8081 to 8100. Under `ingress`, it narrows
+the access to port 8080.
+
+These results come from a single-node test that probed TCP and UDP on ports
+inside and outside each range. The reversed range was tested under `ingress`
+only. Versions before v1.20.5 were not tested.
 
 If you meant a reversed range to cover every port between the two numbers, swap
 them. That allows, or denies, more ports than before.
 
-Replace a name with one number only if every destination pod the rule covers
-gives the name that number. If the numbers differ, or a pod does not define the
-name, one range can open ports the old rule did not. Write a separate rule for
-each group of pods, and check the access you intend before you upgrade.
+#### Pods that give a port name different numbers
 
-Run the command again until it lists nothing except policies you checked by hand
-and found valid, then upgrade. After the upgrade, check that Cilium accepted
-every policy:
+An `ingress` or `ingressDeny` rule applies to every pod its policy selects. If
+those pods give the name different numbers, or some do not define it, split the
+policy instead of adding rules to it.
 
-```console
-$ kubectl get cnp,ccnp -A
-```
+!!! warning "A pod that no policy selects becomes open to all traffic"
+    Before you delete the old policy, make sure the new policies together select
+    every pod it selected, including pods that do not define the port name.
+
+1. Write one policy for each group of pods that shares a number. Give it an
+   `endpointSelector` that matches only that group, the fixed rule from the table
+   with that group's number, and a copy of the old policy's other rules.
+2. Write one more policy for the pods that do not define the name, with the old
+   policy's other rules. If that leaves no ingress rule, use `ingress: [{}]`,
+   which keeps those pods closed to incoming traffic.
+3. Apply all the new policies, and check that each shows `True` under `VALID`.
+4. Delete the old policy.
+
+#### Before and after the upgrade
+
+Upgrade only when both of these are true:
+
+- The `jq` command lists nothing except policies you checked by hand and found
+  valid.
+- No policy shows `False` under `VALID`:
+
+    ```console
+    $ kubectl get cnp,ccnp -A
+    ```
+
+A policy that shows `False` before the upgrade has an edit that Cilium rejected.
+Cilium can still be enforcing the version before that edit, but it stops when the
+upgrade restarts it. The `jq` command reads the edited version, so it can miss
+such a policy. Correct the edit, or apply the earlier version again, until the
+policy shows `True`.
+
+After the upgrade, run `kubectl get cnp,ccnp -A` again to check that Cilium
+accepted every policy.
 
 A rejected policy shows `False` under `VALID`, and its `Valid` status condition
 gives the reason, for example `endPort must be greater than or equal to port` or
 `endPort cannot be used with a named port`. Fix the policy, and Cilium enforces
-it again without a restart. If you cannot fix it at once, you can roll back. In a
-single-node test, that restored enforcement of the unchanged policies. A
-rollback can be refused, so read
+it again without a restart.
+
+If you cannot fix it at once, you can roll back. In a single-node test, that
+restored enforcement only of policies that showed `True` under `VALID` before the
+upgrade. A policy that already showed `False` stayed open. A rollback can be
+refused, so read
 [Roll back a node](../cluster-admin/upgrades.md#roll-back-a-node) first.

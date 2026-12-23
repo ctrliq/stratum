@@ -412,7 +412,9 @@ the node needs no restart. See
 `CiliumClusterwideNetworkPolicy` that has an `endPort` lower than its `port`, or
 an `endPort` beside a named port. The upgrade can still succeed, but Cilium stops
 enforcing the whole policy, its egress and deny rules included. A workload that
-no other policy selects can become open to all traffic. Find and fix such policies
-before you upgrade from a build with an earlier Cilium. Stratum's own policies
-are not affected. See
+no other policy selects can become open to all traffic. Before you upgrade from a
+build with an earlier Cilium, find and fix such policies, and any policy that
+`kubectl get cnp,ccnp -A` shows as `False` under `VALID`. Rolling back does not
+restore a policy that was already `False`. Stratum's own policies are not
+affected. See
 [Cilium policies with an invalid endPort](../appendices/upgrade-reference.md#cilium-policies-with-an-invalid-endport).
