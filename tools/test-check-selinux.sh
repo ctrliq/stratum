@@ -29,50 +29,14 @@ cut_key() {
   echo "last $1 line"
 }
 
-# yaml_blocks: every redacted key as a block value, literal and folded, bare and
-# behind journalctl's prefix, each followed by a line that must survive.
-yaml_blocks() {
-  local key mark pre n=0
-  for key in token client-key-data client-certificate-data; do
-    for mark in '|' '>-'; do
-      for pre in '' 'Dec 22 10:00:00 n1 stratum[1]: '; do
-        n=$((n + 1))
-        printf '%s\n' "$pre  $key: $mark" "$pre    s3cr3tblk-$n-first" "$pre" "$pre    s3cr3tblk-$n-second" "$pre  next-$n: survives"
-      done
-    done
-  done
-  # one multi-line message: journalctl pads the lines after the first
-  printf '%s\n' 'Dec 22 10:00:00 n1 stratum[1]: - token: |' '                                  s3cr3tblk-padded' 'Dec 22 10:00:01 n1 stratum[1]: next-padded: survives'
-}
-
-# Credential blocks as the components write them. The record shapes were captured
-# from the libraries at the pinned versions (klog v2.140.0 for Kubernetes 1.37.4;
-# containerd/log v0.1.0 on logrus v1.9.4, text format, for containerd 2.3.8).
-# Each is followed by an independent record that must survive.
-kubelet_blocks() {
-  local h='I1222 19:01:04.073204   95578 main.go:30]'
-  # InfoS with a multi-line value: tab-indented between =< and ' >'
-  printf '%s "Loaded kubeconfig" config=<\n' "$h"
-  printf '\t%s\n' 'users:' '- user:' '    client-key-data: |' '      s3cr3tk-kv1' '      s3cr3tk-kv2' '    token: >-' '      s3cr3tk-kv3' 'next: x'
-  printf ' >\n%s "after-kv survives"\n' "$h"
-  # Infof with newlines: continuation lines carry no prefix
-  printf '%s\n' "$h config:" '    token: |' '      s3cr3tk-raw' "$h \"after-raw survives\""
-  # logged line by line, the klog prefix on each, by Infof and by InfoS
-  printf '%s\n' "$h     token: |" "$h       s3cr3tk-perline" "$h " "$h       s3cr3tk-perline2" "$h \"after-perline survives\""
-  printf '%s\n' "$h \"    client-key-data: >-\" file=\"admin.conf\"" "$h \"      s3cr3tk-quoted\"" "$h \"\"" "$h \"      s3cr3tk-quoted2\"" "$h \"after-quoted survives\" pod=\"kube-system/x\""
-  # a newline in the message itself is escaped into one line
-  printf '%s\n' "$h \"bad token: |\\n  s3cr3tk-escaped\"" "$h \"after-escaped survives\""
-  # an ordinary message that mentions a marker, then an indented stack frame
-  printf '%s\n' "$h could not parse token: >" '    at stack frame' "$h \"after-mention survives\""
-}
-
-containerd_blocks() {
-  local t='time="2026-12-22T19:01:04.073254000-05:00" level=error'
-  printf '%s\n' "$t msg=\"users:\\n- user:\\n    client-key-data: |\\n      s3cr3tc-msg\\nnext: x\"" "$t msg=\"after-msg survives\""
-  printf '%s\n' "$t msg=\"failed to load\" error=\"    token: >-\\n      s3cr3tc-field\" id=abc" "$t msg=\"after-field survives\""
-  printf '%s\n' "$t msg=\"{\\\"token\\\": |\\n  s3cr3tc-json\\n}\"" "$t msg=\"after-json survives\""
-  # logged line by line, the logrus prefix on each
-  printf '%s\n' "$t msg=\"    token: |\"" "$t msg=\"      s3cr3tc-perline\"" "$t msg=after-cperline-survives"
+# interleaved_block: a block value logged line by line, another source's record
+# between its first line and its value, and more lines after it than the node
+# keeps.
+interleaved_block() {
+  local p='I1222 19:01:04.073204   95578'
+  echo "before-block survives"
+  printf '%s\n' "$p server.go:42]     token: |" "$p sync.go:10] \"Syncing pod\"" "$p server.go:42]       s3cr3t-interleaved"
+  for ((i = 1; i <= 600; i++)); do echo "after-block $i"; done
 }
 
 fake_log() { # <handle> <source>
@@ -93,16 +57,15 @@ fake_log() { # <handle> <source>
         'after-pem line survives' \
         '{"k":"-----BEGIN PRIVATE KEY-----\\ns3cr3tonelinepem\\n-----END PRIVATE KEY-----"}' \
         'after-oneline-pem line survives'
-      yaml_blocks
       echo "ExecStart=stratum up --token abcdef.0123456789abcdef --certificate-key $(printf 'a%.0s' {1..64})"
       [[ -z ${STUB_PEM_OPEN:-} ]] || printf '%s\n' '-----BEGIN PRIVATE KEY-----' 's3cr3tunterminatedbody'
       [[ -z ${STUB_CUT:-} ]] || cut_key journal 500 ;;
     /var/lib/stratum/log/*.log)
       local c=${2##*/}; c=${c%.log}
       echo "stub $c log"
-      "${c}_blocks"
       printf 'bad byte \377 before --token mnopqr.0123456789abcdef\n'
-      [[ -z ${STUB_CUT:-} ]] || cut_key "$c" 500 ;;
+      [[ -z ${STUB_CUT:-} ]] || cut_key "$c" 500
+      [[ -z ${STUB_BLOCK:-} || $c != kubelet ]] || interleaved_block ;;
   esac
 }
 
@@ -296,25 +259,35 @@ out=$(OUT=$TEST_TMP/out2 DIAG_BUDGET=15 STUB_GC_PID=$TEST_TMP/gc.pid STUB_HANG_N
 [[ -s $TEST_TMP/gc.pid ]] || fail "the dump under the deadline never started"
 grep -q '^skipped: the 15s deadline' "$TEST_TMP/diag/node-node2.txt" || fail "node2's dumps were not marked skipped"
 
-# A keyed value spread over a YAML block leaves none of its lines behind, and
-# the line after each block survives.
+# A multi-line credential value drops the rest of its own log: no line of it
+# survives an interleaved record, the lines before it do, the marker outlives
+# the node's tail, and the next dumps in the report are whole.
 rm -rf "$TEST_TMP/diag"
-STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
+STUB_BLOCK=1 STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
 d=$TEST_TMP/diag/node-node1.txt
-if grep -q 's3cr3tblk-' "$d"; then fail "a block value survived redaction: $(grep 's3cr3tblk-' "$d" | head -5)"; fi
-for n in 1 2 3 4 5 6 7 8 9 10 11 12 padded; do
-  grep -q "next-$n: survives" "$d" || fail "the line after block $n was dropped"
-done
+marker='[REDACTED: the rest of this log was dropped at a multi-line credential value]'
+if grep -q 's3cr3t-interleaved\|sync\.go\|^after-block' "$d"; then fail "lines after a block start survived: $(grep 's3cr3t-interleaved\|sync\.go\|^after-block' "$d" | head -5)"; fi
+grep -q '^before-block survives' "$d" || fail "the lines before the block were lost"
+grep -qxF -- "$marker" "$d" || fail "the dropped rest left no marker"
+grep -q '^stub containerd log' "$d" || fail "the block took the next dump with it"
+grep -q '^type=AVC msg' "$d" || fail "the block took the AVC records with it"
 
-# The same in the shapes kubelet and containerd write: no value survives, the
-# drop is marked, and the next independent record is still there.
-if grep -q 's3cr3t[kc]-' "$d"; then fail "a component block value survived: $(grep 's3cr3t[kc]-' "$d" | head -5)"; fi
-for n in kv raw perline quoted escaped mention msg field json; do
-  grep -q "after-$n survives" "$d" || fail "the record after the $n block was dropped"
+# Every shape that starts such a value, redacted twice as a node's log is: only
+# what came before, the line itself and the marker are left.
+eval "$(sed -n '/^redact() {/,/^}/p' tools/ostests/check-selinux.sh)"
+k='I1222 19:01:04.073204   95578 server.go:42]'
+c='time="2026-12-22T19:01:04.073254000-05:00" level=error'
+for start in '  token: |' '- client-key-data: >-' '  client-certificate-data: |2- # pem' $'\t    client-key-data: |' \
+  'Dec 22 10:00:00 n1 stratum[1]:   token: |' "$k \"    client-key-data: >-\" file=\"admin.conf\"" "$c msg=\"    token: |\""; do
+  out=$(printf '%s\n' before "$start" unrelated '      s3cr3t-value' after | redact | redact)
+  [[ $out == before$'\n'*$'\n'"$marker" && $(grep -c '' <<<"$out") == 3 ]] || fail "after '$start': $out"
 done
-grep -q 'after-cperline-survives' "$d" || fail "the record after containerd's per-line block was dropped"
-grep -qF '[REDACTED: lines indented under a credential key]' "$d" || fail "dropped lines left no marker"
-grep -qF '[REDACTED RECORD: a credential block in escaped text]' "$d" || fail "a dropped record left no marker"
+# Escaped onto one line, the value is all in its record, which alone goes.
+for record in "$k \"bad token: |\\n  s3cr3t-msg\"" "$c msg=\"x\" error=\"    token: >-\\n      s3cr3t-field\" id=abc" \
+  "$c msg=\"users:\\n    client-key-data: |\\n      s3cr3t-conf\"" "$c msg=\"{\\\"token\\\": |\\n  s3cr3t-json\\n}\""; do
+  out=$(printf '%s\n' "$record" after | redact | redact)
+  [[ $out == "[REDACTED RECORD: a credential block in escaped text]"$'\n'after ]] || fail "record '$record': $out"
+done
 
 # A time limit that is not a whole number is warned about and replaced: the
 # diagnostics are still written, the checks after the CoreDNS wait still run (the

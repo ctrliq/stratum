@@ -81,34 +81,27 @@ done <"$OUT/nodes"
 # commands only, so GNU and BSD sed read it alike. A PEM block is several lines:
 # the range keeps the BEGIN line, as a marker, and drops the rest, so a block
 # with no END line drops everything after it, which fails closed. A keyed value
-# can also be a YAML block (token: | or >), which the awk stage drops first,
-# leaving a marker. Written over several lines, raw or in klog's key=< form, it
-# is every line indented deeper than the key's, and blank ones; indentation is
-# measured after the journalctl, klog and containerd prefixes, which a component
-# can repeat on each line. Escaped into one line (\n in a quoted klog msg or any
-# containerd field) it has no end to find, so the whole record goes. This is not
-# a log parser: where in doubt it drops more. It also runs on the node (see
+# can also be a YAML block (token: | or >) over several lines. Components
+# prefix and interleave their lines, so where such a value ends cannot be told:
+# the awk stage drops everything after the line that starts it, and says so in
+# the last line, which the node's tail keeps. Escaped into one line (\n in a
+# quoted klog msg or any containerd field), the value is all in that record,
+# which alone goes. It also runs on the node (see
 # last_lines), so it may use nothing but awk and sed. LC_ALL=C: a byte that is
 # not valid in the session's locale must not get a line past the rules.
 redact() {
-  LC_ALL=C awk '{
-    if ($0 ~ /(client-key-data|client-certificate-data|token)[\\"]*:[ \t]*[|>][-+0-9]*[ \t]*(#[^\\]*)?\\+[rn]/) {
-      print "[REDACTED RECORD: a credential block in escaped text]"; block = 0; next
+  LC_ALL=C awk '
+    dropping { next }
+    /(client-key-data|client-certificate-data|token)[\\"]*:[ \t]*[|>][-+0-9]*[ \t]*(#[^\\]*)?\\+[rn]/ {
+      print "[REDACTED RECORD: a credential block in escaped text]"; next
     }
-    body = $0
-    if (match(body, /^[A-Z][a-z][a-z] +[0-9]+ [0-9:]+ [^ ]+ [^ ]+: ?/)) body = substr(body, RLENGTH + 1)
-    if (match(body, /^([IWEF][0-9][0-9][0-9][0-9] [0-9:.]+ +[0-9]+ [^ ]+\] |time="[^"]*" level=[a-z]+ msg=)"?/)) body = substr(body, RLENGTH + 1)
-    match(body, /^[ \t]*/)
-    if (block && (body ~ /^[ \t]*("( .*)?)?$/ || RLENGTH > depth)) {
-      if (!marked) print "[REDACTED: lines indented under a credential key]"
-      marked = 1; next
+    /(client-key-data|client-certificate-data|token)[\\"]*:[ \t]*[|>][-+0-9]*[ \t]*(#.*)?("( .*)?)?$/ {
+      print
+      print "[REDACTED: the rest of this log was dropped at a multi-line credential value]"
+      dropping = 1; next
     }
-    block = 0
-    if (body ~ /(client-key-data|client-certificate-data|token)"?:[ \t]*[|>][-+0-9]*[ \t]*(#.*)?("( .*)?)?$/) {
-      match(body, /^[ \t]*(- )?/); depth = RLENGTH; block = 1; marked = 0
-    }
-    print
-  }' | LC_ALL=C sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
+    { print }
+  ' | LC_ALL=C sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
          -e 's/--certificate-key[ =][^ ]*/--certificate-key REDACTED/g' \
          -e 's/(client-key-data|client-certificate-data|token)"?: *"?[^ ",]+/\1: REDACTED/g' \
          -e 's/[Bb][Ee][Aa][Rr][Ee][Rr] +[^ "'"'"',]+/Bearer REDACTED/g' \
@@ -157,8 +150,9 @@ last_lines() {
 
 # dump <file> <heading> <handle> <command>: append a heading and the command's
 # stdout and stderr, bounded and redacted on their own, to the report. Each
-# command is its own redact input, so a PEM block with no END line (a truncated
-# log) drops the rest of that one output and no later section of the report.
+# command is its own redact input, so a dropped rest (a credential block, or a
+# PEM block with no END line) ends with that one output and takes no later
+# section of the report.
 # A dump gets no longer than what is left until DIAG_END, and none once that has
 # passed: the report says so instead.
 dump() {
