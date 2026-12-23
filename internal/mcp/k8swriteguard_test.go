@@ -888,7 +888,7 @@ func TestUserCertRecordsAreNotWritable(t *testing.T) {
 }
 
 // A joining node takes its trust from two kube-public ConfigMaps, so neither
-// tool writes them at any tier, and nothing reaches the API server.
+// tool writes them at any tier, and no write reaches the API server.
 func TestJoinTrustConfigMapsAreNotWritable(t *testing.T) {
 	var mu sync.Mutex
 	var writes []string
