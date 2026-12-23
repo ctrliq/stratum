@@ -88,6 +88,18 @@ func CheckHandlerBinary(path string) error {
 	return nil
 }
 
+// CheckHandlerReady is CheckHandlerBinary, and for a gVisor handler also
+// whether the files Stratum writes for it are in place.
+func CheckHandlerReady(path string) error {
+	if err := CheckHandlerBinary(path); err != nil {
+		return err
+	}
+	if !isGVisor(path) {
+		return nil
+	}
+	return newGVisorFiles(path, CgroupDriver()).check()
+}
+
 func checkExecutable(path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {

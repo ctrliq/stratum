@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
@@ -178,12 +179,25 @@ func TestCheckHandlerBinaryNeedsGVisorsFiles(t *testing.T) {
 
 func TestCheckHandlersReportsADamagedGVisorFile(t *testing.T) {
 	for name, damage := range map[string]func(gvisorFiles) error{
-		"script missing":   func(f gvisorFiles) error { return os.Remove(f.script) },
-		"script edited":    func(f gvisorFiles) error { return os.WriteFile(f.script, []byte("#!/bin/sh\n"), 0o755) },
-		"script not exec":  func(f gvisorFiles) error { return os.Chmod(f.script, 0o644) },
-		"config missing":   func(f gvisorFiles) error { return os.Remove(f.config) },
-		"helpers missing":  func(f gvisorFiles) error { return os.Remove(f.helpers) },
-		"helpers replaced": func(f gvisorFiles) error { return replaceLink(f.helpers) },
+		"script missing":  func(f gvisorFiles) error { return os.Remove(f.script) },
+		"script edited":   func(f gvisorFiles) error { return os.WriteFile(f.script, []byte("#!/bin/sh\n"), 0o755) },
+		"script not exec": func(f gvisorFiles) error { return os.Chmod(f.script, 0o644) },
+		"script a pipe": func(f gvisorFiles) error {
+			return replaceWith(f.script, func(p string) error { return syscall.Mkfifo(p, 0o755) })
+		},
+		"config a link": func(f gvisorFiles) error {
+			return replaceWith(f.config, func(p string) error {
+				if err := os.WriteFile(p+".real", []byte(f.configText), 0o644); err != nil {
+					return err
+				}
+				return os.Symlink(p+".real", p)
+			})
+		},
+		"config missing":  func(f gvisorFiles) error { return os.Remove(f.config) },
+		"helpers missing": func(f gvisorFiles) error { return os.Remove(f.helpers) },
+		"helpers replaced": func(f gvisorFiles) error {
+			return replaceWith(f.helpers, func(p string) error { return os.Symlink("/nonexistent", p) })
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			handlersHost(t, true)
@@ -199,6 +213,9 @@ func TestCheckHandlersReportsADamagedGVisorFile(t *testing.T) {
 			if got := findings(CheckHandlers(h), SeverityError); !strings.Contains(got, filepath.Dir(f.script)) || !strings.Contains(got, "stratum runtime apply") {
 				t.Errorf("errors = %q, want one naming the file and the repair", got)
 			}
+			if CheckHandlerReady(h["gvisor"]) == nil {
+				t.Error("the handler counts as ready with a damaged file")
+			}
 			res, err := ApplyHandlers(io.Discard, h, true)
 			if err != nil || res.Changed || restarts() != 1 {
 				t.Errorf("repair = %+v, %v after %d restarts; want no second restart", res, err, restarts())
@@ -206,15 +223,43 @@ func TestCheckHandlersReportsADamagedGVisorFile(t *testing.T) {
 			if got := findings(CheckHandlers(h), SeverityError); got != "" {
 				t.Errorf("errors after the repair = %q", got)
 			}
+			if err := CheckHandlerReady(h["gvisor"]); err != nil {
+				t.Errorf("not ready after the repair: %v", err)
+			}
 		})
 	}
 }
 
-func replaceLink(path string) error {
+func replaceWith(path string, create func(string) error) error {
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	return os.Symlink("/nonexistent", path)
+	return create(path)
+}
+
+func TestWriteHandlersKeepsACorrectHelperLink(t *testing.T) {
+	redirectRuntimeConfD(t)
+	h := map[string]string{"gvisor": fakeBinary(t, "runsc")}
+	if _, err := writeHandlers(io.Discard, h); err != nil {
+		t.Fatal(err)
+	}
+	f := newGVisorFiles(h["gvisor"], CgroupDriver())
+	before, err := os.Lstat(f.helpers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeHandlers(io.Discard, h); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.Lstat(f.helpers); err != nil || !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("repairing the config replaced the link: %v", err)
+	}
+	if err := f.check(); err != nil {
+		t.Error(err)
+	}
 }
 
 // A running gVisor pod calls its script to exec, stop and delete, so the

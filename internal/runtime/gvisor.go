@@ -106,25 +106,32 @@ func (f gvisorFiles) check() error {
 	if err := checkContent(f.config, f.configText, 0o644); err != nil {
 		return err
 	}
-	if to, err := os.Readlink(f.helpers); err != nil || to != f.helpersTo {
+	if !f.linked() {
 		return fmt.Errorf("%s is not a link to %s", f.helpers, f.helpersTo)
 	}
 	return nil
 }
 
+func (f gvisorFiles) linked() bool {
+	to, err := os.Readlink(f.helpers)
+	return err == nil && to == f.helpersTo
+}
+
 func checkContent(path, want string, perm fs.FileMode) error {
-	got, err := os.ReadFile(path)
+	fi, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
+	if fi.Mode() == perm {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if string(got) == want {
+			return nil
+		}
 	}
-	if string(got) != want || fi.Mode().Perm() != perm {
-		return fmt.Errorf("%s is not as stratum writes it", path)
-	}
-	return nil
+	return fmt.Errorf("%s is not as stratum writes it", path)
 }
 
 // write syncs the directories even when the files are already there: an
@@ -153,6 +160,10 @@ func (f gvisorFiles) replace() error {
 	}
 	if err := atomicfile.WriteFileWith(f.config, []byte(f.configText), 0o644, atomicfileSeams()); err != nil {
 		return err
+	}
+	// A running shim looks through the link to kill a hung sandbox.
+	if f.linked() {
+		return nil
 	}
 	if err := os.Remove(f.helpers); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
