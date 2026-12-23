@@ -143,6 +143,10 @@ instead.
     run it again once the operation finishes. See
     [Waiting for another operation](../appendices/snapshot-reference.md#waiting-for-another-operation).
 
+    You can press Ctrl-C while restore waits. Do not press it once
+    `etcd restore: stopping apiserver + etcd` is printed: that kills the restore
+    partway and puts nothing back.
+
 3. Read the output. Restore moves the current datastore to
    `/var/lib/stratum/etcd.pre-restore-<UTC stamp>`, restarts the control plane
    and the components that watch the cluster, and prints one line for each. It
