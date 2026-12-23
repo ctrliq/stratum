@@ -145,12 +145,13 @@ spec:
                 type: string
                 default: "5m"
                 description: >-
-                  Go duration string bounding each Helm operation the
-                  controller performs for this chart (install, upgrade,
-                  uninstall), e.g. "5m" or "10m", at most 30m: a longer
-                  value is treated as 30m. The controller does not
-                  wait for applied resources to become ready, so this
-                  bounds the Helm operation itself, not resource readiness.
+                  Go duration string bounding each attempt to install or
+                  upgrade this chart, e.g. "5m" or "10m", at most 30m: a
+                  longer value is treated as 30m. When the HelmChart is
+                  deleted it bounds only each wait for a chart hook, not the
+                  whole uninstall. The controller does not wait for applied
+                  resources to become ready, so this bounds the Helm
+                  operation itself, not resource readiness.
               repoCA:
                 type: string
                 description: >-

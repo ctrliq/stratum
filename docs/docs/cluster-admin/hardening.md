@@ -955,9 +955,13 @@ would steer the release with its requester's authority.
 ### Timeouts and retries
 
 `spec.timeout` bounds each attempt to install or upgrade a `HelmChart`, chart
-download included, and each uninstall. It is a duration such as `10m`. The
-default is `5m` and the maximum is `30m`: the operator treats a longer value as
-`30m` and logs that it did.
+download included. It is a duration such as `10m`. The default is `5m` and the
+maximum is `30m`: the operator treats a longer value as `30m` and logs that it
+did.
+
+Deleting a `HelmChart` has no overall limit. `spec.timeout` then bounds only
+each wait for one of the chart's hooks, so an uninstall with several hooks, or
+one whose API request stalls, can take longer.
 
 The operator works on one `HelmChart` at a time, so a slow one delays the rest.
 A repository that accepts the connection and never answers holds up every other
