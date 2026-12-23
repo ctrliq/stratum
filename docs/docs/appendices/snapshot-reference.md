@@ -363,6 +363,27 @@ exits with
   on. Temporary files for other names stay until those names are restored; you
   can delete them by hand.
 
+### Waiting for another operation
+
+Before it stops anything, restore takes two locks in turn. A scheduled backup
+holds each of them briefly, and so can other operations on the node.
+
+| Lock | Error if it is still held after 30 seconds |
+|---|---|
+| node maintenance lock, `/run/stratum-upgrade.lock` | `<operation> is already running on this node (pid <pid> holds /run/stratum-upgrade.lock); nothing was changed` |
+| etcd data lock, `/var/lib/stratum-etcd.lock` | `etcd restore: etcd data lock: another operation is changing /var/lib/stratum/etcd: … (gave up after 30s; nothing was stopped)` |
+
+- Restore waits up to 30 seconds for each lock, so up to 60 seconds if both are
+  busy. It prints nothing while it waits. Ctrl-C stops it.
+- If a lock is still held after that, the restore is refused with nothing
+  stopped and the datastore unchanged. Run it again once the other operation
+  finishes.
+- `stratum rollback --etcd-snapshot` already holds the node maintenance lock, so
+  its restore waits only for the etcd data lock. The restore comes last, so a
+  refusal here leaves any binaries the rollback restored in place.
+- `snapshot rejoin`, `snapshot prune-restores --yes` and `uninstall` do not
+  wait. They refuse at once if a lock they need is held.
+
 ### What restore does to the datastore
 
 Restore rebuilds this node's datastore from the snapshot and resets etcd to a

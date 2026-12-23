@@ -137,6 +137,12 @@ instead.
     snapshot directory, so pass `./<name>` for a file in the current directory.
     See [The snapshot argument](../appendices/snapshot-reference.md#the-snapshot-argument).
 
+    If a scheduled backup or another operation is running on the node, restore
+    waits for it, for up to 60 seconds and without printing anything. If it is
+    then refused because the operation is still running, nothing was stopped:
+    run it again once the operation finishes. See
+    [Waiting for another operation](../appendices/snapshot-reference.md#waiting-for-another-operation).
+
 3. Read the output. Restore moves the current datastore to
    `/var/lib/stratum/etcd.pre-restore-<UTC stamp>`, restarts the control plane
    and the components that watch the cluster, and prints one line for each. It
@@ -595,6 +601,11 @@ because that start otherwise creates a new CA. The commands call Stratum as
     `sudo chmod 700 /var/backups/etcd` first. If the restored `snapshot.conf`
     names an S3 target you can reach, you can pass `s3://<bucket>/<key>`
     instead.
+
+    A node that has just started takes a snapshot as soon as etcd answers, so
+    the restore can
+    [wait for up to 60 seconds](../appendices/snapshot-reference.md#waiting-for-another-operation)
+    before it prints anything.
 
     From the list the restore prints, the rejoins and the repeated restarts
     wait for step 8, and are needed only when control planes come back
