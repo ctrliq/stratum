@@ -118,6 +118,7 @@ type nodeClientPass struct {
 	claims     map[string]int
 	registered map[string]string // node name to the claim owner for its Node
 	owners     map[string]string
+	claimRead  map[string]bool // names whose owner was read from the claim itself
 	tokens     map[string]tokenVerdict
 }
 
@@ -138,7 +139,7 @@ func newNodeClientPass(ctx context.Context, cs kubernetes.Interface, now time.Ti
 		return nil, fmt.Errorf("list node-name claims: %w", err)
 	}
 	p := &nodeClientPass{cs: cs, now: now, claims: map[string]int{}, registered: map[string]string{},
-		owners: owners, tokens: map[string]tokenVerdict{}}
+		owners: owners, claimRead: map[string]bool{}, tokens: map[string]tokenVerdict{}}
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
 		p.registered[n.Name] = registeredNodeOwner(n)
@@ -168,17 +169,26 @@ func (p *nodeClientPass) holdApproved(ctx context.Context, csr *certv1.Certifica
 }
 
 // holdRegistered moves a name's claim from a request that was never approved,
-// its approval write having failed, to the Node registered under the name
+// its approval not having been written, to the Node registered under the name
 // since. Left on the request, it would be approved once the Node is deleted.
 func (p *nodeClientPass) holdRegistered(ctx context.Context, csr *certv1.CertificateSigningRequest, name string) error {
 	owner, ok := p.registered[name]
-	if !ok || p.owners[name] != string(csr.UID) {
+	// Once per name, or a flood of requests for it would use up the pass.
+	if !ok || (p.claimRead[name] && p.owners[name] != string(csr.UID)) {
 		return nil
 	}
 	client := p.cs.CoreV1().ConfigMaps(metav1.NamespaceSystem)
 	claim, err := client.Get(ctx, nodeClientClaimName(name), metav1.GetOptions{})
 	if err != nil {
 		return err
+	}
+	// The pass's claim list may be behind, so the claim says who holds it.
+	if claim.Data["nodeName"] != name {
+		return fmt.Errorf("node-client claim %s has unexpected node name %q", claim.Name, claim.Data["nodeName"])
+	}
+	p.owners[name], p.claimRead[name] = claim.Data["csrUID"], true
+	if claim.Data["csrUID"] != string(csr.UID) {
+		return nil
 	}
 	claim.Data["csrName"], claim.Data["csrUID"] = name, owner
 	if _, err := client.Update(ctx, claim, metav1.UpdateOptions{}); err != nil {

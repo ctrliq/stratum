@@ -337,6 +337,58 @@ func TestPendingRequestLosesItsClaimToARegisteredNode(t *testing.T) {
 	}
 }
 
+// The claim list can be behind the claim by the time it moves to a Node, so the
+// claim itself says who holds it.
+func TestPendingClaimMoveReadsTheClaim(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		listed   string // owner the claim list reports, none if empty
+		owner    string // owner on the claim itself
+		nodeName string // node name on the claim itself
+		want     string // owner afterwards, the Node if empty
+	}{
+		{name: "owner changed after the list", listed: "csr-w1", owner: "csr-other", nodeName: "w1", want: "csr-other"},
+		{name: "claim appeared after the list", owner: "csr-w1", nodeName: "w1"},
+		{name: "claim names another node", listed: "csr-w1", owner: "csr-w1", nodeName: "w2", want: "csr-w1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			node := makeNode("w1", "10.0.0.5", "w1")
+			claim := func(owner, nodeName string) *corev1.ConfigMap {
+				return &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: nodeClientClaimName("w1"), Namespace: metav1.NamespaceSystem,
+						Labels: map[string]string{nodeClientClaimLabel: "true"}},
+					Data: map[string]string{"nodeName": nodeName, "csrName": "w1", "csrUID": owner},
+				}
+			}
+			cs := fake.NewSimpleClientset(node, joinToken("abc123", now.Add(time.Hour)), claim(tc.owner, tc.nodeName),
+				bootstrapCSR("w1", "system:bootstrap:abc123", nodeClientUsages, nodeClientPEM(t, "system:node:w1", []string{"system:nodes"}, nil)))
+			cs.PrependReactor("list", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+				list := &corev1.ConfigMapList{}
+				if tc.listed != "" {
+					list.Items = append(list.Items, *claim(tc.listed, "w1"))
+				}
+				return true, list, nil
+			})
+
+			reconcileNodeClientCSRs(ctx, cs, now)
+
+			want := tc.want
+			if want == "" {
+				want = registeredNodeOwner(node)
+			}
+			got, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).Get(ctx, nodeClientClaimName("w1"), metav1.GetOptions{})
+			if err != nil || got.Data["csrUID"] != want {
+				t.Errorf("claim = %v (%v), want owner %q", got.Data, err, want)
+			}
+			if got := approvalOf(t, cs, "w1"); got != "" {
+				t.Errorf("CSR decision = %q for a registered node; want it left pending", got)
+			}
+		})
+	}
+}
+
 // A pending CSR names its node and reason on the object, written once, and
 // each join token is looked up once per pass however many requests use it.
 func TestNodeClientPendingReasonIsRecordedOnce(t *testing.T) {
@@ -360,6 +412,10 @@ func TestNodeClientPendingReasonIsRecordedOnce(t *testing.T) {
 	reconcileNodeClientCSRs(ctx, cs, now)
 	if got := count("get", "secrets"); got != 1 {
 		t.Errorf("join token looked up %d times for three requests, want once", got)
+	}
+	// One read to claim cp1's name, one to see that no request holds it.
+	if got := count("get", "configmaps"); got != 2 {
+		t.Errorf("claim read %d times for three requests, want twice", got)
 	}
 	csr, err := cs.CertificatesV1().CertificateSigningRequests().Get(ctx, "t1", metav1.GetOptions{})
 	if err != nil {
