@@ -115,31 +115,6 @@ redact() {
          -e 's/[0-9a-f]{64}/REDACTED/g'
 }
 
-# bounded <command…>: run it, and kill everything it started once DIAG_TIMEOUT
-# seconds have passed. timeout(1) cannot run backend_ssh, a function, and one
-# that runs on the node starts only after ssh has connected and does not cover
-# a hung connection. set -m gives the command its own process group (setsid(1)
-# is not on macOS), and the watchdog signals the whole group: TERM, then KILL
-# after a short grace, so a process anywhere under ssh or gcloud cannot hold
-# the pipe to redact open. The group is swept once more when the command
-# returns, for a descendant it left behind. The watchdog's stdio is closed so
-# its sleep cannot hold the pipe either.
-bounded() {
-  local pid wd rc
-  set -m
-  "$@" &
-  pid=$!
-  { sleep "$DIAG_TIMEOUT"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid"; } >/dev/null 2>&1 &
-  wd=$!
-  set +m
-  wait "$pid"
-  rc=$?
-  kill -TERM -- "-$wd" >/dev/null 2>&1 || true
-  { wait "$wd"; } 2>/dev/null || true # reaps it quietly: bash reports a killed job
-  kill -KILL -- "-$pid" >/dev/null 2>&1 || true
-  return "$rc"
-}
-
 # last_lines <n> <command>: a node command that redacts the whole output of
 # <command> on the node and only then keeps its last <n> lines. Cut first, and a
 # cut inside a PEM block drops the BEGIN line that redact looks for, leaving the
@@ -164,10 +139,9 @@ dump() {
     if ((left <= 0)); then
       echo "skipped: the ${DIAG_BUDGET}s deadline for the whole collection passed" 2>/dev/null
     else
-      local DIAG_TIMEOUT=$DIAG_TIMEOUT # bounded reads it
-      ((left >= DIAG_TIMEOUT)) || DIAG_TIMEOUT=$left
+      ((left < DIAG_TIMEOUT)) || left=$DIAG_TIMEOUT
       # the command's own status is ignored, redact's is kept: a write that fails warns
-      { bounded backend_ssh "$@" </dev/null 2>&1 || true; } | redact
+      { bounded "$left" backend_ssh "$@" </dev/null 2>&1 || true; } | redact
     fi
   } >>"$file" 2>&1 || log "cannot write $file"
 }

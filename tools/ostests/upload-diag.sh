@@ -12,8 +12,15 @@
 #   $UPLOAD_TIMEOUT      seconds before the copy is stopped (default 120)
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 0
+# shellcheck source=tools/ostests/selinux-lib.sh
+source tools/ostests/selinux-lib.sh || exit 0
 
-src=_output/selinux-diag/${CLUSTER_NAME:-}
+# empty, it would name every cluster's reports at once
+if [[ -z ${CLUSTER_NAME:-} ]]; then
+  echo "::warning::SELinux diagnostics not uploaded: CLUSTER_NAME is empty"
+  exit 0
+fi
+src=_output/selinux-diag/$CLUSTER_NAME
 [[ -n $(find "$src" -type f 2>/dev/null) ]] || exit 0
 
 url=${PULUMI_BACKEND_URL:-}
@@ -23,10 +30,10 @@ if [[ $url != gs://* || -z $bucket ]]; then
   echo "::warning::SELinux diagnostics not uploaded: PULUMI_BACKEND_URL is not a gs:// URL"
   exit 0
 fi
-dest=gs://$bucket/selinux-diag/${CLUSTER_NAME:-unnamed}/attempt-${GITHUB_RUN_ATTEMPT:-1}
+dest=gs://$bucket/selinux-diag/$CLUSTER_NAME/attempt-${GITHUB_RUN_ATTEMPT:-1}
 
 rc=0
-timeout -k 10 "${UPLOAD_TIMEOUT:-120}" gcloud storage rsync --recursive "$src" "$dest" </dev/null || rc=$?
+bounded "${UPLOAD_TIMEOUT:-120}" gcloud storage rsync --recursive "$src" "$dest" </dev/null || rc=$?
 if ((rc == 0)); then
   echo "SELinux diagnostics uploaded to $dest/"
 else

@@ -311,25 +311,31 @@ grep -q 'timeout 60 .*describe pods' "$cmds" || fail "the pod description was no
 # exit 0 whatever gcloud does, because teardown is the next step.
 u=$TEST_TMP/upload
 mkdir -p "$u/tools/ostests" "$u/bin"
-cp tools/ostests/upload-diag.sh "$u/tools/ostests/"
+cp tools/ostests/upload-diag.sh tools/ostests/selinux-lib.sh "$u/tools/ostests/"
 cat >"$u/bin/gcloud" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >>"$GCLOUD_LOG"
 case ${GCLOUD_MODE:-} in
   fail) echo "ERROR: 403" >&2; exit 1 ;;
-  hang) trap '' TERM; sleep 60 ;;
+  # both hold the output through a child: one ignores TERM with it, the other
+  # dies on TERM and leaves it behind
+  hang) trap '' TERM; sleep 60; : ;;
+  orphan) (trap '' TERM; exec sleep 60) & wait ;;
 esac
 FAKE
 chmod +x "$u/bin/gcloud"
-upload() { # upload <fake gcloud mode> -> output; fails the test on a non-zero exit
+upload() { # upload <fake gcloud mode> [cluster] -> output; fails the test on a non-zero exit
   PATH=$u/bin:$PATH GCLOUD_LOG=$u/gcloud.log GCLOUD_MODE=$1 UPLOAD_TIMEOUT=1 GITHUB_RUN_ATTEMPT=2 \
-    CLUSTER_NAME=ske-1-0 PULUMI_BACKEND_URL=gs://stub-bucket/state "$u/tools/ostests/upload-diag.sh" 2>&1 \
+    CLUSTER_NAME=${2-ske-1-0} PULUMI_BACKEND_URL=gs://stub-bucket/state "$u/tools/ostests/upload-diag.sh" 2>&1 \
     || fail "upload-diag.sh ($1) exited $?, which would mark the step failed"
 }
 out=$(upload ok)
 [[ -z $out && ! -e $u/gcloud.log ]] || fail "a run with no report was not skipped quietly: $out"
 mkdir -p "$u/_output/selinux-diag/ske-1-0"
 echo report-body >"$u/_output/selinux-diag/ske-1-0/coredns.txt"
+out=$(upload ok "")
+[[ $out == "::warning::SELinux diagnostics not uploaded: CLUSTER_NAME is empty" && ! -e $u/gcloud.log ]] \
+  || fail "with no cluster name the reports were not left alone: $out"
 dest=gs://stub-bucket/selinux-diag/ske-1-0/attempt-2
 out=$(upload ok)
 [[ $out == "SELinux diagnostics uploaded to $dest/" ]] || fail "upload: $out"
@@ -337,10 +343,12 @@ out=$(upload ok)
   || fail "gcloud was called as: $(cat "$u/gcloud.log")"
 out=$(upload fail)
 grep -q "^::warning::.*$dest/ failed or timed out (exit 1)" <<<"$out" || fail "no warning for a failed upload: $out"
-start=$SECONDS
-out=$(upload hang)
-grep -q "^::warning::.*failed or timed out" <<<"$out" || fail "no warning for a hung upload: $out"
-(( SECONDS - start < 40 )) || fail "a hung upload was not stopped: $((SECONDS - start))s"
+for mode in hang orphan; do
+  start=$SECONDS
+  out=$(upload $mode)
+  grep -q "^::warning::.*failed or timed out" <<<"$out" || fail "no warning for a hung upload ($mode): $out"
+  (( SECONDS - start < 40 )) || fail "a hung upload was not stopped ($mode): $((SECONDS - start))s"
+done
 # In the workflow: after the second GCP auth, before teardown, and no artifact.
 steps=$(sed -n '/^  ostests:/,/^  mixed-arch:/p' .github/workflows/weekly.yml \
   | grep -oE '^ +(- uses: google-github-actions/auth|run: tools/ostests/upload-diag\.sh|- name: teardown)' \
