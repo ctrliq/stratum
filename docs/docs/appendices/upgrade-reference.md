@@ -1050,6 +1050,9 @@ nothing when there are none:
 $ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | select(any(.. | objects | select((.endPort? // 0) > 0); (.port|tostring|test("^[0-9]+$")|not) or ((.port|tonumber) > .endPort))) | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)"'
 ```
 
+Cilium reads a port with a leading zero as octal (`0100` is 64), but this command
+reads it as decimal, so check any such port by hand before you change it.
+
 Fix every rule in each policy it lists, in the manifest or chart the policy
 comes from. The middle column lists what an allow rule let through in a test that
 probed ports 8000, 8050, 8080, 8090 and 9090. Versions before v1.20.5 were not
@@ -1068,8 +1071,9 @@ gives the name that number. If the numbers differ, or a pod does not define the
 name, one range can open ports the old rule did not. Write a separate rule for
 each group of pods, and check the access you intend before you upgrade.
 
-Run the command again until it prints nothing, then upgrade. After the upgrade,
-check that Cilium accepted every policy:
+Run the command again until it lists nothing except policies you checked by hand
+and found valid, then upgrade. After the upgrade, check that Cilium accepted
+every policy:
 
 ```console
 $ kubectl get cnp,ccnp -A
