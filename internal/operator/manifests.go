@@ -826,7 +826,7 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 				complete = false
 				continue
 			}
-			deleted, err := d.pruneRef(ctx, stack, id, gvr)
+			deleted, err := d.pruneRef(ctx, stack, id, gvr, false)
 			if err != nil {
 				log.Printf("manifests: prune %s %s/%s (stack %s): %v", r.GVK, r.Namespace, r.Name, stack, err)
 				// Keep it in the record so the next pass retries the delete.
@@ -902,6 +902,15 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 		}
 	}
 	d.keepRefs(keep, kept)
+	// What another control plane's hand-dropped stacks record.
+	remote := map[objIdentity]bool{}
+	for node, entry := range inv.Nodes {
+		if node != d.node {
+			handDropped := maps.Clone(entry)
+			maps.DeleteFunc(handDropped, func(stack string, _ []objRef) bool { return bundled(stack) })
+			maps.Copy(remote, d.keepSet(handDropped, nil))
+		}
+	}
 	complete := true
 	deleted := map[objIdentity]bool{}
 	left := map[string]map[string][]objRef{}
@@ -928,7 +937,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// deleted this pass: the object is gone and this reference
 					// leaves the entry with it.
 				default:
-					gone, derr := d.pruneRef(ctx, stack, id, gvr)
+					gone, derr := d.pruneRef(ctx, stack, id, gvr, remote[id])
 					if derr != nil {
 						log.Printf("manifests: prune %s %s/%s (node %s, stack %s): %v", r.GVK, r.Namespace, r.Name, node, stack, derr)
 						retained = append(retained, r)
@@ -1103,21 +1112,22 @@ func (d *manifestDeployer) updateLooseOwnership(inv *pruneInventory, current map
 	}
 }
 
-// pruneRef deletes the object a recorded ref of stack stands for. A cluster
-// stack's ref is recorded before its object is applied, so the record alone
-// does not prove the stack applied it: an object that exists without the
-// stack's label was never applied by the stack, and is left where it is while
-// its ref leaves the record. deleted is false for that object: only this ref
-// is settled, and another stack's ref to the same object still stands.
-func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource) (deleted bool, err error) {
-	if d.isClusterStack(stack) {
-		obj, err := d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
-		switch {
-		case apierrors.IsNotFound(err):
-		case err != nil:
-			return false, err
-		case obj.GetLabels()[group+"/stack"] != stack:
-			log.Printf("manifests: %s %s/%s is recorded for cluster stack %s and does not carry its label; the stack never applied it, so it is left in place", id.gr, id.namespace, id.name, stack)
+// pruneRef deletes the object a recorded ref of stack stands for, unless its
+// label names another stack: the ref is stale. An unlabelled object is left too
+// where the record alone does not prove ownership: for a cluster stack, whose
+// ref is recorded before its object is applied, and when shared, meaning another
+// control plane's hand-dropped stack records it. An object left in place loses
+// only this ref. deleted is false for it, and another stack's ref to the same
+// object still stands.
+func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource, shared bool) (deleted bool, err error) {
+	obj, err := d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return false, err
+	default:
+		if label := obj.GetLabels()[group+"/stack"]; label != stack && (label != "" || shared || d.isClusterStack(stack)) {
+			log.Printf("manifests: %s %s/%s is recorded for stack %s and does not carry its label, so it is left in place", id.gr, id.namespace, id.name, stack)
 			return false, nil
 		}
 	}

@@ -1251,6 +1251,7 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 		stack      string
 		cluster    bool // stack is a compiled-in cluster stack
 		exists     bool // the object is still in the cluster
+		forbidden  bool // the object cannot be read
 		wantDelete bool
 		wantForgot bool
 		wantLogged bool
@@ -1258,6 +1259,7 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 		{name: "live node", nodes: []string{"cp1", "cp2"}, stack: "myapp", exists: true},
 		{name: "departed node", nodes: []string{"cp1"}, stack: "myapp", exists: true, wantLogged: true},
 		{name: "departed node, object removed by hand", nodes: []string{"cp1"}, stack: "myapp", wantForgot: true},
+		{name: "departed node, object cannot be read", nodes: []string{"cp1"}, stack: "myapp", forbidden: true, wantLogged: true},
 		{name: "staged stack", nodes: []string{"cp1", "cp2"}, stack: "beta", exists: true, wantDelete: true, wantForgot: true},
 		{name: "cluster stack", nodes: []string{"cp1", "cp2"}, stack: "gpu", cluster: true, exists: true, wantDelete: true, wantForgot: true},
 	} {
@@ -1271,6 +1273,9 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 				}})
 			}
 			r := deployFixture(t, objs...)
+			if tc.forbidden {
+				forbidGet(r)
+			}
 			if tc.cluster {
 				r.d.clusterStacks = []ClusterStack{{Name: tc.stack}}
 			}
@@ -1299,6 +1304,71 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 			}
 			if got := strings.Contains(logs.String(), "has left the cluster"); got != tc.wantLogged {
 				t.Errorf("logged = %v, want %v: %s", got, tc.wantLogged, logs.String())
+			}
+		})
+	}
+}
+
+// forbidGet makes every read of a ConfigMap object fail as Forbidden.
+func forbidGet(r *manifestReactor) {
+	r.fakeDyn.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "data", errors.New("denied"))
+	})
+}
+
+// TestPruneLeavesAnObjectAnotherStackOwns: a ref goes stale when its object
+// moves to another stack. cp1's ref must not delete what the object's label, or
+// another control plane's record with no readable label, gives to another stack.
+func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		remote     string // stack cp2 records the object under, if any
+		label      string // the live object's stack label
+		forbidden  bool
+		wantDelete bool
+		wantOwn    bool // cp1 still records its ref
+		wantRemote bool // cp2 still records its ref
+	}{
+		{name: "another node's stack owns it", remote: "myapp", label: "myapp", wantRemote: true},
+		{name: "no label", remote: "myapp", wantRemote: true},
+		{name: "cannot be read", remote: "myapp", label: "myapp", forbidden: true, wantOwn: true, wantRemote: true},
+		{name: "owner not recorded yet", label: "myapp"},
+		{name: "same stack on both nodes", remote: "old", label: "old", wantDelete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := labelled("v1", "ConfigMap", "kube-system", "data", tc.label)
+			if tc.label == "" {
+				obj.SetLabels(nil)
+			}
+			r := deployFixture(t, obj)
+			if tc.forbidden {
+				forbidGet(r)
+			}
+			cp2 := map[string][]objRef{}
+			if tc.remote != "" {
+				cp2[tc.remote] = []objRef{kubeCM("data")}
+			}
+			seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {"old": {kubeCM("data")}}, "cp2": cp2}})
+			for _, name := range []string{"cp1", "cp2"} {
+				if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if got := r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil); got == tc.forbidden {
+				t.Errorf("prune complete = %v, want %v", got, !tc.forbidden)
+			}
+
+			if got := len(r.deletes) == 1; got != tc.wantDelete {
+				t.Errorf("deletes %v, want a delete: %v", r.deleteNames(), tc.wantDelete)
+			}
+			inv := clusterInventory(t, r.fakeCs)
+			if got := len(inv.Nodes["cp1"]["old"]) == 1; got != tc.wantOwn {
+				t.Errorf("cp1 records its ref = %v, want %v", got, tc.wantOwn)
+			}
+			if got := len(inv.Nodes["cp2"][tc.remote]) == 1; got != tc.wantRemote {
+				t.Errorf("cp2 records its ref = %v, want %v", got, tc.wantRemote)
 			}
 		})
 	}
