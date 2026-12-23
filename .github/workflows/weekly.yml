@@ -259,6 +259,14 @@ jobs:
           workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
           service_account: ${{ vars.OSTESTS_GCP_SERVICE_ACCOUNT }}
 
+      # check-selinux.sh leaves reports only when its CoreDNS wait times out,
+      # and they are gone with the runner. After the re-mint above, so the
+      # credential is live. !cancelled(), not always(): a cancelled or timed-out
+      # job gets a few minutes in all, and teardown needs them.
+      - name: upload SELinux diagnostics
+        if: ${{ !cancelled() && matrix.provider == 'gcp' }}
+        run: tools/ostests/upload-diag.sh
+
       - name: teardown
         # always(), so a failed or cancelled run still destroys. While nightly's
         # sweep job stays gated off, this is the ONLY automated
