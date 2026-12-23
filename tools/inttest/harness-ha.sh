@@ -174,7 +174,7 @@ ha_bring_up() {
 }
 
 # ha_seed_up — cp1 up with the API on the VIP, and a control-plane join
-# command minted on it (JOIN_TOKEN, JOIN_CAHASH, JOIN_KEY_FILE).
+# command minted on it (JOIN_TOKEN_FILE, JOIN_CAHASH, JOIN_KEY_FILE).
 ha_seed_up() {
   node_up cp1
   wait_for "cp1 to start" 600 node_started cp1 || { node_log cp1; return 1; }

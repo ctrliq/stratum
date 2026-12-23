@@ -246,6 +246,9 @@ func TestPrintedJoinLineCarriesTheTokenByFile(t *testing.T) {
 			if err != nil || got != minted {
 				t.Errorf("the printed line resolves to token %q, %v; want the minted one", got, err)
 			}
+			if name := filepath.Base(flag("token-file")); !strings.HasPrefix(name, "stratum-join-token-") {
+				t.Errorf("token file is named %q, which does not say what it holds", name)
+			}
 			fi, err := os.Stat(flag("token-file"))
 			if err != nil {
 				t.Fatal(err)

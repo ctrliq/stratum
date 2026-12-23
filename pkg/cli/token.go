@@ -88,7 +88,7 @@ func newTokenCreateCommand() *cobra.Command {
 		Use:   "create",
 		Short: "Mint a join token",
 		Long: "Mints a join token and prints the join command for a new node.\n" +
-			"The token goes to a file only root can read, which the join command names. Copy it to the new node.\n" +
+			"The token goes to a 0600 file, which the join command names. Copy that file to the new node.\n" +
 			"It acts through --kubeconfig, else $KUBECONFIG, else ~/.kube/config, else this control plane's\n" +
 			"admin.conf, so the API server checks the person who runs it against their own role. It refuses a\n" +
 			"kubeconfig for another cluster, because it publishes this node's CA and certificates.\n" +
@@ -240,17 +240,15 @@ type tokenCmd struct {
 	maintenanceFence func() (*k8sutil.MaintenanceLease, error)
 	newCertKey       func() (string, error)
 	uploadCerts      func(certKey string, owner *metav1.OwnerReference, confirm func(context.Context) error) error
-	// writeTokenFile persists the join token to a 0600 file and returns its
-	// path. `stratum up` stays running as the node's supervisor, so a token in
-	// its arguments is readable by every local user until the node restarts.
-	// Injected for testing.
-	writeTokenFile func(tok string) (path string, err error)
 	// writeKeyFile persists the shared-cert decryption key to a 0600 file and
 	// returns its path, so the join command can reference the file instead of
 	// printing the key to stdout. Injected for testing.
 	writeKeyFile func(certKey string) (path string, err error)
-	revoke       func(tok string, cause error) error
-	out          io.Writer
+	// writeTokenFile does the same for the join token, which `stratum up` would
+	// otherwise show every local user in its arguments until the node restarts.
+	writeTokenFile func(tok string) (path string, err error)
+	revoke         func(tok string, cause error) error
+	out            io.Writer
 	// workerExtra is appended to the worker join line after the CA pin: the
 	// flags a worker needs to match this cluster's network: --pod-cidr and
 	// --service-cidr, each only on a non-default range.
@@ -481,7 +479,7 @@ func printJoinInstructions(grant token.Grant, controlPlane bool, ttl time.Durati
 		"  %s\n"+
 		"with mode 0600, and is deliberately NOT printed here so it stays out of process arguments,\n"+
 		"logs and shell history. Before the join, copy that file to the same path on each joining node\n"+
-		"(e.g. scp), readable by root only (mode 0600). Delete every copy once those nodes are Ready.\n", tokenPath)
+		"(e.g. scp), readable by root only. Delete every copy once those nodes are Ready.\n", tokenPath)
 	if controlPlane {
 		fmt.Fprintf(&b, "\nThe certificate-key (it decrypts the shared cluster CA material) was written to\n"+
 			"  %s\n"+
