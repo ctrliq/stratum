@@ -298,6 +298,45 @@ func TestRegisteredNodeNameStaysClaimedAfterNodeDeletion(t *testing.T) {
 	}
 }
 
+// A request can hold its name's claim without having been approved, when the
+// approval write failed. A Node that registers under the name takes the claim,
+// so that request is not approved once the Node is deleted. A claim another
+// owner holds stays, and a person can still approve.
+func TestPendingRequestLosesItsClaimToARegisteredNode(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct{ owner, want string }{
+		{owner: "csr-w1", want: "node/"}, // the request itself
+		{owner: "csr-earlier", want: "csr-earlier"},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			ctx := context.Background()
+			node := makeNode("w1", "10.0.0.5", "w1")
+			cs := fake.NewSimpleClientset(node, joinToken("abc123", now.Add(time.Hour)),
+				bootstrapCSR("w1", "system:bootstrap:abc123", nodeClientUsages, nodeClientPEM(t, "system:node:w1", []string{"system:nodes"}, nil)))
+			if _, err := reserveNodeClaim(ctx, cs, "w1", tc.owner, "w1"); err != nil {
+				t.Fatal(err)
+			}
+			reconcileNodeClientCSRs(ctx, cs, now)
+			if err := cs.CoreV1().Nodes().Delete(ctx, "w1", metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			reconcileNodeClientCSRs(ctx, cs, now)
+
+			if got := approvalOf(t, cs, "w1"); got != "" {
+				t.Errorf("CSR decision = %q after the registered node was deleted; want its name still held", got)
+			}
+			want := tc.want
+			if want == "node/" {
+				want = registeredNodeOwner(node)
+			}
+			claim, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).Get(ctx, nodeClientClaimName("w1"), metav1.GetOptions{})
+			if err != nil || claim.Data["csrUID"] != want {
+				t.Errorf("claim = %v (%v), want owner %q", claim.Data, err, want)
+			}
+		})
+	}
+}
+
 // A pending CSR names its node and reason on the object, written once, and
 // each join token is looked up once per pass however many requests use it.
 func TestNodeClientPendingReasonIsRecordedOnce(t *testing.T) {

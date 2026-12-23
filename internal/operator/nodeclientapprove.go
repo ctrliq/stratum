@@ -77,6 +77,10 @@ func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, no
 		}
 		undecided = append(undecided, csr)
 		if named {
+			if err := p.holdRegistered(ctx, csr, name); err != nil {
+				log.Printf("stratum-operator: move node name %s from CSR %s to its registered node: %v", name, csr.Name, err)
+				return
+			}
 			p.claims[name]++
 		}
 	}
@@ -112,7 +116,7 @@ type nodeClientPass struct {
 	cs         kubernetes.Interface
 	now        time.Time
 	claims     map[string]int
-	registered map[string]bool
+	registered map[string]string // node name to the claim owner for its Node
 	owners     map[string]string
 	tokens     map[string]tokenVerdict
 }
@@ -133,11 +137,11 @@ func newNodeClientPass(ctx context.Context, cs kubernetes.Interface, now time.Ti
 	if err != nil {
 		return nil, fmt.Errorf("list node-name claims: %w", err)
 	}
-	p := &nodeClientPass{cs: cs, now: now, claims: map[string]int{}, registered: map[string]bool{},
+	p := &nodeClientPass{cs: cs, now: now, claims: map[string]int{}, registered: map[string]string{},
 		owners: owners, tokens: map[string]tokenVerdict{}}
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
-		p.registered[n.Name] = true
+		p.registered[n.Name] = registeredNodeOwner(n)
 		if _, ok := owners[n.Name]; ok {
 			continue
 		}
@@ -160,6 +164,27 @@ func (p *nodeClientPass) holdApproved(ctx context.Context, csr *certv1.Certifica
 		return err
 	}
 	p.owners[name] = string(csr.UID)
+	return nil
+}
+
+// holdRegistered moves a name's claim from a request that was never approved,
+// its approval write having failed, to the Node registered under the name
+// since. Left on the request, it would be approved once the Node is deleted.
+func (p *nodeClientPass) holdRegistered(ctx context.Context, csr *certv1.CertificateSigningRequest, name string) error {
+	owner, ok := p.registered[name]
+	if !ok || p.owners[name] != string(csr.UID) {
+		return nil
+	}
+	client := p.cs.CoreV1().ConfigMaps(metav1.NamespaceSystem)
+	claim, err := client.Get(ctx, nodeClientClaimName(name), metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	claim.Data["csrName"], claim.Data["csrUID"] = name, owner
+	if _, err := client.Update(ctx, claim, metav1.UpdateOptions{}); err != nil {
+		return err
+	}
+	p.owners[name] = owner
 	return nil
 }
 
@@ -258,7 +283,7 @@ func (p *nodeClientPass) verdict(ctx context.Context, csr *certv1.CertificateSig
 	if p.claims[nodeName] > 1 {
 		return pending, "another bootstrap CSR claims node " + nodeName, k8sutil.NodeClientPendingClaimedByRequest
 	}
-	if p.registered[nodeName] {
+	if _, ok := p.registered[nodeName]; ok {
 		return pending, "node " + nodeName + " is already registered; a join token cannot take over its identity " +
 			"(approve this CSR by hand if it comes from that node being re-provisioned)", k8sutil.NodeClientPendingRegistered
 	}
