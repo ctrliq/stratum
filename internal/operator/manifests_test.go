@@ -1239,6 +1239,71 @@ func TestPruneIsDrivenByTheClusterInventory(t *testing.T) {
 	}
 }
 
+// A hand-dropped stack is pruned only from this node's own entry: another
+// node's directory may hold files this one never had. Staged and cluster stacks
+// are the same everywhere, so they are pruned from any entry. What only a
+// departed control plane recorded is logged until it is gone.
+func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		nodes      []string // control planes still in the cluster
+		stack      string
+		cluster    bool // stack is a compiled-in cluster stack
+		exists     bool // the object is still in the cluster
+		wantDelete bool
+		wantForgot bool
+		wantLogged bool
+	}{
+		{name: "live node", nodes: []string{"cp1", "cp2"}, stack: "myapp", exists: true},
+		{name: "departed node", nodes: []string{"cp1"}, stack: "myapp", exists: true, wantLogged: true},
+		{name: "departed node, object removed by hand", nodes: []string{"cp1"}, stack: "myapp", wantForgot: true},
+		{name: "staged stack", nodes: []string{"cp1", "cp2"}, stack: "beta", exists: true, wantDelete: true, wantForgot: true},
+		{name: "cluster stack", nodes: []string{"cp1", "cp2"}, stack: "gpu", cluster: true, exists: true, wantDelete: true, wantForgot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var objs []runtime.Object
+			if tc.exists {
+				objs = append(objs, &unstructured.Unstructured{Object: map[string]interface{}{
+					"apiVersion": "v1", "kind": "ConfigMap",
+					"metadata": map[string]interface{}{"name": "data", "namespace": "kube-system",
+						"labels": map[string]interface{}{group + "/stack": tc.stack}},
+				}})
+			}
+			r := deployFixture(t, objs...)
+			if tc.cluster {
+				r.d.clusterStacks = []ClusterStack{{Name: tc.stack}}
+			}
+			seedInventory(t, r.fakeCs, pruneInventory{
+				Nodes:   map[string]map[string][]objRef{"cp1": {}, "cp2": {tc.stack: {kubeCM("data")}}},
+				Desired: &desiredGeneration{Generation: 1, Stacks: []string{"beta"}},
+			})
+			for _, name := range tc.nodes {
+				if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			if !r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil) {
+				t.Error("prune reported incomplete")
+			}
+
+			if got := len(r.deletes) == 1; got != tc.wantDelete {
+				t.Errorf("deletes %v, want a delete: %v", r.deleteNames(), tc.wantDelete)
+			}
+			if got := len(clusterInventory(t, r.fakeCs).Nodes["cp2"][tc.stack]) == 0; got != tc.wantForgot {
+				t.Errorf("ref forgotten = %v, want %v", got, tc.wantForgot)
+			}
+			if got := strings.Contains(logs.String(), "has left the cluster"); got != tc.wantLogged {
+				t.Errorf("logged = %v, want %v: %s", got, tc.wantLogged, logs.String())
+			}
+		})
+	}
+}
+
 // TestPruneSuspendsWhileAControlPlaneHasNotContributed: the migration opens
 // only when every control-plane node in cluster state has published its
 // inventory entry. Pruning before cp2's contribution would delete the objects
@@ -1355,12 +1420,22 @@ func TestPruneKeepsTheKeepSetAcrossALeaderChange(t *testing.T) {
 		}
 	}
 
+	// alpha is a staged stack: each release records what it renders.
+	stage := func(content string) {
+		t.Helper()
+		digest := DigestBundles(map[string][]byte{"alpha/stack.yaml": []byte(content)})
+		if _, err := RecordDesiredGeneration(ctx, r.fakeCs, digest, "test", []string{"alpha"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// Phase 1: cp1 leads. Its instance contributes its (empty) entry, and its
 	// first pass applies the stack while the migration is still open — cp2
 	// has not contributed — so it prunes nothing, but what it applied is
 	// recorded as cp1's entry.
 	writeManifest(t, filepath.Join(dirA, "alpha", "stack.yaml"),
 		configMap("a", "kube-system")+"---\n"+configMap("kept", "kube-system"))
+	stage(configMap("a", "kube-system") + "---\n" + configMap("kept", "kube-system"))
 	if err := syncInventory(ctx, r.fakeCs, dirA, "cp1"); err != nil {
 		t.Fatalf("publish cp1's contribution: %v", err)
 	}
@@ -1381,6 +1456,7 @@ func TestPruneKeepsTheKeepSetAcrossALeaderChange(t *testing.T) {
 	// only the cluster inventory does — and must still prune a, never kept.
 	writeManifest(t, filepath.Join(dirA, "alpha", "stack.yaml"), configMap("kept", "kube-system"))
 	writeManifest(t, filepath.Join(dirB, "alpha", "stack.yaml"), configMap("kept", "kube-system"))
+	stage(configMap("kept", "kube-system"))
 	if err := syncInventory(ctx, r.fakeCs, dirB, "cp2"); err != nil {
 		t.Fatalf("publish cp2's contribution: %v", err)
 	}

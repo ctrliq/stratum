@@ -857,8 +857,8 @@ func TestClusterStackRefLeftInPlaceDoesNotSettleAnotherStacksRef(t *testing.T) {
 		labelled("v1", "ConfigMap", "kube-system", "moved", "zeta"),
 		&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "kube-system", "name": "foreign"}}})
 	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
-		"cp1": {"alpha": {kubeCM("a")}, "gpu": {kubeCM("moved"), kubeCM("foreign")}},
-		"cp2": {"zeta": {kubeCM("moved")}},
+		"cp1": {"alpha": {kubeCM("a")}, "gpu": {kubeCM("moved"), kubeCM("foreign")}, "zeta": {kubeCM("moved")}},
+		"cp2": {},
 	}})
 	for _, name := range []string{"cp1", "cp2"} {
 		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {

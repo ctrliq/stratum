@@ -53,6 +53,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -858,9 +859,10 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 }
 
 // pruneClusterInventory drives pruning from the cluster inventory once the
-// migration has closed: every object reference the inventory's union remembers
-// that the whole pass no longer declares is deleted, whichever node's entry
-// holds it. A successfully pruned reference leaves every entry it was in — the
+// migration has closed: every object reference the inventory remembers that
+// the whole pass no longer declares is deleted. A staged or cluster stack's
+// reference is deleted whichever node's entry holds it, a hand-dropped stack's
+// only from this node's own entry. A successfully pruned reference leaves every entry it was in — the
 // object is gone, so no entry may still remember it — while one whose delete
 // fails or that cannot be resolved stays recorded, so a later pass retries it.
 // This node's entry is rewritten to the pass's keep-set: what the files declare
@@ -888,6 +890,11 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	}
 
 	keep := d.keepSet(current, loose)
+	// Staged and cluster stacks are the same on every control plane. A
+	// hand-dropped stack may exist on one only, so no other can retire it.
+	bundled := func(stack string) bool {
+		return d.isClusterStack(stack) || inv.Desired != nil && slices.Contains(inv.Desired.Stacks, stack)
+	}
 	kept := map[string][]objRef{}
 	for _, node := range sortedStringKeys(inv.Nodes) {
 		for stack, refs := range d.heldRefs(held, keep, inv.Nodes[node]) {
@@ -906,6 +913,8 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 			for _, r := range refs {
 				id, gvr, err := d.resolveRef(r)
 				switch {
+				case node != d.node && !bundled(stack):
+					retained = append(retained, r)
 				case err != nil:
 					// Unresolvable this pass: keep it recorded and retry next
 					// pass rather than guess at what to delete.
@@ -947,6 +956,8 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 			}
 		}
 	}
+
+	d.reportDeparted(ctx, inv, nodes, bundled, keep, deleted)
 
 	// Write every entry minus the pruned references, with this node's entry
 	// rewritten to the pass's keep-set. A conflict re-reads the ConfigMap and
@@ -1009,6 +1020,44 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 		return false
 	}
 	return complete
+}
+
+// reportDeparted logs the hand-dropped objects that only departed control
+// planes recorded: no pass deletes them, so a person has to. One already gone
+// is added to deleted, which drops its references.
+func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventory, controlPlane []string, bundled func(string) bool, keep, deleted map[objIdentity]bool) {
+	departed := func(node string) bool { return node != d.node && !slices.Contains(controlPlane, node) }
+	live := map[objIdentity]bool{}
+	for node, entry := range inv.Nodes {
+		if !departed(node) {
+			maps.Copy(live, d.keepSet(entry, nil))
+		}
+	}
+	for _, node := range sortedStringKeys(inv.Nodes) {
+		if !departed(node) {
+			continue
+		}
+		for _, stack := range sortedStringKeys(inv.Nodes[node]) {
+			if bundled(stack) {
+				continue
+			}
+			for _, r := range inv.Nodes[node][stack] {
+				id, gvr, err := d.resolveRef(r)
+				if err == nil {
+					if keep[id] || live[id] || deleted[id] {
+						continue
+					}
+					_, err = d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
+					if apierrors.IsNotFound(err) {
+						deleted[id] = true
+						continue
+					}
+				}
+				log.Printf("manifests: kept %s %s/%s: only control plane %s, which has left the cluster, recorded it; delete it by hand if it is not wanted (label %s/stack=%s)",
+					r.GVK, r.Namespace, r.Name, node, group, stack)
+			}
+		}
+	}
 }
 
 // updateLooseOwnership remembers apply-only handoffs independently of node
