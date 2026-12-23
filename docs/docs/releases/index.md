@@ -268,7 +268,13 @@ stack's objects, PersistentVolumeClaims and their data included. Now only a
 control plane that applied the stack deletes it. If that control plane has left
 the cluster, the objects stay, and the leader logs them so you can delete them
 by hand. A control plane reinstalled under the same name still needs its stacks
-put back before it rejoins. See
+put back before it rejoins.
+
+**Before you upgrade an HA cluster**, copy every stack you added to
+`/var/lib/stratum/manifests/` on every control plane, with the same files on
+each. Until every control plane runs this release, a failover to one on an
+earlier release can still delete a stack whose files are missing there, and its
+data. See
 [Manifests in an HA cluster](../cluster-admin/index.md#manifests-in-an-ha-cluster).
 
 The dashboard's node shell is on by default. A cluster whose config leaves out
