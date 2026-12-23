@@ -1065,8 +1065,13 @@ every other port and rule as it is.
 | Named port under `ingress` | Keep the name and omit `endPort`. | Narrower: only the named port stays open |
 | Named port under `ingressDeny` | Keep the name and omit `endPort`. If the lowest number any selected pod gives the name is below `endPort`, also add an entry to the same rule with that number as `port`, the old `endPort` and the same `protocol`, if one is set. Make both changes in one edit. | Same or broader block. This can block traffic that worked before, including UDP if you omitted `protocol`. Test required connections before upgrading. Without the added entry, the rest of the range opens. |
 
-A single-node test covered these fixes. It tested an `endPort` lower than `port`
-under `ingress` only. Versions before v1.20.5 were not tested.
+Before rolling out pods that map the name to a lower number, recheck the minimum
+across old and new pods. Add or extend the numeric deny range first if needed.
+
+Single-node tests covered all four fixes. The ingress deny test included the
+numeric entry. Skipping it when the lowest port is at or above `endPort` was not
+tested. They tested an `endPort` lower than `port` under `ingress` only. Versions
+before v1.20.5 were not tested.
 
 #### Before and after the upgrade
 
