@@ -534,7 +534,7 @@ jobs:
       # Minted AFTER the third-party download and root extract above — the
       # federated identity should not exist yet while those run. Same principle
       # as nightly's ostests job, and this is the job with the most to lose.
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         if: matrix.provider == 'gcp'
         with:
           workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
@@ -583,7 +583,7 @@ jobs:
       # expired with it. id-token:write is valid for the job's whole life, so
       # minting again here works. always(): teardown runs on failure and
       # cancel, so the auth it depends on must too.
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         if: always() && matrix.provider == 'gcp'
         with:
           workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
