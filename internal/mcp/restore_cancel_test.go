@@ -9,37 +9,38 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ctrliq/stratum/internal/upgrade"
 )
 
-// A restore waiting for its locks has to hear both a client that cancels its
-// call and a server told to stop. The SDK does not pass the second on to a
-// running handler by itself.
-func TestSnapshotRestoreContextEnds(t *testing.T) {
-	for _, transport := range []string{"stdio", "http"} {
-		for _, stopServer := range []bool{false, true} {
-			name := transport + "/client cancels"
-			if stopServer {
-				name = transport + "/server stops"
-			}
-			t.Run(name, func(t *testing.T) { testRestoreContextEnds(t, transport, stopServer) })
+// A restore waiting for its locks, its own or the one inside a rollback, has to
+// hear both a client that cancels its call and a server told to stop. The SDK
+// does not pass the second on to a running handler by itself.
+func TestRestoreToolContextEnds(t *testing.T) {
+	for _, tool := range []string{"snapshot_restore", "rollback"} {
+		for _, transport := range []string{"stdio", "http"} {
+			t.Run(tool+"/"+transport+"/client cancels", func(t *testing.T) { testRestoreContextEnds(t, tool, transport, false) })
+			t.Run(tool+"/"+transport+"/server stops", func(t *testing.T) { testRestoreContextEnds(t, tool, transport, true) })
 		}
 	}
 }
 
-func testRestoreContextEnds(t *testing.T, transport string, stopServer bool) {
+func testRestoreContextEnds(t *testing.T, tool, transport string, stopServer bool) {
 	fakeStratumHost(t)
 	started, ended := make(chan struct{}), make(chan error, 1)
-	withDestructiveDeps(t, func(deps *destructiveDeps) {
-		deps.restoreLocalSeed = func(ctx context.Context, _ io.Writer, _ string) error {
-			close(started)
-			select {
-			case <-ctx.Done():
-				ended <- ctx.Err()
-			case <-time.After(5 * time.Second):
-				ended <- nil
-			}
-			return ctx.Err()
+	wait := func(ctx context.Context) error {
+		close(started)
+		select {
+		case <-ctx.Done():
+			ended <- ctx.Err()
+		case <-time.After(5 * time.Second):
+			ended <- nil
 		}
+		return ctx.Err()
+	}
+	withDestructiveDeps(t, func(deps *destructiveDeps) {
+		deps.restoreLocalSeed = func(ctx context.Context, _ io.Writer, _ string) error { return wait(ctx) }
+		deps.rollbackNode = func(ctx context.Context, _ io.Writer, _ upgrade.RollbackOptions) error { return wait(ctx) }
 	})
 
 	serverCtx, stop := context.WithCancel(context.Background())
@@ -64,6 +65,7 @@ func testRestoreContextEnds(t *testing.T, transport string, stopServer bool) {
 
 	srv := NewServer(opts)
 	sdk.AddTool(srv, &sdk.Tool{Name: "snapshot_restore"}, SnapshotRestoreHandler())
+	sdk.AddTool(srv, &sdk.Tool{Name: "rollback"}, RollbackHandler())
 	served := make(chan error, 1)
 	go func() { served <- Serve(serverCtx, srv, opts) }()
 	if transport == "http" {
@@ -86,12 +88,16 @@ func testRestoreContextEnds(t *testing.T, transport string, stopServer bool) {
 	callCtx, cancelCall := context.WithCancel(t.Context())
 	defer cancelCall()
 	go func() {
-		_, _ = cs.CallTool(callCtx, &sdk.CallToolParams{Name: "snapshot_restore", Arguments: map[string]any{"snapshot": "/x.db"}})
+		args := map[string]any{"snapshot": "/x.db"}
+		if tool == "rollback" {
+			args = map[string]any{"etcd_snapshot": "/x.db"}
+		}
+		_, _ = cs.CallTool(callCtx, &sdk.CallToolParams{Name: tool, Arguments: args})
 	}()
 	select {
 	case <-started:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the restore never started")
+		t.Fatal("the tool never started")
 	}
 	if stopServer {
 		stop()
@@ -99,7 +105,7 @@ func testRestoreContextEnds(t *testing.T, transport string, stopServer bool) {
 		cancelCall()
 	}
 	if err := <-ended; err == nil {
-		t.Error("the restore's context was not cancelled")
+		t.Error("the operation's context was not cancelled")
 	}
 }
 

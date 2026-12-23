@@ -338,7 +338,7 @@ func rollbackWith(t *testing.T, in RollbackIn, err error) (destructiveOut, error
 	t.Helper()
 	fakeStratumHost(t)
 	withDestructiveDeps(t, func(deps *destructiveDeps) {
-		deps.rollbackNode = func(io.Writer, upgrade.RollbackOptions) error { return err }
+		deps.rollbackNode = func(context.Context, io.Writer, upgrade.RollbackOptions) error { return err }
 	})
 	_, out, rerr := RollbackHandler()(context.Background(), nil, in)
 	return out, rerr
@@ -938,7 +938,7 @@ func TestDestructiveTools_NeverOverlapOnTheOperationLock(t *testing.T) {
 			<-release // the barrier: this body leaves only when the test says so
 			return nil
 		}
-		deps.rollbackNode = func(io.Writer, upgrade.RollbackOptions) error {
+		deps.rollbackNode = func(context.Context, io.Writer, upgrade.RollbackOptions) error {
 			if inside.Swap(true) {
 				overlapped.Store(true)
 			}
@@ -1334,7 +1334,10 @@ func recordingDeps(fired *[]string) destructiveDeps {
 	return destructiveDeps{
 		upgradeNode:    func(io.Writer, upgrade.NodeOptions) error { *fired = append(*fired, "upgradeNode"); return nil },
 		upgradeCluster: func(io.Writer, upgrade.ClusterOptions) error { *fired = append(*fired, "upgradeCluster"); return nil },
-		rollbackNode:   func(io.Writer, upgrade.RollbackOptions) error { *fired = append(*fired, "rollbackNode"); return nil },
+		rollbackNode: func(context.Context, io.Writer, upgrade.RollbackOptions) error {
+			*fired = append(*fired, "rollbackNode")
+			return nil
+		},
 		certsRotate: func(context.Context, io.Writer, certs.Options) (bool, error) {
 			*fired = append(*fired, "certsRotate")
 			return false, nil
@@ -1609,7 +1612,7 @@ func TestDestructiveHandlers_PassTheValidatedOptions(t *testing.T) {
 		var fired []string
 		deps := recordingDeps(&fired)
 		var got upgrade.RollbackOptions
-		deps.rollbackNode = func(_ io.Writer, o upgrade.RollbackOptions) error {
+		deps.rollbackNode = func(_ context.Context, _ io.Writer, o upgrade.RollbackOptions) error {
 			fired = append(fired, "rollbackNode")
 			got = o
 			return nil

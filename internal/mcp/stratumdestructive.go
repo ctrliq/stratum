@@ -137,7 +137,7 @@ func invalidateConnectors(connectors ...*kube.Connector) {
 type destructiveDeps struct {
 	upgradeNode          func(io.Writer, upgrade.NodeOptions) error
 	upgradeCluster       func(io.Writer, upgrade.ClusterOptions) error
-	rollbackNode         func(io.Writer, upgrade.RollbackOptions) error
+	rollbackNode         func(context.Context, io.Writer, upgrade.RollbackOptions) error
 	certsRotate          func(context.Context, io.Writer, certs.Options) (bool, error)
 	rotateCA             func(io.Writer, certs.CARotateOptions) error
 	rotateCACluster      func(context.Context, io.Writer, certs.CARotateOptions) error
@@ -191,9 +191,7 @@ func destructiveDepsFor(buildClient func() (kubernetes.Interface, error)) destru
 		upgradeCluster: func(w io.Writer, o upgrade.ClusterOptions) error {
 			return upgrade.UpgradeCluster(w, o)
 		},
-		rollbackNode: func(w io.Writer, o upgrade.RollbackOptions) error {
-			return upgrade.RollbackNode(w, o)
-		},
+		rollbackNode: upgrade.RollbackNodeContext,
 		certsRotate: func(ctx context.Context, w io.Writer, o certs.Options) (bool, error) {
 			return certs.RotateContext(ctx, w, o)
 		},
@@ -432,7 +430,7 @@ type RollbackIn struct {
 // on this node, and its API calls use this node's super-admin.conf, not the
 // server's credential: RBAC neither enables nor limits it.
 func RollbackHandler() sdk.ToolHandlerFor[RollbackIn, destructiveOut] {
-	return func(_ context.Context, _ *sdk.CallToolRequest, in RollbackIn) (*sdk.CallToolResult, destructiveOut, error) {
+	return func(ctx context.Context, _ *sdk.CallToolRequest, in RollbackIn) (*sdk.CallToolResult, destructiveOut, error) {
 		snapshot := in.EtcdSnapshot
 		if snapshot != "" {
 			var err error
@@ -441,8 +439,11 @@ func RollbackHandler() sdk.ToolHandlerFor[RollbackIn, destructiveOut] {
 			}
 		}
 
+		// Cancellation reaches only the etcd restore's wait for its lock.
+		ctx, cancel := untilServerStops(ctx)
+		defer cancel()
 		out, err := run("rollback node", func(w io.Writer) ([]string, error) {
-			return nil, destructiveOps.rollbackNode(w, upgrade.RollbackOptions{
+			return nil, destructiveOps.rollbackNode(ctx, w, upgrade.RollbackOptions{
 				SoakSec: in.SoakSeconds, EtcdSnapshot: snapshot,
 			})
 		})
