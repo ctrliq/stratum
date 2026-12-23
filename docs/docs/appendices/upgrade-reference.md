@@ -1056,14 +1056,16 @@ reads it as decimal, so check any such port by hand before you change it.
 
 Fix each listed policy in the manifest or chart it comes from. Change only the
 entries where `endPort` is lower than `port` or sits beside a named port. Leave
-every other port and rule as it is.
+every other port and rule as it is, with one exception: before you change a named
+port under `ingress` or `ingressDeny`, read
+[A named port shared with a deny](#a-named-port-shared-with-a-deny).
 
 | Entry to change | Fix | Effect, compared with Cilium v1.20.5 |
 |---|---|---|
 | `endPort` lower than `port` | Omit `endPort`. | Same access |
 | Named port under `egress` or `egressDeny` | Keep the name and omit `endPort`. | Same access |
-| Named port under `ingress` | Keep the name and omit `endPort`. | Narrower: only the named port stays open |
-| Named port under `ingressDeny` | Keep the name and omit `endPort`. If the lowest number any selected pod gives the name is below `endPort`, also add an entry to the same rule with that number as `port`, the old `endPort` and the same `protocol`, if one is set. Make both changes in one edit. | Same or broader block. This can block traffic that worked before, including UDP if you omitted `protocol`. Test required connections before upgrading. Without the added entry, the rest of the range opens. |
+| Named port under `ingress` | Keep the name and omit `endPort`. | Narrower: only the named port stays open. If a deny uses the same name, this can shrink that deny too: see [A named port shared with a deny](#a-named-port-shared-with-a-deny) first. |
+| Named port under `ingressDeny` | Keep the name and omit `endPort`. If the lowest number any selected pod gives the name is below `endPort`, also add an entry to the same rule with that number as `port`, the old `endPort` and the same `protocol`, if one is set. Make both changes in one edit. | Same or broader block, unless other entries use the same name: see [A named port shared with a deny](#a-named-port-shared-with-a-deny) first. This can block traffic that worked before, including UDP if you omitted `protocol`. Test required connections before upgrading. Without the added entry, the rest of the range opens. |
 
 Before rolling out pods that map the name to a lower number, recheck the minimum
 across old and new pods. Add or extend the numeric deny range first if needed.
@@ -1072,6 +1074,21 @@ Single-node tests covered all four fixes. The ingress deny test included the
 numeric entry. Skipping it when the lowest port is at or above `endPort` was not
 tested. They tested an `endPort` lower than `port` under `ingress` only. Versions
 before v1.20.5 were not tested.
+
+#### A named port shared with a deny
+
+Cilium v1.20.5 can apply the `endPort` from one named entry to every `ingress`
+and `ingressDeny` entry with the same name on the same pods, even in another
+policy. If any of those entries has an `endPort`, give every `ingressDeny` entry
+for that name the numeric entry described above, including valid entries in
+policies the command does not list. Use the highest `endPort` among them. Add
+these before you remove any `endPort`.
+
+The `jq` command does not list valid entries. Search all your
+`CiliumNetworkPolicy` and `CiliumClusterwideNetworkPolicy` objects for
+`ingressDeny` entries with that name.
+
+**[PLACEHOLDER, fill in before push: how the shared-name case was tested]**
 
 #### Before and after the upgrade
 
