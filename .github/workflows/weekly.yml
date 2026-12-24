@@ -221,7 +221,7 @@ jobs:
       # cloud access, so the federated identity should not exist yet while it
       # runs. The provider and service account are the parts that cannot be
       # committed; set them alongside OSTESTS_ENABLED.
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         if: matrix.provider == 'gcp'
         with:
           workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
@@ -253,7 +253,7 @@ jobs:
       # expired with it. The job's id-token permission is valid for its whole
       # life, so minting again here works. always(): teardown runs on failure
       # and cancel, so the auth it depends on must too.
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         if: always() && matrix.provider == 'gcp'
         with:
           workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
@@ -394,7 +394,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/stage"
           kubectl version --client
 
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
           service_account: ${{ vars.OSTESTS_GCP_SERVICE_ACCOUNT }}
@@ -409,7 +409,7 @@ jobs:
           kc=$(tools/ostests/provision.sh "dist/$ARCH/stratum" "dist/$WORKER1_ARCH/stratum")
           KUBECONFIG=$kc tools/ostests/check-mixed-arch.sh
 
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         if: always()
         with:
           workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
@@ -539,7 +539,7 @@ jobs:
       # Minted AFTER the build and the third-party staging above: those need no
       # cloud access, so the federated identity should not exist yet while they
       # run. Same principle as the ostests job above.
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
           service_account: ${{ vars.OSTESTS_GCP_SERVICE_ACCOUNT }}
@@ -571,7 +571,7 @@ jobs:
       # Re-mint the federated credential for teardown: WIF access tokens live
       # about an hour and this job can run longer. always(): teardown runs on
       # failure and cancel, so the auth it depends on must too.
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         if: always()
         with:
           workload_identity_provider: ${{ vars.OSTESTS_GCP_WIF_PROVIDER }}
