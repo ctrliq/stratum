@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/ctrliq/stratum/internal/bootstrap/clusterinfo"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/mcp/kube"
 	"github.com/ctrliq/stratum/internal/selinux"
@@ -195,8 +196,9 @@ func (p WritePolicy) check(gvr schema.GroupVersionResource, deleting bool) error
 	return nil
 }
 
-// checkEngineConfigMap refuses the kube-system ConfigMaps the engine acts on
-// with its own cluster-admin identity, at every tier: an inventory entry is a
+// checkEngineConfigMap refuses, at every tier, the ConfigMaps a joining node
+// takes its trust from, and the kube-system ConfigMaps the engine acts on with
+// its own cluster-admin identity: an inventory entry is a
 // list of objects the operator deletes, a node-client claim holds a node name
 // against reuse by a later join, and the post-upgrade checks name a command a
 // cluster upgrade runs as root on nodes. The names are internal/operator's
@@ -204,7 +206,15 @@ func (p WritePolicy) check(gvr schema.GroupVersionResource, deleting bool) error
 // upgrade.PostCheckConfigMap; k8sutil.UserCertConfigMap is a cluster security
 // setting, and usercert.RecordPrefix starts the records of user certificates.
 func checkEngineConfigMap(gvr schema.GroupVersionResource, ns, name string) error {
-	if gvr.Group != "" || gvr.Resource != "configmaps" || ns != metav1.NamespaceSystem {
+	if gvr.Group != "" || gvr.Resource != "configmaps" {
+		return nil
+	}
+	if ns == metav1.NamespacePublic && (name == clusterinfo.ConfigMap || name == clusterinfo.KubeletClientCAConfigMap) {
+		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (a joining node takes the CAs it "+
+			"trusts from it, so writing it could choose who that node accepts). "+
+			"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
+	}
+	if ns != metav1.NamespaceSystem {
 		return nil
 	}
 	if name == k8sutil.UserCertConfigMap {

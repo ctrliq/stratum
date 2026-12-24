@@ -2,6 +2,9 @@ package token
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"os"
 	"reflect"
 	"testing"
@@ -10,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/ctrliq/stratum/internal/bootstrap/clusterinfo"
 	"github.com/ctrliq/stratum/internal/pki"
@@ -48,7 +52,7 @@ func TestPublishKubeletClientCA(t *testing.T) {
 	t.Run("split", func(t *testing.T) {
 		kubeletTrustHost(t, true)
 		f := &fakeConfigMaps{}
-		if err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
+		if _, err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
 			t.Fatal(err)
 		}
 		want, err := os.ReadFile(pki.KubeletClientBundlePath())
@@ -58,14 +62,14 @@ func TestPublishKubeletClientCA(t *testing.T) {
 		if f.cm == nil || f.cm.Name != clusterinfo.KubeletClientCAConfigMap || f.cm.Data[clusterinfo.KubeletClientCAKey] != string(want) {
 			t.Fatalf("published %+v, want %s carrying the kubelet bundle", f.cm, clusterinfo.KubeletClientCAConfigMap)
 		}
-		if err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
+		if _, err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
 			t.Fatal(err)
 		}
 		if f.updates != 0 {
 			t.Errorf("an unchanged bundle was rewritten %d times", f.updates)
 		}
 		f.cm.Data = map[string]string{clusterinfo.KubeletClientCAKey: "stale"}
-		if err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
+		if _, err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
 			t.Fatal(err)
 		}
 		if f.cm.Data[clusterinfo.KubeletClientCAKey] != string(want) {
@@ -82,7 +86,7 @@ func TestPublishKubeletClientCA(t *testing.T) {
 			t.Fatal(err)
 		}
 		f := &fakeConfigMaps{}
-		if err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
+		if _, err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
 			t.Fatal(err)
 		}
 		if f.cm == nil || f.cm.Data[clusterinfo.KubeletClientCAKey] != string(want) {
@@ -92,13 +96,79 @@ func TestPublishKubeletClientCA(t *testing.T) {
 	t.Run("predates the split", func(t *testing.T) {
 		kubeletTrustHost(t, false)
 		f := &fakeConfigMaps{}
-		if err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
+		if _, err := publishKubeletClientCA(context.Background(), f, nil); err != nil {
 			t.Fatal(err)
 		}
 		if f.cm != nil || f.creates != 0 {
 			t.Errorf("an unsplit cluster published %+v", f.cm)
 		}
 	})
+}
+
+// The digest a joining worker checks is signed with cluster-info, and names the
+// exact bytes published beside it. A cluster that is not split publishes none.
+func TestClusterInfoCarriesTheKubeletClientCADigest(t *testing.T) {
+	const secret = "0123456789abcdef"
+	tok, err := clusterinfo.ParseToken("abcdef." + secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		host  func(t *testing.T)
+		split bool
+	}{
+		{"split", func(t *testing.T) { kubeletTrustHost(t, true) }, true},
+		{"migrating", func(t *testing.T) {
+			kubeletTrustHost(t, true)
+			if err := pki.WriteCABundle(pki.KubeletClientBundleBase, pki.KubeletClientCAName, "ca"); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"predates the split", func(t *testing.T) { kubeletTrustHost(t, false) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.host(t)
+			cs := fake.NewClientset()
+			if err := ensureClusterInfo(t.Context(), cs, "https://10.0.0.5:6443", nil); err != nil {
+				t.Fatal(err)
+			}
+			cms := cs.CoreV1().ConfigMaps("kube-public")
+			info, err := cms.Get(t.Context(), "cluster-info", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			kubeconfig := info.Data[clusterinfo.KubeConfigKey]
+			header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","kid":"abcdef"}`))
+			mac := hmac.New(sha256.New, []byte(secret))
+			mac.Write([]byte(header + "." + base64.RawURLEncoding.EncodeToString([]byte(kubeconfig))))
+			info.Data[sigKey] = header + ".." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+			auth, err := clusterinfo.Authenticate(info.Data, tok)
+			if err != nil {
+				t.Fatal(err)
+			}
+			trust, err := auth.KubeletClientTrust()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.split {
+				if trust != (clusterinfo.KubeletClientTrust{}) {
+					t.Fatalf("cluster-info says %+v, want no split and no digest", trust)
+				}
+				return
+			}
+			published, err := cms.Get(t.Context(), clusterinfo.KubeletClientCAConfigMap, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !trust.Split {
+				t.Error("cluster-info does not say the cluster is split")
+			}
+			if err := trust.CheckBundle([]byte(published.Data[clusterinfo.KubeletClientCAKey])); err != nil {
+				t.Errorf("a joining worker refuses what the control plane published: %v", err)
+			}
+		})
+	}
 }
 
 type fakeRoles struct{ role *rbacv1.Role }
