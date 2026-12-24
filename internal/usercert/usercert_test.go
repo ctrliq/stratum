@@ -248,6 +248,7 @@ func TestIssueRefusesBeforeCreatingARequest(t *testing.T) {
 		{"ttl too short", func(f *fixture, r *Request) { r.TTL = 9 * time.Minute }, "--ttl 9m0s is outside 10m0s to 720h0m0s"},
 		{"ttl over default", func(f *fixture, r *Request) { r.TTL = 721 * time.Hour }, "--ttl 721h0m0s is outside 10m0s to 720h0m0s"},
 		{"ttl over ConfigMap", func(f *fixture, r *Request) { setMax(t, f, "3600"); r.TTL = 2 * time.Hour }, "outside 10m0s to 1h0m0s"},
+		{"ttl over a year under a longer ConfigMap", func(f *fixture, r *Request) { setMax(t, f, "2147483647"); r.TTL = 8761 * time.Hour }, "--ttl 8761h0m0s is longer than 8760h0m0s"},
 		{"bad ConfigMap", func(f *fixture, r *Request) { setMax(t, f, "30d") }, `maxExpirationSeconds is "30d"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -190,6 +190,10 @@ func Issue(ctx context.Context, d Deps, r Request) (*Issued, error) {
 		return nil, fmt.Errorf("--ttl %s is outside %s to %s, the cluster maximum (%s/%s %s)",
 			r.TTL, MinTTL, maxTTL, metav1.NamespaceSystem, k8sutil.UserCertConfigMap, k8sutil.UserCertMaxKey)
 	}
+	// The controller-manager would shorten it without saying so.
+	if r.TTL > pki.LeafValidity {
+		return nil, fmt.Errorf("--ttl %s is longer than %s, the longest the controller-manager signs a certificate for", r.TTL, pki.LeafValidity)
+	}
 	warnings, err := checkGroups(ctx, d, r)
 	if err != nil {
 		return nil, err
