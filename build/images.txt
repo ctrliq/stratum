@@ -18,7 +18,7 @@ registry.k8s.io/kube-scheduler:v1.36.8@sha256:26efb6e760ab62325e2ae8f85098b1bab0
 # renovate: datasource=docker depName=registry.k8s.io/etcd
 registry.k8s.io/etcd:3.6.8-0@sha256:397189418d1a00e500c0605ad18d1baf3b541a1004d768448c367e48071622e5
 # renovate: datasource=docker depName=ghcr.io/kube-vip/kube-vip
-ghcr.io/kube-vip/kube-vip:v1.3.2@sha256:50b25c001fe19628a932b42ec6f8ec31bb65a5e1811a723a57ceddbc5cd5aade
+ghcr.io/kube-vip/kube-vip:v1.3.3@sha256:6ffacb684a7931640c402e41c027e3a45ec687df648eb3ade28943893248312f
 
 # Sandbox image. Version tracks kubernetes/kubernetes build/dependencies.yaml
 # for the pinned kubernetes_version.
