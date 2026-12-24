@@ -561,6 +561,10 @@ func runUp(parent context.Context, o runUpOptions) error {
 
 	// Outside the preparation's locks, on both a join and a plain start.
 	warnClosedNodePorts(st.NodeIP, st.PodCIDR, host.ControlPlanePorts)
+	// Over BGP the VIP sits on lo, which NetworkManager does not drop.
+	if st.VIP.Mode() == nodestate.VIPModeARP {
+		warnNetworkManagerCarrier(st.VIP.Interface)
+	}
 	fmt.Printf("stratum %s: starting control-plane node (vip=%q)\n", version.StratumVersion, st.VIP.Address)
 	fmt.Printf("stratum: kubeconfig %s\n", version.AdminConf)
 	// Only the run's own signal-asked stop is a clean stop; a host's
@@ -679,6 +683,8 @@ var (
 	upNodeName = host.NodeName
 	// warnClosedNodePorts reads the host's firewalld, so wiring tests stub it.
 	warnClosedNodePorts = host.WarnClosedNodePorts
+	// warnNetworkManagerCarrier reads the host's NetworkManager, so wiring tests stub it.
+	warnNetworkManagerCarrier = host.WarnNetworkManagerCarrier
 	// upSavedNodeName is the name a node already set up here registered
 	// under, "" with none saved: the pre-stage check names it on a control
 	// plane's restart, where a new hostname would register a new Node.

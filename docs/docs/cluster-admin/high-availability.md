@@ -42,7 +42,7 @@ spec:
 | Field | Default | Meaning |
 |---|---|---|
 | `address` | none | the VIP |
-| `interface` | the interface that holds the node's default route | the interface kube-vip announces the VIP on, in ARP mode |
+| `interface` | the interface that holds the node's default route | the interface kube-vip announces the VIP on, in ARP mode. On a NetworkManager host it needs `ignore-carrier`: see [NetworkManager](../installation/index.md#networkmanager) |
 | `bgp` | none (ARP) | this controller's BGP peering, to announce the VIP over BGP instead of ARP: see [Announce the VIP over BGP](#announce-the-vip-over-bgp) |
 
 Every kubeconfig Stratum writes targets the VIP, so losing a controller does

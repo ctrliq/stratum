@@ -808,6 +808,116 @@ log shows none.
 An entry such as `filter_IN_public_REJECT ... DPT=6443` names the zone that
 rejected the packet and the port it was for.
 
+## NetworkManager
+
+On a control plane that announces the virtual IP (VIP) over ARP, give the VIP
+interface NetworkManager's `ignore-carrier` setting. Rocky Linux and RHEL run
+NetworkManager by default. Stratum does not change the host's network
+configuration.
+
+Without the setting, a short link loss can take the control plane out of the
+cluster. When the interface loses *carrier* (the link signal, lost when a cable
+is pulled or a switch port goes down), NetworkManager deactivates the
+interface's connection and removes its addresses. kube-vip adds the VIP back
+within seconds. NetworkManager then treats the interface as configured outside
+NetworkManager, and when carrier returns it does not activate the connection
+again. The interface comes back up with no address of its own. The node's etcd
+member and its Node stay down until the connection is activated again.
+
+The VIP interface is the `interface` you set under `vip`, or else the
+interface that holds the default route.
+
+1. Create `/etc/NetworkManager/conf.d/90-vip-ignore-carrier.conf` with this
+    content, with your VIP interface in place of `enp0s5`:
+
+    ```ini
+    [device-vip-ignore-carrier]
+    match-device=interface-name:enp0s5
+    ignore-carrier=yes
+    ```
+
+2. Load it. The connection stays up while NetworkManager reloads:
+
+    ```console
+    # nmcli general reload conf
+    ```
+
+3. Check that NetworkManager reads it:
+
+    ```console
+    # NetworkManager --print-config
+    ```
+
+    The output lists the `[device-vip-ignore-carrier]` section.
+
+4. If the interface gets its address over DHCP, stop NetworkManager from
+    giving up on DHCP while the link is down:
+
+    ```console
+    # nmcli connection modify '<connection>' ipv4.dhcp-timeout infinity
+    # nmcli connection up '<connection>'
+    ```
+
+    `nmcli connection show --active` lists the connection on the interface.
+    Activating the connection again removes the interface's addresses, the VIP
+    included, until it is up again. Run these commands on one control plane at
+    a time. Without this setting, an outage that outlasts the DHCP lease and the DHCP timeout
+    fails the connection, and the interface loses its address as if it had no
+    `ignore-carrier`. Rocky Linux 10 cloud images set that timeout to
+    300 seconds.
+
+Hosts with the `NetworkManager-config-server` package already have
+`ignore-carrier=*` in its `00-server.conf`, which covers every interface, and
+need no drop-in. A `[device]` section of your own that sets `ignore-carrier=no`
+for the interface overrides that. See
+[NetworkManager.conf(5)](https://networkmanager.dev/docs/api/latest/NetworkManager.conf.html)
+for how sections take precedence.
+
+With `ignore-carrier`, the connection and its routes stay in place while the
+link is down. `nmcli device` shows the interface `connected` during the outage,
+and traffic does not move to another default route. With step 4, a DHCP lease
+that expires during the outage is renewed when carrier returns.
+
+The setting was tested on Ethernet interfaces, with static and DHCP addresses,
+on Rocky Linux 9 and 10. Bonds, VLANs, bridges and teams were not tested.
+
+To recover a node that has already lost its address, activate its connection
+again:
+
+```console
+# nmcli connection up '<connection>'
+```
+
+`nmcli connection show` lists the connection, inactive, for the interface.
+On Rocky Linux 10, `nmcli connection up` can print
+`Error: Connection activation failed: operation succeeded but object ... does not exist`
+although the connection is active. `nmcli device` shows the interface
+`connected` with the connection's name.
+
+The check described next reads the `ignore-carrier` setting only, not the DHCP
+timeout.
+
+### When `stratum up` warns about NetworkManager
+
+On every start, a control plane that announces the VIP over ARP checks the
+VIP interface. When NetworkManager runs and has one of its connections active
+on that interface, and its configuration does not give the interface
+`ignore-carrier`, `stratum up` prints one line and starts the node anyway:
+
+```text
+WARN: NetworkManager: enp0s5 loses its address when its link goes down and comes back while it holds the VIP; give it ignore-carrier (see "NetworkManager" in the Stratum installation docs)
+```
+
+Add the drop-in above, then restart Stratum with
+`sudo systemctl restart stratum` to check again. The check reads the
+configuration files, not the running NetworkManager, so run
+`nmcli general reload conf` as well; the restart does not load the drop-in.
+
+| The warning says | Cause | Fix |
+|---|---|---|
+| `<interface> loses its address ...` | no `ignore-carrier` setting covers the VIP interface | add the drop-in |
+| `did not check the VIP interface: <reason>` | `nmcli` or `NetworkManager` failed or took longer than 10 seconds, or `interface` is not set under `vip` and Stratum could not find the default-route interface | fix the reason it names, or set `interface` under `vip`, then restart Stratum |
+
 ## Topologies
 
 **Node (default).**
@@ -1031,6 +1141,9 @@ Before you uninstall a node that belongs to a larger cluster:
 Uninstall checks the node before it changes anything and refuses while another
 maintenance operation runs. If a step fails, it carries on, names the failure
 and exits nonzero; run it again to finish.
+
+Uninstall does not remove the [NetworkManager](#networkmanager) drop-in,
+`/etc/NetworkManager/conf.d/90-vip-ignore-carrier.conf`.
 
 Uninstall also refuses in a private PID namespace, such as a container started
 without `--pid=host`: there it cannot see whether another kubelet or container

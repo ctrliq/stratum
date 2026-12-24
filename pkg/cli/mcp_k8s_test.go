@@ -39,6 +39,8 @@ func TestMain(m *testing.M) {
 	}
 	// The port check would read the test host's firewalld.
 	warnClosedNodePorts = func(string, string, host.NodePortRole) {}
+	// The NetworkManager check would read the test host's NetworkManager.
+	warnNetworkManagerCarrier = func(string) {}
 	// The certs commands take the node maintenance lock
 	// (internal/nodelock) at /run/stratum-upgrade.lock, which a non-root test
 	// run cannot create. Point the whole package's lock path at a temp file,
