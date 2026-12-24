@@ -284,8 +284,8 @@ backup.
     powered off and kept off until the replacement is restored. If one may
     still be running, the cluster may have
     quorum and data newer than any snapshot, and a restore discards it. Treat
-    the lost machine as a failed member of a running cluster instead, or
-    contact support.
+    the lost machine as a failed member of a running cluster instead: see
+    [Replacing a Failed Controller](replace-controller.md).
 
 ### Back up node state with every snapshot
 
