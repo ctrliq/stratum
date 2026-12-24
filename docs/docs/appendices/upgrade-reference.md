@@ -1060,16 +1060,18 @@ every other port and rule as it is, with one exception: before you change a name
 port under `ingress` or `ingressDeny`, read
 [A named port shared with a deny](#a-named-port-shared-with-a-deny).
 
+Before you remove `endPort` from a named port under `ingress` or `ingressDeny`,
+write its value down, even if you add no numeric entry. If other `ingress` or
+`ingressDeny` entries on the same pods use the name, write down the highest
+`endPort` across all of them. You need this number if pods
+[later map the name to a lower number](#pods-that-later-map-the-name-to-a-lower-number).
+
 | Entry to change | Fix | Effect, compared with Cilium v1.20.5 |
 |---|---|---|
 | `endPort` lower than `port` | Omit `endPort`. | Same access |
 | Named port under `egress` or `egressDeny` | Keep the name and omit `endPort`. | Same access |
 | Named port under `ingress` | Keep the name and omit `endPort`. | Narrower: only the named port stays open. If a deny uses the same name, this can shrink that deny too: see [A named port shared with a deny](#a-named-port-shared-with-a-deny) first. |
 | Named port under `ingressDeny` | Only if no other `ingress` or `ingressDeny` entry on the same pods uses the name: keep the name and omit `endPort`. If the lowest number any selected pod gives the name is below `endPort`, also add an entry to the same rule with that number as `port`, the old `endPort` and the same `protocol`, if one is set. Make both changes in one edit. | Same or broader block. This can block traffic that worked before, including UDP if you omitted `protocol`. Test required connections before upgrading. Without the added entry, the rest of the range opens. |
-
-Before rolling out pods that map the name to a lower number, recheck the minimum
-across old and new pods. Add or extend the numeric deny range first if needed.
-For a shared name, add another new policy instead of editing one.
 
 Single-node tests covered all four fixes. The ingress deny test included the
 numeric entry. Skipping it when the lowest port is at or above `endPort` was not
@@ -1128,7 +1130,8 @@ only reads from the cluster.
 - The check reads only the file, so every new policy must be in it.
 - `MISSING` means that node's agent does not have the policy. Wait and rerun the
   check. If it stays, restart the Cilium pod on that node and rerun.
-- If a Cilium agent restarts after the check passes, rerun the check before step 4.
+- If a node joins or an agent restarts during or after the check, rerun it before
+  step 4.
 - A node that is not `Ready` fails the check. A node that has just become
   unreachable can make it hang: press Ctrl-C and treat it as not safe.
 - You need permission to get both policy kinds, to get and list nodes, and to list
@@ -1194,8 +1197,25 @@ two arm64 nodes upgraded from v1.20.5 to v1.20.6 with the new policies in place.
 The check was tested with a lag forced on one node. A gap between healthy agents
 was not reproduced.
 
-Rolling back with the new policies in place was not tested. Neither was a Cilium
-agent restart between the check and step 4.
+These were not tested: rolling back with the new policies in place, a Cilium agent
+restart between the check and step 4, and a later rollout of pods that map the
+name to a lower number.
+
+#### Pods that later map the name to a lower number
+
+Before you roll out pods that map the name to a lower number than every current
+pod does, compare that number with the `endPort` you wrote down. If it is lower, deny
+the range first. Do this whether or not other entries share the name:
+
+1. For every `ingressDeny` rule with that name, write a new policy in a new file,
+   `later-denies.yaml`. Build it as in step 1 of
+   [A named port shared with a deny](#a-named-port-shared-with-a-deny), but set
+   `port` to the new lowest number and `endPort` to the number you wrote down.
+2. Run `kubectl create -f later-denies.yaml`, then
+   `bash check.sh later-denies.yaml` with the script from that section.
+3. Roll out the pods only after the last line is `SAFE to remove endPort` and
+   every node shows a `has` line for every new policy. If a node joins or an agent
+   restarts before the rollout, rerun the check first.
 
 #### Before and after the upgrade
 

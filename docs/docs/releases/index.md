@@ -419,10 +419,10 @@ restore a policy that was already `False`. Stratum's own policies are not
 affected. See
 [Cilium policies with an invalid endPort](../appendices/upgrade-reference.md#cilium-policies-with-an-invalid-endport).
 
-The Cilium update also restarts `cilium-envoy`, which briefly interrupts allowed
-HTTP traffic under a Cilium Layer 7 (L7) policy. In one upgrade test from Cilium
-v1.20.5, on arm64 with three control planes and one worker, that traffic dropped
-for up to 12 seconds during the upgrade and up to 10.5 seconds during rollback.
-Those are results from one test, not limits: yours can take longer. Denied traffic
-stayed blocked. Traffic without an L7 policy showed no drops, apart from single
-failed DNS probes during the upgrade.
+The Cilium update ships a new Envoy image, so `cilium-envoy` restarts. That briefly
+interrupts allowed HTTP traffic under a Cilium Layer 7 (L7) policy. In one upgrade
+test from Cilium v1.20.5, on arm64 with three control planes and one worker, that
+traffic dropped for up to 12 seconds during the upgrade and up to 10.5 seconds
+during rollback. Those are results from one test, not limits: yours can take
+longer. Denied traffic stayed blocked. Traffic without an L7 policy showed no
+drops, apart from single failed DNS probes during the upgrade.
