@@ -70,7 +70,7 @@ if out=$($W snapshot restore /tmp/corrupt.db --sha256 "$digest" --yes 2>&1); the
 else
   assert_contains "a snapshot with another digest is refused" "nothing was stopped" "$out"
 fi
-assert_eq "etcd kept running through the refusal" "$etcd_pid" "$(pgrep -x etcd || true)"
+assert_eq "etcd kept running through the refusal" "${etcd_pid:-an etcd process}" "$(pgrep -x etcd || true)"
 
 # --- a real restore succeeds -----------------------------------------
 if out=$($W snapshot restore "$snap" --sha256 "$digest" --yes 2>&1); then
