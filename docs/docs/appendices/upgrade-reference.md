@@ -1054,18 +1054,21 @@ $ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | select(any(.. | objects | 
 Cilium reads a port with a leading zero as octal (`0100` is 64), but this command
 reads it as decimal, so check any such port by hand before you change it.
 
+Before you change any policy, save a copy of all of them:
+
+```console
+$ kubectl get cnp,ccnp -A -o yaml > policies-before.yaml
+```
+
+Do not overwrite this file once you start editing, and keep it after the upgrade.
+You need it if pods
+[later map a port name to a lower number](#pods-that-later-map-the-name-to-a-lower-number).
+
 Fix each listed policy in the manifest or chart it comes from. Change only the
 entries where `endPort` is lower than `port` or sits beside a named port. Leave
 every other port and rule as it is, with one exception: before you change a named
 port under `ingress` or `ingressDeny`, read
 [A named port shared with a deny](#a-named-port-shared-with-a-deny).
-
-Before you remove `endPort` from a named port under `ingress` or `ingressDeny`,
-find every `ingressDeny` rule with that name that selects any of the same pods,
-even a rule with no `endPort`. For each one, write down the highest `endPort`
-across all `ingress` and `ingressDeny` entries with that name on the pods the rule
-selects. Do this even if you add no numeric entry. You need this number if pods
-the rule selects [later map the name to a lower number](#pods-that-later-map-the-name-to-a-lower-number).
 
 | Entry to change | Fix | Effect, compared with Cilium v1.20.5 |
 |---|---|---|
@@ -1204,22 +1207,30 @@ with a `CiliumClusterwideNetworkPolicy` as the new deny.
 
 #### Pods that later map the name to a lower number
 
+The upper bound for a port name is the highest `endPort` beside that name in any
+`ingress` or `ingressDeny` entry in `policies-before.yaml`, whichever pods the
+entry selects.
+
 Before you roll out pods that an `ingressDeny` rule with that name selects, and
-that give the name a number lower than the `endPort` you wrote down, deny the range
-first. Do this whether or not other entries share the name:
+that give the name a number lower than the upper bound, deny the range first. Do
+this whether or not other entries share the name:
 
 1. For each of those rules, write a new policy in a new file, `later-denies.yaml`.
    Build it as in step 1 of
    [A named port shared with a deny](#a-named-port-shared-with-a-deny), but set
    `port` to the lowest number that the new pods the rule selects give the name,
-   and `endPort` to the number you wrote down for the rule. The new policy also
-   applies to pods already running that the rule selects, so it can block traffic
-   that works today. Test required connections.
+   and `endPort` to the upper bound. The new policy also applies to pods already
+   running that the rule selects, so it can block traffic that works today. Test
+   required connections.
 2. Run `kubectl create -f later-denies.yaml`, then
    `bash check.sh later-denies.yaml` with the script from that section.
 3. Roll out the pods only after the last line is `SAFE to remove endPort` and
    every node shows a `has` line for every new policy. If a node joins or an agent
    restarts before the rollout, rerun the check first.
+
+Optional: the upper bound can block more than Cilium v1.20.5 did. To narrow it for
+one `ingressDeny` rule, leave out the entries that select none of the new pods
+that rule selects. Use the result for that rule in the comparison and in step 1.
 
 #### Before and after the upgrade
 
