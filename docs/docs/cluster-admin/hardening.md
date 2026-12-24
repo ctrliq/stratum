@@ -892,6 +892,77 @@ applies (`chartRepositoryEntry`) — so a public repository such as the
 `spec.repo: https://prometheus-community.github.io/helm-charts` above keeps
 working with or without a repositories.yaml.
 
+`spec.repoCA` applies only to a fetch that uses no entry. An entry's credentials
+go out on that connection, so only the administrator chooses what it trusts: the
+entry's `caFile`, or the host's CA certificates when it has none. Outside the
+privileged namespaces, an `oci://` chart with `spec.repoCA` is pulled without the
+registry logins stored on the control plane, for the same reason.
+
+### Where charts may be fetched from
+
+The operator fetches charts from the control plane's own network, which reaches
+services a tenant cannot. For a `HelmChart` outside the operator's
+`--privileged-namespaces` it checks every address it connects to, redirects and
+the archive an index names included:
+
+- Loopback, link-local (cloud metadata services among them) and multicast
+  addresses, and all of `0.0.0.0/8`, are always refused.
+- Private addresses are refused unless you allow their range: `10.0.0.0/8`,
+  `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7` and
+  `64:ff9b:1::/48`.
+- A repository in `/var/lib/stratum/helm/repositories.yaml` is reachable at its
+  own host and port, whatever its address.
+
+To let tenants fetch from a private repository that is not registered, list its
+range in `/etc/stratum/stratum.env` on **every** control plane, since any of them
+can lead:
+
+```ini
+STRATUM_HELM_ALLOWED_RANGES=10.20.0.0/16,10.30.4.10/32
+```
+
+It takes effect when systemd next starts the unit; see
+[Environment for the unit](../installation/configuration.md#environment-for-the-unit).
+It is the default of the operator's `--helm-allowed-ranges`. The operator does not
+start with a malformed range.
+
+If that environment also sets a proxy, the operator resolves the chart's host
+itself and refuses it when the name does not resolve or an address is not allowed.
+The proxy looks the name up again, so it must refuse internal destinations too.
+
+When a connection fails, such a `HelmChart`'s status says only that. The reason
+is in the operator's log on the leading control plane.
+
+### Charts that take long
+
+`spec.timeout` is at most `30m`. The API server refuses a longer one, and the
+operator holds a `HelmChart` stored earlier to 30 minutes. Each namespace's charts
+are reconciled one after another, apart from other namespaces', so a chart that
+hangs delays only the charts in its own namespace.
+
+### Offboarding a user
+
+The operator keeps using the username and groups recorded when a `HelmChart`'s spec
+last changed. Role bindings are evaluated live, but the group list is not: a chart
+of a user who has left a group still installs and upgrades with what that group may
+do. Offboard in this order when a user leaves, or leaves a group:
+
+1. List the `HelmChart` and `HelmChartConfig` objects and who each one acts for:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get helmcharts,helmchartconfigs -A \
+      -o custom-columns='KIND:.kind,NAMESPACE:.metadata.namespace,NAME:.metadata.name,REQUESTER:.metadata.annotations.stratum\.ciq\.com/requester'
+    ```
+
+2. For each of the user's charts, do one of these:
+    - Delete it, which uninstalls the release, and wait until it is gone.
+    - Have the new owner change its spec, `spec.timeout` for example, which records
+      them as the requester. Reapplying identical content does not. A
+      `HelmChartConfig` of the same name needs the same new requester.
+3. Only then remove the user's role bindings. The uninstall runs as the recorded
+   requester, so without those rights it cannot remove the release, and the
+   `HelmChart` stays, held by its finalizer.
+
 ### Values from Secrets
 
 Anyone who can read a `HelmChart` can read its spec, and encryption at rest
