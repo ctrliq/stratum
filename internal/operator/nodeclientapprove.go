@@ -125,7 +125,8 @@ type tokenVerdict struct {
 // newNodeClientPass reads the Nodes and the claims, and claims every
 // registered Node's name that holds none yet.
 func newNodeClientPass(ctx context.Context, cs kubernetes.Interface, now time.Time) (*nodeClientPass, error) {
-	nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	// From the watch cache: this runs every pass on every controller.
+	nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{ResourceVersion: "0"})
 	if err != nil {
 		return nil, fmt.Errorf("list nodes: %w", err)
 	}
@@ -258,13 +259,21 @@ func (p *nodeClientPass) verdict(ctx context.Context, csr *certv1.CertificateSig
 	if p.claims[nodeName] > 1 {
 		return pending, "another bootstrap CSR claims node " + nodeName, k8sutil.NodeClientPendingClaimedByRequest
 	}
+	registered := "node " + nodeName + " is already registered; a join token cannot take over its identity " +
+		"(approve this CSR by hand if it comes from that node being re-provisioned)"
 	if p.registered[nodeName] {
-		return pending, "node " + nodeName + " is already registered; a join token cannot take over its identity " +
-			"(approve this CSR by hand if it comes from that node being re-provisioned)", k8sutil.NodeClientPendingRegistered
+		return pending, registered, k8sutil.NodeClientPendingRegistered
 	}
 	if owner, ok := p.owners[nodeName]; ok && owner != string(csr.UID) {
 		return pending, "node name " + nodeName + " is held by an earlier certificate (ConfigMap kube-system/" +
 			nodeClientClaimName(nodeName) + "); delete that claim and approve this CSR by hand if the old credential is unusable", k8sutil.NodeClientPendingHeldByClaim
+	}
+	// The pass's Node list may lag, so an approval reads the name fresh.
+	switch _, err := p.cs.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{}); {
+	case err == nil:
+		return pending, registered, k8sutil.NodeClientPendingRegistered
+	case !apierrors.IsNotFound(err):
+		return pending, "look up node " + nodeName + ": " + err.Error(), ""
 	}
 	return approve, "", ""
 }
