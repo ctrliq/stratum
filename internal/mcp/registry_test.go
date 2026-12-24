@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -213,5 +214,70 @@ func TestRegistryConfiguredSchemaStrings(t *testing.T) {
 		if got := configuredSchemaTag(t, row.out); got != row.want {
 			t.Errorf("%s.Configured jsonschema = %q, want %q", row.typeName, got, row.want)
 		}
+	}
+}
+
+// Neither registry tool returns a credential written into a mirror URL, in a
+// row, a note or a warning, and both say one was left out.
+func TestRegistryToolsNeverReturnURLCredentials(t *testing.T) {
+	fakeStratumHost(t)
+	certsDir, regYaml := redirectRegistryPaths(t)
+	const yaml = `mirrors:
+  docker.io:
+    endpoint: ["https://bob:hunter2@mirror:5000", "https://mirror:5000?token=hunter2"]
+configs:
+  "mirror:5000":
+    tls: {insecure_skip_verify: true}
+`
+	if err := os.WriteFile(regYaml, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, applyOut, err := RegistryApplyHandler()(t.Context(), nil, RegistryApplyIn{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, checkOut, err := RegistryCheckHandler()(t.Context(), nil, RegistryCheckIn{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tool, out := range map[string]any{"registry_apply": applyOut, "registry_check": checkOut} {
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "hunter2") || strings.Contains(string(raw), "bob") {
+			t.Errorf("%s returned the credential: %s", tool, raw)
+		}
+		if !strings.Contains(string(raw), "containerd never sends it") {
+			t.Errorf("%s does not say a credential was left out: %s", tool, raw)
+		}
+	}
+	if want := []string{"https://mirror:5000", "https://mirror:5000"}; len(checkOut.Mirrors) != 1 || !slices.Equal(checkOut.Mirrors[0].Endpoints, want) {
+		t.Errorf("registry_check mirrors = %+v, want endpoints %q", checkOut.Mirrors, want)
+	}
+	toml, err := os.ReadFile(filepath.Join(certsDir, "docker.io", "hosts.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(toml), "hunter2") {
+		t.Errorf("hosts.toml holds the credential:\n%s", toml)
+	}
+}
+
+// A file whose only entry is left out configures nothing, and registry_check
+// still says why.
+func TestRegistryCheckExplainsAFileLeftWithNothing(t *testing.T) {
+	fakeStratumHost(t)
+	_, regYaml := redirectRegistryPaths(t)
+	if err := os.WriteFile(regYaml, []byte("mirrors:\n  \"https://bob:hun/ter2@mirror\": {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, out, err := RegistryCheckHandler()(t.Context(), nil, RegistryCheckIn{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Configured || !strings.Contains(out.Note, registry.NothingConfigured) ||
+		!strings.Contains(out.Note, "a mirrors entry is ignored") || strings.Contains(out.Note, "bob") {
+		t.Errorf("registry_check = %+v, want nothing configured and a warning without the credential", out)
 	}
 }

@@ -331,6 +331,17 @@ grant itself more than you gave it:
   cluster-admin, and a `stratum-node-client-claim-*` ConfigMap holds a node
   name against reuse by a later join. Writing either would get around the
   tiers, so both are refused for apply and delete.
+- **Writing `kube-system/stratum-ca-rotation`** — it records how far a cluster
+  CA rotation has got, and the engine trusts it to decide what a rotation, a CA
+  migration or a re-key may do. It is refused for apply and delete.
+- **Writing `kube-system/stratum-cluster-admins-binding`** — it records that
+  the engine created the cluster-admin binding `admin.conf` uses. Without it,
+  the engine would create again a binding an administrator deleted to revoke
+  access. It is refused for apply and delete.
+- **Writing the maintenance Leases in `kube-system`** —
+  `stratum-cluster-maintenance` and `stratum-cluster-upgrade` keep cluster
+  upgrades, CA rotations and CA migrations from running at the same time. They
+  are refused for apply and delete.
 - **Writing a `kube-system/stratum-user-cert-*` ConfigMap** — each records a
   client certificate issued to a person, so writing one would hide or forge an
   entry in `stratum certs list-users`; see
@@ -444,6 +455,18 @@ registered at the write tier and then refuse some targets without
 PersistentVolumeClaim, node or CRD needs it, as does creating or changing a
 namespace or CRD, because an apply can be as hard to undo as a delete: it can
 rewrite a CRD's schema or a namespace's finalizers.
+
+Creating, changing or deleting Cilium's own configuration needs it too, because
+a wrong value can cut the network of every node:
+
+- the ConfigMaps `cilium-config` and `cilium-envoy-config` in `kube-system`;
+- a `CiliumNodeConfig` in any namespace, which overrides `cilium-config` on the
+  nodes it selects;
+- every cluster-scoped `cilium.io` kind, such as
+  `CiliumL2AnnouncementPolicy`, `CiliumLoadBalancerIPPool` and
+  `CiliumClusterwideNetworkPolicy`.
+
+A `CiliumNetworkPolicy` covers one namespace and stays at the write tier.
 
 Some tools do not exist at all: there is no `etcdctl` (raw datastore access,
 including removing a member), no `up` (it stands up host state with no

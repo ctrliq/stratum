@@ -83,7 +83,8 @@ budgets, never an unbounded read.
 
 Over MCP, the tool takes the same caps as its input — `max_entries`,
 `max_bytes` and `max_seconds`, each `0` for the built-in budget
-(internal/mcp/stratumread.go) — and returns the document as its structured
+(internal/mcp/stratumread.go). An MCP client can only lower a budget: a value
+above the built-in one means the built-in one. The tool returns the document as its structured
 content. The tool takes no caller-supplied Kubernetes credential: it reads this node's own
 files and the configured S3 target, and resolves the node UID through the
 Kubernetes API using the installed kubelet credentials. Those credentials
@@ -278,6 +279,9 @@ passes no cap gets the built-ins, never an unbounded read
 | entries — every backup the read may describe | 1000 | `WithBackupEvidenceMaxEntries` | `max_entries` |
 | bytes — the artifact bytes both walks account for | 1 TiB | `WithBackupEvidenceMaxBytes` | `max_bytes` |
 | time — the deadline over every read the call makes | 20 s | `WithBackupEvidenceMaxTime` | `max_seconds` |
+
+A Go option replaces the built-in budget, higher or lower. An MCP input can
+only lower it.
 
 The caller's context propagates into metadata reads, the local walk and the S3
 listing. Cancellation ends underlying remote I/O, and a stage whose context

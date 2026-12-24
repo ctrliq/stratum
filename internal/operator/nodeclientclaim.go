@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -27,14 +28,27 @@ func nodeClientClaimName(nodeName string) string {
 // deleting the Node does not hand the name to the next join token.
 func registeredNodeOwner(n *corev1.Node) string { return "node/" + string(n.UID) }
 
-// nodeClientClaims lists the persistent claims as node name to owner.
-func nodeClientClaims(ctx context.Context, cs kubernetes.Interface) (map[string]string, error) {
+// listNodeClientClaims lists the persistent claims. A ConfigMap that carries
+// the label under any name but its node's claim name is not a claim: whoever
+// may write some ConfigMap in kube-system could otherwise forge one.
+func listNodeClientClaims(ctx context.Context, cs kubernetes.Interface) ([]corev1.ConfigMap, error) {
 	list, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).List(ctx, metav1.ListOptions{LabelSelector: nodeClientClaimLabel + "=true"})
 	if err != nil {
 		return nil, err
 	}
-	owners := make(map[string]string, len(list.Items))
-	for _, cm := range list.Items {
+	return slices.DeleteFunc(list.Items, func(cm corev1.ConfigMap) bool {
+		return cm.Name != nodeClientClaimName(cm.Data["nodeName"])
+	}), nil
+}
+
+// nodeClientClaims lists the persistent claims as node name to owner.
+func nodeClientClaims(ctx context.Context, cs kubernetes.Interface) (map[string]string, error) {
+	claims, err := listNodeClientClaims(ctx, cs)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[string]string, len(claims))
+	for _, cm := range claims {
 		owners[cm.Data["nodeName"]] = cm.Data["csrUID"]
 	}
 	return owners, nil

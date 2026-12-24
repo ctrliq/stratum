@@ -199,10 +199,13 @@ func (p WritePolicy) check(gvr schema.GroupVersionResource, deleting bool) error
 // with its own cluster-admin identity, at every tier: an inventory entry is a
 // list of objects the operator deletes, a node-client claim holds a node name
 // against reuse by a later join, and the post-upgrade checks name a command a
-// cluster upgrade runs as root on nodes. The names are internal/operator's
-// inventoryConfigMapName and nodeClientClaimName, and
-// upgrade.PostCheckConfigMap; k8sutil.UserCertConfigMap is a cluster security
-// setting, and usercert.RecordPrefix starts the records of user certificates.
+// cluster upgrade runs as root on nodes. The CA rotation record and the
+// cluster-admins marker decide whether a rotation or a revocation is finished.
+// The names are internal/operator's inventoryConfigMapName and
+// nodeClientClaimName, internal/certs' caRotationStateName,
+// k8sutil.ClusterAdminsMarker and upgrade.PostCheckConfigMap;
+// k8sutil.UserCertConfigMap is a cluster security setting, and
+// usercert.RecordPrefix starts the records of user certificates.
 func checkEngineConfigMap(gvr schema.GroupVersionResource, ns, name string) error {
 	if gvr.Group != "" || gvr.Resource != "configmaps" || ns != metav1.NamespaceSystem {
 		return nil
@@ -222,12 +225,65 @@ func checkEngineConfigMap(gvr schema.GroupVersionResource, ns, name string) erro
 			"issued to a person, so writing it would hide or forge one in `stratum certs list-users`). "+
 			"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
 	}
+	if name == "stratum-ca-rotation" {
+		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (it records how far a cluster CA "+
+			"rotation has got, and the engine trusts it to decide what a rotation, a CA migration or a re-key may "+
+			"do). This is a fixed policy, not a permission that can be granted by a flag", ns, name)
+	}
+	if name == k8sutil.ClusterAdminsMarker {
+		return fmt.Errorf("ConfigMap %s/%s is not writable through this server (it records that the engine created "+
+			"the cluster-admin binding, so writing or deleting it would bring back a binding an administrator "+
+			"revoked). This is a fixed policy, not a permission that can be granted by a flag", ns, name)
+	}
 	if name != "stratum-addon-inventory" && !strings.HasPrefix(name, "stratum-node-client-claim-") {
 		return nil
 	}
 	return fmt.Errorf("ConfigMap %s/%s is not writable through this server (the operator acts on it "+
 		"with its own cluster-admin identity, so writing it would get around this server's tiers). "+
 		"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
+}
+
+// maintenanceLeases are the kube-system Leases that keep an upgrade, a CA
+// rotation and a CA migration from running at once. The names are a contract
+// between releases, spelled as literals wherever they are used.
+var maintenanceLeases = []string{"stratum-cluster-maintenance", "stratum-cluster-upgrade"}
+
+// checkMaintenanceLease refuses every write to a maintenance Lease, at every
+// tier.
+func checkMaintenanceLease(gvr schema.GroupVersionResource, ns, name string) error {
+	if gvr.Group != "coordination.k8s.io" || gvr.Resource != "leases" ||
+		ns != metav1.NamespaceSystem || !slices.Contains(maintenanceLeases, name) {
+		return nil
+	}
+	return fmt.Errorf("Lease %s/%s is not writable through this server (it keeps cluster upgrades, CA rotations "+
+		"and CA migrations from running at the same time, so writing or deleting it could let two run at once). "+
+		"This is a fixed policy, not a permission that can be granted by a flag", ns, name)
+}
+
+// ciliumConfigMaps are the kube-system ConfigMaps the Cilium agent and its
+// Envoy proxy take their configuration from.
+var ciliumConfigMaps = []string{"cilium-config", "cilium-envoy-config"}
+
+// checkCilium refuses, without --allow-destructive, a write that changes the
+// network of the whole cluster or of a node: Cilium's own ConfigMaps, every
+// cluster-scoped Cilium kind, and CiliumNodeConfig, which is namespaced but
+// overrides any key of cilium-config on the nodes it selects.
+func (p WritePolicy) checkCilium(gvr schema.GroupVersionResource, namespaced bool, ns, name string) error {
+	if p.AllowDestructive {
+		return nil
+	}
+	gr := gvr.GroupResource()
+	switch {
+	case gr == schema.GroupResource{Resource: "configmaps"} && ns == metav1.NamespaceSystem && slices.Contains(ciliumConfigMaps, name):
+		return fmt.Errorf("creating, changing or deleting ConfigMap %s/%s requires --allow-destructive (it "+
+			"configures Cilium on every node, so a wrong value can cut the cluster's network). "+
+			"The server was started without it", ns, name)
+	case gr.Group == "cilium.io" && (!namespaced || gr.Resource == "ciliumnodeconfigs"):
+		return fmt.Errorf("creating, changing or deleting %s requires --allow-destructive (it changes "+
+			"networking for whole nodes or the whole cluster, not one namespace). "+
+			"The server was started without it", describe(gr))
+	}
+	return nil
 }
 
 // localPathNamespace is where the bundled local-path provisioner runs.
@@ -1157,6 +1213,12 @@ func ResourceApplyHandler(conn *kube.Connector, policy WritePolicy) sdk.ToolHand
 		if err := checkEngineConfigMap(gvr, ns, obj.GetName()); err != nil {
 			return nil, ResourceApplyOut{}, err
 		}
+		if err := checkMaintenanceLease(gvr, ns, obj.GetName()); err != nil {
+			return nil, ResourceApplyOut{}, err
+		}
+		if err := policy.checkCilium(gvr, namespaced, ns, obj.GetName()); err != nil {
+			return nil, ResourceApplyOut{}, err
+		}
 		if err := checkLocalPathNamespace(namespaced, ns); err != nil {
 			return nil, ResourceApplyOut{}, err
 		}
@@ -1339,6 +1401,12 @@ func ResourceDeleteHandler(conn *kube.Connector, policy WritePolicy) sdk.ToolHan
 			ns = cmp.Or(in.Namespace, metav1.NamespaceDefault)
 		}
 		if err := checkEngineConfigMap(gvr, ns, in.Name); err != nil {
+			return nil, ResourceDeleteOut{}, err
+		}
+		if err := checkMaintenanceLease(gvr, ns, in.Name); err != nil {
+			return nil, ResourceDeleteOut{}, err
+		}
+		if err := policy.checkCilium(gvr, namespaced, ns, in.Name); err != nil {
 			return nil, ResourceDeleteOut{}, err
 		}
 		if err := checkLocalPathNamespace(namespaced, ns); err != nil {
