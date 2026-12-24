@@ -1057,9 +1057,11 @@ reads it as decimal, so check any such port by hand before you change it.
 If any policy shows `False` under `VALID`, restore the last accepted revision
 with its original selectors, rules and `endPort` values intact. Wait until it
 shows `True` before saving the copy. If you cannot identify the accepted
-revision, stop and resolve the policy before following these steps. Until a
-policy shows `True`, Cilium can still be enforcing an older version that
-`kubectl get` does not show.
+revision, stop: these steps do not cover that case. Do not repair it by editing
+only the broken rule, which can open traffic that the older version denies. Until
+a policy shows `True`, Cilium can still be enforcing an older version that
+`kubectl get` does not show. A Cilium agent restart drops that older version and
+opens what it denied, so restore the accepted revision promptly.
 
 Once no policy shows `False`, and before you change any other policy, save a copy
 of all of them:
@@ -1069,8 +1071,8 @@ $ kubectl get cnp,ccnp -A -o yaml > policies-before.yaml
 ```
 
 Do not overwrite this file once you start editing, and keep it after the upgrade.
-You need it if pods
-[later map a port name to a lower number](#pods-that-later-map-the-name-to-a-lower-number).
+You need it before any later rollout of pods that use a port name: see
+[Later rollouts of pods that use a port name](#later-rollouts-of-pods-that-use-a-port-name).
 
 Fix each listed policy in the manifest or chart it comes from. Change only the
 entries where `endPort` is lower than `port` or sits beside a named port. Leave
@@ -1087,25 +1089,28 @@ port under `ingress` or `ingressDeny`, read
 
 Single-node tests covered all four fixes. The ingress deny test included the
 numeric entry. Skipping it when the lowest port is at or above `endPort` was not
-tested. They tested an `endPort` lower than `port` under `ingress` only. Versions
-before v1.20.5 were not tested.
+tested. They tested an `endPort` lower than `port` under `ingress` only. These
+fixes were not tested on versions before v1.20.5. For a port name shared with a
+deny, Cilium v1.20.3 and v1.20.4 were compared on the policy engine only, not on
+a cluster.
 
 #### A named port shared with a deny
 
-Cilium v1.20.5 can apply the `endPort` from one named entry to every `ingress`
-and `ingressDeny` entry with the same name on the same pods, even in another
-policy. If you remove it from one entry, a deny elsewhere can shrink. When any of
-those entries has an `endPort` and any of them is under `ingressDeny`, follow the
-steps below for that name. Do not use the `ingressDeny` row in the table: its
-single edit is only for a name that no other entry shares.
+Cilium v1.20.3 to v1.20.5 can apply the `endPort` from one named entry to every
+`ingress` and `ingressDeny` entry with the same name on the same pods, even in
+another policy. If you remove it from one entry, a deny elsewhere can shrink.
+When any of those entries has an `endPort` and any of them is under
+`ingressDeny`, follow the steps below for that name. Do not use the `ingressDeny`
+row in the table: its single edit is only for a name that no other entry shares.
 
 The `jq` command does not list valid entries. Search all your
 `CiliumNetworkPolicy` and `CiliumClusterwideNetworkPolicy` objects for
 `ingressDeny` entries with that name.
 
-Do not edit your existing deny rules yet. In these steps, "the highest `endPort`"
-means the highest across all `ingress` and `ingressDeny` entries with that name on
-those pods, even if it comes from an allow.
+Do not edit any existing `ingress` or `ingressDeny` entry for that name yet. In
+these steps, "the highest `endPort`" means the highest across all `ingress` and
+`ingressDeny` entries with that name on those pods, even if it comes from an
+allow.
 
 1. Find every `ingressDeny` rule with a named entry for that name, where the
    lowest number any selected pod gives the name is below the highest `endPort`.
@@ -1141,7 +1146,9 @@ only reads from the cluster.
 - Only `SAFE to remove endPort` is a pass.
 - The check reads only the file, so every new policy must be in it.
 - `MISSING` means that node's agent does not have the policy. Wait and rerun the
-  check. If it stays, restart the Cilium pod on that node and rerun.
+  check. If it stays, restart the Cilium pod on that node and rerun. First run
+  `kubectl get cnp,ccnp -A` and restore any policy that shows `False`: a restart
+  drops its older version.
 - If a node joins or an agent restarts during or after the check, rerun it before
   step 4.
 - A node that is not `Ready` fails the check. A node that has just become
@@ -1206,14 +1213,15 @@ echo "SAFE to remove endPort"
 
 These steps were tested on the Cilium v1.20.5 and v1.20.6 policy engines, and on
 two arm64 nodes upgraded from v1.20.5 to v1.20.6 with the new policies in place.
-The check was tested with a lag forced on one node. A gap between healthy agents
-was not reproduced.
+Cilium v1.20.3 and v1.20.4 were compared on the policy engine only, not on a
+cluster. The check was tested with a lag forced on one node. A gap between
+healthy agents was not reproduced.
 
 The deny steps, here and in the next section, were not tested on amd64, with HA
 control planes or with UDP traffic. Later rollouts and rollback were not tested
 with a `CiliumClusterwideNetworkPolicy` as the new deny.
 
-#### Pods that later map the name to a lower number
+#### Later rollouts of pods that use a port name
 
 The upper bound for a port name is the highest `endPort` beside that name in any
 `ingress` or `ingressDeny` entry in `policies-before.yaml`, whichever pods the
@@ -1221,7 +1229,8 @@ entry selects.
 
 Before you roll out pods that an `ingressDeny` rule with that name selects, and
 that give the name a number lower than the upper bound, deny the range first. Do
-this whether or not other entries share the name:
+this whether or not other entries share the name, and even if running pods
+already use the same number:
 
 1. For each of those rules, write a new policy in a new file, `later-denies.yaml`.
    Build it as in step 1 of
