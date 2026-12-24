@@ -279,6 +279,9 @@ func newSnapshotRestoreNodeStateCommand() *cobra.Command {
 			if m.Snapshot != "" {
 				fmt.Fprintf(w, "  taken with etcd snapshot: %s\n", m.Snapshot)
 			}
+			if m.SnapshotSHA256 != "" {
+				fmt.Fprintf(w, "  etcd snapshot SHA-256: %s\n", m.SnapshotSHA256)
+			}
 			if m.ExtraConfig != "" {
 				fmt.Fprintf(w, "  cluster config kept outside %s: %s\n", version.ConfDir, m.ExtraConfig)
 			}
@@ -334,11 +337,17 @@ func newSnapshotRestoreNodeStateCommand() *cobra.Command {
 			if m.ConfigPath != "" {
 				config = m.ConfigPath
 			}
+			// Without the CA pin the bundle's writer is unknown, and so is
+			// whose snapshot the digest it states is.
+			pin := ""
+			if m.SnapshotSHA256 != "" && caSHA256 != "" {
+				pin = " --sha256 " + m.SnapshotSHA256
+			}
 			fmt.Fprintf(w, "\nNext, on this machine:\n"+
 				"  1. Start Stratum:        stratum up --config %s\n"+
 				"     If it refuses to start an empty member, every other control plane is gone or powered off,\n"+
 				"     and you mean to rebuild from this one, add --confirm-etcd-quorum-lost for this one start.\n"+
-				"  2. Restore the datastore: stratum snapshot restore <snapshot> --yes\n", shellQuote(config))
+				"  2. Restore the datastore: stratum snapshot restore <snapshot>%s --yes\n", shellQuote(config), pin)
 			return nil
 		},
 	}

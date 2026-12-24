@@ -31,6 +31,8 @@ $K -n default create configmap before-snapshot --from-literal=at=before >/dev/nu
 out=$($W snapshot save --name inttest-restore.db 2>&1) || { fail "snapshot save failed: $out"; done_testing; exit 1; }
 snap=/var/backups/etcd/inttest-restore.db
 if [[ -s $snap ]]; then pass "snapshot saved ($snap)"; else fail "no snapshot at $snap: $out"; fi
+digest=$(sed -n 's/^snapshot SHA-256: \([0-9a-f]*\) .*/\1/p' <<<"$out")
+assert_eq "the save prints the snapshot's SHA-256" "$(sha256sum "$snap" | cut -d' ' -f1)" "$digest"
 $K -n default create configmap after-snapshot --from-literal=at=after >/dev/null
 
 # --- a failed restore rolls back -------------------------------------
@@ -61,8 +63,17 @@ fi
 pass "the control plane is serving again after the failed restore"
 assert_eq "the original data is back (data written after the snapshot survived)" present "$(cm_state after-snapshot)"
 
+# --- another snapshot than the one saved is refused ------------------
+etcd_pid=$(pgrep -x etcd || true)
+if out=$($W snapshot restore /tmp/corrupt.db --sha256 "$digest" --yes 2>&1); then
+  fail "a snapshot with another digest was restored"
+else
+  assert_contains "a snapshot with another digest is refused" "nothing was stopped" "$out"
+fi
+assert_eq "etcd kept running through the refusal" "$etcd_pid" "$(pgrep -x etcd || true)"
+
 # --- a real restore succeeds -----------------------------------------
-if out=$($W snapshot restore "$snap" --yes 2>&1); then
+if out=$($W snapshot restore "$snap" --sha256 "$digest" --yes 2>&1); then
   pass "snapshot restore succeeded"
   assert_contains "the restore says how to remove the pre-restore copy" "stratum snapshot prune-restores --yes" "$out"
 else

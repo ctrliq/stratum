@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
@@ -152,6 +154,42 @@ func snapshotContext(ctx context.Context, w io.Writer, path string) error {
 	return nil
 }
 
+// FileSHA256 is the SHA-256 of the regular file at path, in lowercase hex. It
+// stops when ctx ends: a snapshot can be gigabytes.
+func FileSHA256(ctx context.Context, path string) (string, error) {
+	// O_NONBLOCK so a FIFO with no writer fails the regular-file check
+	// instead of hanging the open.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, ctxReader{ctx, f}); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r ctxReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
 // SaveOptions configures a scheduled/on-demand snapshot with optional S3 offload
 // and retention.
 type SaveOptions struct {
@@ -193,7 +231,9 @@ type SaveOptions struct {
 
 // SaveResult is what one save did, with typed conditions and no raw error text.
 type SaveResult struct {
-	Dir, Path     string
+	Dir, Path string
+	// SHA256 is the snapshot file's digest in lowercase hex; empty when it was not computed.
+	SHA256        string
 	Upload        *UploadResult
 	NodeState     *NodeStateResult
 	PruneWarnings int
@@ -294,8 +334,19 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 		evidence.recordSave(nil)
 	}
 	res.Path = path
+	// Hashed before the upload, from the local file: the digest is what a
+	// restore holds the bucket's copy to, so it must not come from the bucket.
+	var saveErr error
+	switch sum, err := FileSHA256(ctx, path); {
+	case err == nil:
+		res.SHA256 = sum
+		fmt.Fprintf(w, "snapshot SHA-256: %s (%s)\n", sum, name)
+	case ctx.Err() != nil:
+		fmt.Fprintf(w, "  WARN: the save was stopped before the SHA-256 of %s was computed\n", path)
+	default:
+		saveErr = fmt.Errorf("snapshot saved locally (%s) but its SHA-256 could not be computed: %w", path, err)
+	}
 	remote := o.S3
-	var uploadErr error
 	if remote.Enabled() {
 		upload := remote.Upload(ctx, path, name)
 		res.Upload = uploadResult(remote, name, upload)
@@ -305,7 +356,7 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 			evidence.recordUpload(upload)
 		}
 		if upload != nil {
-			uploadErr = fmt.Errorf("snapshot saved locally (%s) but S3 upload failed: %w", path, upload)
+			saveErr = errors.Join(saveErr, fmt.Errorf("snapshot saved locally (%s) but S3 upload failed: %w", path, upload))
 			remote = nil
 		}
 	}
@@ -338,7 +389,7 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 		if evidence != nil {
 			evidence.clearNodeState()
 		}
-		return path, uploadErr
+		return path, saveErr
 	}
 	// A save that was stopped after its snapshot has no bundle, and says so:
 	// returning the snapshot alone would report a backup set that is not one.
@@ -349,9 +400,9 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 			evidence.recordNodeState(stopped)
 		}
 		res.NodeState = stopped.result(NodeStateTarget(o.S3), nsName)
-		return path, errors.Join(uploadErr, NodeStateIncomplete(stopped.err()))
+		return path, errors.Join(saveErr, NodeStateIncomplete(stopped.err()))
 	}
-	ns := saveNodeState(ctx, w, dir, hn, nsName, name, o.NodeState, o.S3, o.Retain)
+	ns := saveNodeState(ctx, w, dir, hn, nsName, name, res.SHA256, o.NodeState, o.S3, o.Retain)
 	for _, perr := range ns.prune {
 		fmt.Fprintf(w, "  WARN: %v\n", perr)
 		if o.PruneWarn != nil {
@@ -367,9 +418,9 @@ func SaveContext(ctx context.Context, w io.Writer, o SaveOptions) (string, error
 	}
 	res.NodeState = ns.result(NodeStateTarget(o.S3), nsName)
 	if nerr := ns.err(); nerr != nil {
-		return path, errors.Join(uploadErr, NodeStateIncomplete(nerr))
+		return path, errors.Join(saveErr, NodeStateIncomplete(nerr))
 	}
-	return path, uploadErr
+	return path, saveErr
 }
 
 // PruneScheduled keeps the newest `keep` of `host`'s scheduled snapshots, locally

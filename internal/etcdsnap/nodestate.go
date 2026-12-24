@@ -128,10 +128,10 @@ type nodeStateResult struct {
 }
 
 // saveNodeState seals the node's state into a bundle beside the snapshot
-// named snapshot, uploads it when remote is a target, and prunes this host's
+// named snapshot, whose digest is snapshotSHA256, uploads it when remote is a target, and prunes this host's
 // older bundles to retain. The plaintext archive exists only in this
 // process's memory.
-func saveNodeState(ctx context.Context, w io.Writer, dir, host, name, snapshot string, ns *NodeState,
+func saveNodeState(ctx context.Context, w io.Writer, dir, host, name, snapshot, snapshotSHA256 string, ns *NodeState,
 	remote *objstore.Target, retain int) nodeStateResult {
 	var res nodeStateResult
 	sub := filepath.Join(dir, NodeStateDir)
@@ -150,6 +150,7 @@ func saveNodeState(ctx context.Context, w io.Writer, dir, host, name, snapshot s
 		KubernetesVersion: version.K8sVersion,
 		CreatedAt:         time.Now().UTC().Truncate(time.Second),
 		Snapshot:          snapshot,
+		SnapshotSHA256:    snapshotSHA256,
 	})
 	release()
 	if err != nil {

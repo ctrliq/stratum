@@ -325,7 +325,8 @@ func TestSnapshotRestoreS3DownloadsToTheConfiguredDir(t *testing.T) {
 
 	cmd := newSnapshotRestoreCommand()
 	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetArgs([]string{"s3://b/x.db", "--yes"})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"s3://b/x.db", "--yes", "--no-sha256"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +355,8 @@ func restoreS3Into(t *testing.T, dir string) (downloaded bool, err error) {
 
 	cmd := newSnapshotRestoreCommand()
 	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetArgs([]string{"s3://b/x.db", "--yes"})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"s3://b/x.db", "--yes", "--no-sha256"})
 	err = cmd.Execute()
 	return downloaded, err
 }
@@ -510,7 +512,8 @@ func TestSnapshotRestoreS3RefusesAnotherBucketOrPrefix(t *testing.T) {
 
 			cmd := newSnapshotRestoreCommand()
 			cmd.SetOut(&bytes.Buffer{})
-			cmd.SetArgs([]string{tc.src, "--yes"})
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs([]string{tc.src, "--yes", "--no-sha256"})
 			err := cmd.Execute()
 			if len(tc.wantErr) == 0 {
 				if err != nil || gotKey != tc.wantKey || !restored {

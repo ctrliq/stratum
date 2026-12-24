@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,7 @@ var (
 	loadSnapshotConfig = cluster.LoadSnapshotConfig
 	saveSnapshot       = etcdsnap.SaveContext
 	s3Download         = (*objstore.Target).Download
+	s3DownloadSHA256   = (*objstore.Target).DownloadSHA256
 )
 
 func newSnapshotSaveCommand() *cobra.Command {
@@ -189,8 +191,9 @@ type snapshotSaveJSON struct {
 }
 
 type snapshotSaveSnapshotJSON struct {
-	Path string `json:"path"`
-	Name string `json:"name"`
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 type snapshotSaveUploadJSON struct {
@@ -250,7 +253,7 @@ func snapshotSaveDocument(dir string, res *etcdsnap.SaveResult, noNodeState bool
 		doc.Dir = res.Dir
 	}
 	if res.Path != "" {
-		doc.Snapshot = &snapshotSaveSnapshotJSON{Path: res.Path, Name: filepath.Base(res.Path)}
+		doc.Snapshot = &snapshotSaveSnapshotJSON{Path: res.Path, Name: filepath.Base(res.Path), SHA256: res.SHA256}
 	}
 	if res.Upload != nil {
 		doc.Uploads = append(doc.Uploads, snapshotSaveUpload("snapshot", res.Upload))
@@ -527,8 +530,19 @@ func s3RestoreName(src string, t *objstore.Target) (string, error) {
 	return name, nil
 }
 
+// parseSnapshotSHA256 returns s, the digest a snapshot save prints or its
+// sha256:<hex> form, as lowercase hex.
+func parseSnapshotSHA256(s string) (string, error) {
+	digest := strings.ToLower(strings.TrimPrefix(s, "sha256:"))
+	if b, err := hex.DecodeString(digest); err != nil || len(b) != 32 {
+		return "", fmt.Errorf("--sha256 %q is not a SHA-256 digest: want the 64 hex digits `stratum snapshot save` printed", s)
+	}
+	return digest, nil
+}
+
 func newSnapshotRestoreCommand() *cobra.Command {
-	var yes bool
+	var yes, noSHA256 bool
+	var wantSHA256 string
 	cmd := &cobra.Command{
 		Use:   "restore <NAME|FILE|s3://bucket/key>",
 		Short: "Restore etcd from a snapshot on this seed node",
@@ -536,6 +550,13 @@ func newSnapshotRestoreCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !yes {
 				return fmt.Errorf("stratum snapshot restore is disruptive (resets etcd on this seed node); re-run with --yes")
+			}
+			// Changed, not non-empty: --sha256 "$UNSET" must not drop the check.
+			if cmd.Flags().Changed("sha256") {
+				var err error
+				if wantSHA256, err = parseSnapshotSHA256(wantSHA256); err != nil {
+					return err
+				}
 			}
 			src := args[0]
 			local, err := resolveSnapshotArg(src)
@@ -557,6 +578,13 @@ func newSnapshotRestoreCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				// Whoever can write the bucket chooses what this downloads, and
+				// the restored datastore decides who is cluster-admin.
+				if wantSHA256 == "" && !noSHA256 {
+					return fmt.Errorf("pass --sha256 with the digest `stratum snapshot save` printed for %s, so an object "+
+						"replaced in the bucket is refused. If you have no record of it and trust everyone who can write "+
+						"the bucket, pass --no-sha256 instead. Nothing was downloaded or stopped", name)
+				}
 				dir := snapshotDir()
 				root, err := openSnapshotDir(dir)
 				if err != nil {
@@ -568,8 +596,23 @@ func newSnapshotRestoreCommand() *cobra.Command {
 				}
 				local = filepath.Join(dir, name)
 				fmt.Printf("downloading %s -> %s\n", src, local)
-				if err := s3Download(t, context.Background(), root, name); err != nil {
-					return err
+				if wantSHA256 != "" {
+					if err := s3DownloadSHA256(t, context.Background(), root, name, wantSHA256); err != nil {
+						return fmt.Errorf("%w (nothing was stopped)", err)
+					}
+				} else {
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: --no-sha256: %s is restored without checking that it is the snapshot that was saved\n", src)
+					if err := s3Download(t, context.Background(), root, name); err != nil {
+						return err
+					}
+				}
+			} else if wantSHA256 != "" {
+				got, err := etcdsnap.FileSHA256(context.Background(), local)
+				if err != nil {
+					return fmt.Errorf("check the snapshot's SHA-256: %w (nothing was stopped)", err)
+				}
+				if got != wantSHA256 {
+					return fmt.Errorf("snapshot %s has SHA-256 %s, not the --sha256 given (nothing was stopped)", local, got)
 				}
 			}
 			if err := restoreLocalSeed(os.Stdout, local); err != nil {
@@ -583,6 +626,9 @@ func newSnapshotRestoreCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "proceed (restore stops apiserver+etcd and resets etcd to a new single-member cluster)")
+	cmd.Flags().StringVar(&wantSHA256, "sha256", "", "refuse a snapshot that does not have this SHA-256, as printed by snapshot save (required for s3:// unless --no-sha256)")
+	cmd.Flags().BoolVar(&noSHA256, "no-sha256", false, "restore an s3:// snapshot without --sha256, trusting everyone who can write the bucket")
+	cmd.MarkFlagsMutuallyExclusive("sha256", "no-sha256")
 	return cmd
 }
 
