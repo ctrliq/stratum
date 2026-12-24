@@ -162,6 +162,7 @@ func teardownDatapath(w io.Writer, fx *hostEffects) error {
 		{"remove Cilium links", true, func() error { return removeCiliumLinks(fx) }},
 		{"remove Cilium tc filters", true, func() error { return removeCiliumTCFilters(fx) }},
 		{"remove Cilium netfilter chains", true, func() error { return removeCiliumChains(fx) }},
+		{"remove the proxy source-check rule", true, func() error { return removeProxySourceRule(fx) }},
 		{"remove Cilium BPF pins and state", true, func() error { return removeCiliumState(fx) }},
 		{"detach Cilium cgroup programs", true, func() error { return removeCiliumCgroupPrograms(fx) }},
 		{"remove kubepods cgroups", false, func() error { return removeKubepodsCgroups(fx) }},
@@ -694,6 +695,47 @@ func removeCiliumTCFilters(fx *hostEffects) error {
 					}
 					errs = append(errs, err)
 				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// proxySourceRule matches, in `ip rule show` output, the policy rule the
+// Cilium agent's proxy-source-check init container adds.
+var proxySourceRule = regexp.MustCompile(`^8:\s+from all fwmark 0x200/0xf00 iif lo lookup main\s*$`)
+
+// noIPv6Family is what ip prints when the kernel has no IPv6.
+const noIPv6Family = "Address family not supported by protocol"
+
+// removeProxySourceRule deletes the rule proxySourceRule matches, for IPv4
+// and IPv6. A kernel without IPv6 refuses to list IPv6 rules with
+// noIPv6Family and so has none; any other listing failure is reported.
+func removeProxySourceRule(fx *hostEffects) error {
+	if fx.runCmd == nil {
+		return unsetEffect("runCmd")
+	}
+	var errs []error
+	for _, family := range []string{"-4", "-6"} {
+		out, err := fx.runCmd("", "ip", family, "rule", "show")
+		if err != nil {
+			if errors.Is(err, errCommandTimeout) {
+				return errors.Join(append(errs, err)...)
+			}
+			if family != "-6" || !strings.Contains(err.Error(), noIPv6Family) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			if !proxySourceRule.MatchString(line) {
+				continue
+			}
+			if _, err := fx.runCmd("", "ip", family, "rule", "del", "priority", "8", "iif", "lo", "fwmark", "0x200/0xf00", "lookup", "main"); err != nil {
+				if errors.Is(err, errCommandTimeout) {
+					return errors.Join(append(errs, err)...)
+				}
+				errs = append(errs, err)
 			}
 		}
 	}

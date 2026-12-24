@@ -341,6 +341,81 @@ func TestRemoveCiliumLinksReportsALinkThatStays(t *testing.T) {
 	}
 }
 
+func TestRemoveProxySourceRule(t *testing.T) {
+	fx := &hostEffects{}
+	rules := map[string][]string{
+		"-4": {"8:\tfrom all fwmark 0x200/0xf00 iif lo lookup main", "8:\tfrom all fwmark 0x300/0xf00 iif lo lookup main", "9:\tfrom all fwmark 0x200/0xf00 lookup 2004", "100:\tfrom all lookup local", "32766:\tfrom all lookup main"},
+		"-6": {"8:\tfrom all fwmark 0x200/0xf00 iif lo lookup main", "32766:\tfrom all lookup main"},
+	}
+	var calls []string
+	fx.runCmd = func(_, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		family := args[0]
+		switch args[2] {
+		case "show":
+			return []byte(strings.Join(rules[family], "\n") + "\n"), nil
+		case "del":
+			rules[family] = slices.DeleteFunc(rules[family], proxySourceRule.MatchString)
+		}
+		return nil, nil
+	}
+
+	if err := removeProxySourceRule(fx); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"ip -4 rule show",
+		"ip -4 rule del priority 8 iif lo fwmark 0x200/0xf00 lookup main",
+		"ip -6 rule show",
+		"ip -6 rule del priority 8 iif lo fwmark 0x200/0xf00 lookup main",
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls = %q, want %q", calls, want)
+	}
+	if got := len(rules["-4"]); got != 4 {
+		t.Errorf("IPv4 rules left = %q, want every rule but the proxy source-check one", rules["-4"])
+	}
+
+	calls = nil
+	if err := removeProxySourceRule(fx); err != nil || len(calls) != 2 {
+		t.Errorf("second run = %v, calls %q; want only the two listings", err, calls)
+	}
+}
+
+func TestRemoveProxySourceRuleWithoutIPv6(t *testing.T) {
+	fx := &hostEffects{}
+	fx.runCmd = func(_, _ string, args ...string) ([]byte, error) {
+		if args[0] == "-6" {
+			return nil, errors.New("RTNETLINK answers: Address family not supported by protocol")
+		}
+		return []byte("100:\tfrom all lookup local\n"), nil
+	}
+	if err := removeProxySourceRule(fx); err != nil {
+		t.Errorf("err = %v, want none on a kernel without IPv6", err)
+	}
+}
+
+func TestRemoveProxySourceRuleReportsAFailedIPv6Listing(t *testing.T) {
+	fx := &hostEffects{}
+	fx.runCmd = func(_, _ string, args ...string) ([]byte, error) {
+		if args[0] == "-6" {
+			return nil, errors.New("Operation not permitted")
+		}
+		return []byte("100:\tfrom all lookup local\n"), nil
+	}
+	if err := removeProxySourceRule(fx); err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
+		t.Fatalf("err = %v, want the failed IPv6 listing", err)
+	}
+}
+
+func TestRemoveProxySourceRuleReportsAFailedListing(t *testing.T) {
+	fx := &hostEffects{}
+	fx.runCmd = func(string, string, ...string) ([]byte, error) { return nil, errors.New("Operation not permitted") }
+	if err := removeProxySourceRule(fx); err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
+		t.Fatalf("err = %v, want the failed IPv4 listing", err)
+	}
+}
+
 func TestRemoveCiliumChains(t *testing.T) {
 	fx := &hostEffects{}
 	newDatapathHost(t, fx)
@@ -1146,6 +1221,7 @@ func TestTeardownDatapathOrder(t *testing.T) {
 	tcFilter := "filter protocol all pref 1 bpf chain 0 handle 0x1 cil_from_netdev-eth0 direct-action\n"
 	cgroupProgs := "ID       AttachType      AttachFlags     Name\n77       connect4        multi           cil_sock4_conne\n"
 	sliceUp := true
+	rule4 := "8:\tfrom all fwmark 0x200/0xf00 iif lo lookup main\n"
 	fx.runCmd = func(stdin, name string, args ...string) ([]byte, error) {
 		call := strings.TrimSpace(name + " " + strings.Join(args, " "))
 		h.calls = append(h.calls, call)
@@ -1157,6 +1233,15 @@ func TestTeardownDatapathOrder(t *testing.T) {
 				dumps["iptables-save"] = ""
 			}
 		case "ip":
+			if args[1] == "rule" {
+				if args[0] == "-4" && args[2] == "show" {
+					return []byte(rule4), nil
+				}
+				if args[2] == "del" {
+					rule4 = ""
+				}
+				return nil, nil
+			}
 			_ = os.Remove(h.path("sys/class/net/" + args[2]))
 		case "systemctl":
 			if args[0] == "is-active" {
@@ -1191,6 +1276,7 @@ func TestTeardownDatapathOrder(t *testing.T) {
 		"ip link delete cilium_host",
 		"tc filter del dev eth0 ingress protocol all chain 0 pref 1 handle 0x1 bpf",
 		"iptables -w 5 -t filter -F CILIUM_INPUT",
+		"ip -4 rule del priority 8 iif lo fwmark 0x200/0xf00 lookup main",
 		"bpftool cgroup detach " + h.path("sys/fs/cgroup") + " connect4 id 77",
 		"systemctl stop kubepods.slice", // after the cgroups are gone, before the daemon-reload Run does later
 	}
@@ -1214,7 +1300,7 @@ func TestTeardownDatapathOrder(t *testing.T) {
 	}
 	// The only commands a clean node sees are the read-only dumps.
 	for _, c := range h.calls {
-		if !strings.HasSuffix(strings.Fields(c)[0], "-save") && !strings.HasPrefix(c, "tc filter show") && !strings.HasPrefix(c, "bpftool cgroup show") && !strings.HasPrefix(c, "systemctl is-active") {
+		if !strings.HasSuffix(strings.Fields(c)[0], "-save") && !strings.HasPrefix(c, "tc filter show") && !strings.HasPrefix(c, "bpftool cgroup show") && !strings.HasPrefix(c, "systemctl is-active") && !strings.HasSuffix(c, " rule show") {
 			t.Errorf("second run ran %q; want a no-op", c)
 		}
 	}
