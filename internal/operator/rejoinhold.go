@@ -55,10 +55,10 @@ func reconcileRejoinHolds(ctx context.Context, cs kubernetes.Interface, now time
 	var approved []rejoin
 	for i := range list.Items {
 		csr := &list.Items[i]
-		if !bootstrapNodeClientCSR(csr) || !csrApproved(csr) || approvedByOperator(csr) || csr.UID == "" {
+		if !k8sutil.IsBootstrapNodeClientCSR(csr) || !k8sutil.CSRApproved(csr) || approvedByOperator(csr) || csr.UID == "" {
 			continue
 		}
-		if name, named := requestedNodeName(csr); named {
+		if name, named := k8sutil.CSRNodeName(csr); named {
 			approved = append(approved, rejoin{csr, name})
 		}
 	}
@@ -91,7 +91,7 @@ func approvedByOperator(csr *certv1.CertificateSigningRequest) bool {
 // rejoinHolds lists, for every claimed node name, the CSR UIDs its claim
 // records a rejoin hold for. A name with a claim and no hold maps to nothing.
 func rejoinHolds(ctx context.Context, cs kubernetes.Interface) (map[string][]string, error) {
-	list, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).List(ctx, metav1.ListOptions{LabelSelector: nodeClientClaimLabel + "=true"})
+	list, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).List(ctx, metav1.ListOptions{LabelSelector: k8sutil.NodeClaimLabel + "=true"})
 	if err != nil {
 		return nil, err
 	}
@@ -128,11 +128,11 @@ func holdRejoined(ctx context.Context, cs kubernetes.Interface, csr *certv1.Cert
 	if !n.CreationTimestamp.Before(&csr.CreationTimestamp) {
 		return false
 	}
-	// The CSR approver claims every registered name, on its own tick. Until it
+	// The CSR approver claims the name for this CSR, on its own tick. Until it
 	// has, the claim is made here as it makes it, so the hold has its record
 	// and does not wait for that pass.
 	if !claimed {
-		if _, err := reserveNodeClaim(ctx, cs, name, registeredNodeOwner(n), name); err != nil {
+		if _, err := reserveNodeClientName(ctx, cs, csr, name); err != nil {
 			log.Printf("stratum-operator: rejoin holds: claim registered node %s (CSR %s): %v", name, csr.Name, err)
 			return false
 		}

@@ -11,6 +11,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	certv1 "k8s.io/api/certificates/v1"
@@ -24,7 +25,6 @@ import (
 
 const (
 	bootstrapUserPrefix = "system:bootstrap:"
-	bootstrappersGroup  = "system:bootstrappers"
 	nodeUserPrefix      = "system:node:"
 	nodesGroup          = "system:nodes"
 )
@@ -60,12 +60,12 @@ func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, no
 	var undecided []*certv1.CertificateSigningRequest
 	for i := range list.Items {
 		csr := &list.Items[i]
-		if !bootstrapNodeClientCSR(csr) {
+		if !k8sutil.IsBootstrapNodeClientCSR(csr) {
 			continue
 		}
-		name, named := requestedNodeName(csr)
+		name, named := k8sutil.CSRNodeName(csr)
 		if csrDecided(csr) {
-			if !csrApproved(csr) || !named {
+			if !k8sutil.CSRApproved(csr) || !named {
 				continue
 			}
 			if err := p.holdApproved(ctx, csr, name); err != nil {
@@ -80,8 +80,12 @@ func reconcileNodeClientCSRs(parent context.Context, cs kubernetes.Interface, no
 			p.claims[name]++
 		}
 	}
+	if err := p.claimRegistered(ctx); err != nil {
+		log.Printf("stratum-operator: node-client approval pass: %v", err)
+		return
+	}
 	for _, csr := range undecided {
-		name, _ := requestedNodeName(csr)
+		name, _ := k8sutil.CSRNodeName(csr)
 		verdict, reason, code := p.verdict(ctx, csr)
 		if verdict == approve {
 			owned, err := reserveNodeClientName(ctx, cs, csr, name)
@@ -112,6 +116,7 @@ type nodeClientPass struct {
 	cs         kubernetes.Interface
 	now        time.Time
 	claims     map[string]int
+	nodes      []corev1.Node
 	registered map[string]bool
 	owners     map[string]string
 	tokens     map[string]tokenVerdict
@@ -122,8 +127,7 @@ type tokenVerdict struct {
 	reason  string
 }
 
-// newNodeClientPass reads the Nodes and the claims, and claims every
-// registered Node's name that holds none yet.
+// newNodeClientPass reads the Nodes and the claims.
 func newNodeClientPass(ctx context.Context, cs kubernetes.Interface, now time.Time) (*nodeClientPass, error) {
 	nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -133,33 +137,64 @@ func newNodeClientPass(ctx context.Context, cs kubernetes.Interface, now time.Ti
 	if err != nil {
 		return nil, fmt.Errorf("list node-name claims: %w", err)
 	}
-	p := &nodeClientPass{cs: cs, now: now, claims: map[string]int{}, registered: map[string]bool{},
+	p := &nodeClientPass{cs: cs, now: now, nodes: nodes.Items, claims: map[string]int{}, registered: map[string]bool{},
 		owners: owners, tokens: map[string]tokenVerdict{}}
 	for i := range nodes.Items {
-		n := &nodes.Items[i]
-		p.registered[n.Name] = true
-		if _, ok := owners[n.Name]; ok {
-			continue
-		}
-		if _, err := reserveNodeClaim(ctx, cs, n.Name, registeredNodeOwner(n), n.Name); err != nil {
-			return nil, fmt.Errorf("claim registered node %s: %w", n.Name, err)
-		}
-		owners[n.Name] = registeredNodeOwner(n)
+		p.registered[nodes.Items[i].Name] = true
 	}
 	return p, nil
 }
 
-// holdApproved records the claim of an approved bootstrap CSR whose name holds
-// none: one approved before claims existed, or one an administrator approved
-// after deleting the old claim.
+// tokenHeldWarned holds the claims already warned about, so each is logged once.
+var tokenHeldWarned sync.Map
+
+// claimRegistered claims every registered Node's name that holds none yet, and
+// warns of a control plane whose name a join token's certificate holds. It runs
+// after holdApproved, so a Node that registered with a join token's certificate
+// is claimed for that certificate and not as a node of its own.
+func (p *nodeClientPass) claimRegistered(ctx context.Context) error {
+	for i := range p.nodes {
+		n := &p.nodes[i]
+		owner, ok := p.owners[n.Name]
+		if !ok {
+			owner = registeredNodeOwner(n)
+			if _, err := reserveNodeClaim(ctx, p.cs, n.Name, owner, n.Name); err != nil {
+				return fmt.Errorf("claim registered node %s: %w", n.Name, err)
+			}
+			p.owners[n.Name] = owner
+		}
+		if n.Labels[k8sutil.ControlPlaneLabel] != "true" || !k8sutil.NodeClaimHeldByToken(owner) {
+			continue
+		}
+		if _, warned := tokenHeldWarned.LoadOrStore(n.Name+" "+owner, true); !warned {
+			log.Printf("stratum-operator: WARN: node %s is a control plane, but a client certificate issued to a join token holds its name "+
+				"(ConfigMap kube-system/%s): whoever has that certificate can act as this control plane, and its kubelet-serving "+
+				"requests stay pending", n.Name, nodeClientClaimName(n.Name))
+		}
+	}
+	return nil
+}
+
+// holdApproved records an approved bootstrap CSR as the owner of its node
+// name when no certificate a join token was given holds it yet: one approved
+// before claims existed, one an administrator approved after deleting the old
+// claim, or one approved by hand for a name claimed without a token.
 func (p *nodeClientPass) holdApproved(ctx context.Context, csr *certv1.CertificateSigningRequest, name string) error {
-	if _, ok := p.owners[name]; ok {
+	owner, ok := p.owners[name]
+	if ok && k8sutil.NodeClaimHeldByToken(owner) {
 		return nil
 	}
-	if _, err := reserveNodeClientName(ctx, p.cs, csr, name); err != nil {
+	hold := reserveNodeClientName
+	if ok {
+		hold = handOverNodeClaim
+	}
+	held, err := hold(ctx, p.cs, csr, name)
+	if err != nil {
 		return err
 	}
-	p.owners[name] = string(csr.UID)
+	if held {
+		p.owners[name] = string(csr.UID)
+	}
 	return nil
 }
 
@@ -187,34 +222,14 @@ func recordNodeClientPending(ctx context.Context, cs kubernetes.Interface, csr *
 	}
 }
 
-func csrApproved(csr *certv1.CertificateSigningRequest) bool {
-	for _, c := range csr.Status.Conditions {
-		if c.Type == certv1.CertificateDenied || c.Type == certv1.CertificateFailed {
-			return false
-		}
-	}
+// csrApprovedAt is when the API server recorded the CSR's approval.
+func csrApprovedAt(csr *certv1.CertificateSigningRequest) metav1.Time {
 	for _, c := range csr.Status.Conditions {
 		if c.Type == certv1.CertificateApproved {
-			return true
+			return c.LastTransitionTime
 		}
 	}
-	return false
-}
-
-// bootstrapNodeClientCSR excludes renewals by an existing node, which
-// stratum-csr-renewal leaves to the upstream approver.
-func bootstrapNodeClientCSR(csr *certv1.CertificateSigningRequest) bool {
-	return csr.Spec.SignerName == certv1.KubeAPIServerClientKubeletSignerName &&
-		strings.HasPrefix(csr.Spec.Username, bootstrapUserPrefix) &&
-		slices.Contains(csr.Spec.Groups, bootstrappersGroup)
-}
-
-func requestedNodeName(csr *certv1.CertificateSigningRequest) (string, bool) {
-	req, err := parseCSR(csr)
-	if err != nil || !strings.HasPrefix(req.Subject.CommonName, nodeUserPrefix) {
-		return "", false
-	}
-	return strings.TrimPrefix(req.Subject.CommonName, nodeUserPrefix), true
+	return metav1.Time{}
 }
 
 func parseCSR(csr *certv1.CertificateSigningRequest) (*x509.CertificateRequest, error) {
@@ -261,6 +276,11 @@ func (p *nodeClientPass) verdict(ctx context.Context, csr *certv1.CertificateSig
 	if p.registered[nodeName] {
 		return pending, "node " + nodeName + " is already registered; a join token cannot take over its identity " +
 			"(approve this CSR by hand if it comes from that node being re-provisioned)", k8sutil.NodeClientPendingRegistered
+	}
+	if p.owners[nodeName] == k8sutil.NodeClaimJoinOwner {
+		return pending, "node name " + nodeName + " belongs to a control plane that joined or is joining under it, and a join token " +
+			"cannot take it: give this node another name (once that control plane is gone for good, delete ConfigMap kube-system/" +
+			nodeClientClaimName(nodeName) + " to free the name)", k8sutil.NodeClientPendingHeldByClaim
 	}
 	if owner, ok := p.owners[nodeName]; ok && owner != string(csr.UID) {
 		return pending, "node name " + nodeName + " is held by an earlier certificate (ConfigMap kube-system/" +

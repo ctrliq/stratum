@@ -769,6 +769,10 @@ type joinEffects struct {
 	// (VIPServes): a join with a VIP writes its kubeconfigs against it, so one
 	// that does not serve the cluster refuses the join before the member-add.
 	vipServes func(vip string) error
+	// claimNodeName reserves this node's name against join tokens through the
+	// join server (claimNodeNameForJoin), and refuses with errNameHeldByToken
+	// when a certificate issued to a join token already holds it.
+	claimNodeName func(ctx context.Context, server, node string) error
 	// memberAdd adds this node to the cluster; memberRemove removes it again.
 	memberAdd    func(cpIPs []string, name, peerURL string) (string, error)
 	memberRemove func(cpIPs []string, peerURL string) error
@@ -854,6 +858,7 @@ func productionJoinEffects() joinEffects {
 		probeEtcd:                MemberClientIPsVia,
 		controllerNodeIPs:        controllerNodeIPsForJoin,
 		vipServes:                VIPServes,
+		claimNodeName:            claimNodeNameForJoin,
 		memberAdd:                MemberAdd,
 		memberRemove:             MemberRemove,
 		awaitPeerDial:            awaitPeerDial,
@@ -1725,6 +1730,13 @@ func prepareJoinNodeWithRecovery(ctx context.Context, o JoinOptions, etcdDataDir
 							vip, version.APIServerPort, err, vipBringUpSteps(vip))
 					}
 				}
+				// The last refusal, so a join refused for another reason leaves
+				// no claim. This node's kubelet certificate comes from the
+				// cluster CA on the node itself, so nothing else compares its
+				// name with the ones join tokens were given.
+				if err := fx.claimNodeName(ctx, o.Server, hostname); err != nil {
+					return fmt.Errorf("HA join: %w (nothing was added to etcd)", err)
+				}
 				if err := writeJoinIntent(joinIntent{MemberName: hostname, PeerURL: newPeer, Phase: intentPhasePrepared}); err != nil {
 					return fmt.Errorf("HA join: record the join intent in %s: %w (nothing was added to etcd)",
 						joinIntentPath, err)
@@ -1734,6 +1746,8 @@ func prepareJoinNodeWithRecovery(ctx context.Context, o JoinOptions, etcdDataDir
 				if err := prepareEmptyEtcdDataDir(etcdDataDir); err != nil {
 					return err
 				}
+			} else if err := claimAdoptedNodeName(ctx, fx, o.Server, hostname, memberID); err != nil {
+				return err
 			}
 			st.EtcdInitialCluster = adoptedInitial
 			return nil

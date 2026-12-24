@@ -449,6 +449,11 @@ type recordedJoin struct {
 	vipAddr             string
 	vipAfterKubeconfigs bool
 	intentAtVIP         bool
+	// failClaim is the node-name claim's answer; claimServer and claimNode are
+	// what it was asked, and intentAtClaim whether the intent file existed.
+	failClaim              error
+	claimServer, claimNode string
+	intentAtClaim          bool
 }
 
 // fakeJoinEffects is a joinEffects set that records each call, in order, and
@@ -527,6 +532,12 @@ func fakeJoinEffects(r *recordedJoin) joinEffects {
 			r.vipAfterKubeconfigs = r.kcCalled
 			r.intentAtVIP, _, _ = snapshotIntent()
 			return r.failVIP
+		},
+		claimNodeName: func(_ context.Context, server, node string) error {
+			r.order = append(r.order, "claim node name")
+			r.claimServer, r.claimNode = server, node
+			r.intentAtClaim, _, _ = snapshotIntent()
+			return r.failClaim
 		},
 		memberAdd: func(cpIPs []string, name, peerURL string) (string, error) {
 			r.order = append(r.order, "member-add")
@@ -672,7 +683,7 @@ func TestControlPlaneJoinRunsEffectsInSafetyOrder(t *testing.T) {
 			if tc.cis {
 				want = append(want, "profile configs")
 			}
-			want = append(want, "probe etcd", "controller addresses", "vip check", "runtime configs", "member-add", "peer dial", "save state")
+			want = append(want, "probe etcd", "controller addresses", "vip check", "claim node name", "runtime configs", "member-add", "peer dial", "save state")
 			if !slices.Equal(r.order, want) {
 				t.Fatalf("effects ran in another order:\n got %v\nwant %v", r.order, want)
 			}
@@ -2804,7 +2815,7 @@ func TestJoinSplitsIntoPreparationAndMembershipCommit(t *testing.T) {
 	prepareWant := []string{
 		"stage", "host directories", "prerequisites", "discover", "bootstrap kubeconfig",
 		"clear cilium settings", "download", "trust pod cidrs", "resolve node ip",
-		"issue certificates", "write kubeconfigs", "probe etcd", "controller addresses", "vip check", "runtime configs",
+		"issue certificates", "write kubeconfigs", "probe etcd", "controller addresses", "vip check", "claim node name", "runtime configs",
 	}
 	if !slices.Equal(r.order, prepareWant) {
 		t.Fatalf("preparation ran another order:\n got %v\nwant %v", r.order, prepareWant)
@@ -3410,7 +3421,7 @@ func TestControlPlaneJoinTakesTheMaintenanceFenceAroundTheMemberAdd(t *testing.T
 		want := []string{
 			"stage", "host directories", "prerequisites", "discover", "bootstrap kubeconfig",
 			"clear cilium settings", "download", "trust pod cidrs", "resolve node ip",
-			"issue certificates", "write kubeconfigs", "probe etcd", "controller addresses", "vip check", "runtime configs",
+			"issue certificates", "write kubeconfigs", "probe etcd", "controller addresses", "vip check", "claim node name", "runtime configs",
 			"maintenance fence", "member-add", "peer dial", "save state", "maintenance fence released",
 		}
 		if !slices.Equal(r.order, want) {

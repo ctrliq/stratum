@@ -82,8 +82,9 @@ cluster.
 
 A worker's kubelet then requests its certificates from the cluster. The Stratum
 operator approves a client certificate only for a node name that no other node
-has claimed, and a serving certificate only for addresses the node owns. A
-client certificate request it does not approve stays pending; see
+has claimed, and a serving certificate only for addresses the node owns that
+are not the API server's. A client certificate request it does not approve stays
+pending; see
 [Topologies](../installation/index.md#topologies) for how to read and resolve one.
 
 To add a worker, see [Add a worker](../quick-start/index.md#5-add-a-worker). To

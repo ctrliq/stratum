@@ -55,6 +55,7 @@ func servingCSR(user string, groups []string, usages []certv1.KeyUsage, req []by
 }
 
 func TestServingCSRVerdict(t *testing.T) {
+	useAPIServerCert(t)
 	const node = "stratum-w1"
 	user := "system:node:" + node
 	grp := []string{"system:nodes"}

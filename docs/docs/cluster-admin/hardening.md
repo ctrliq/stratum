@@ -1214,7 +1214,10 @@ restart; a crash immediately after the purge can leave no report.
 Setting `spec.operator: false` stops that node from running the operator on its
 next `stratum up`.
 
-The operator approves kubelet serving certificate requests. A token-joined
+The operator approves kubelet serving certificate requests. It leaves a request
+pending when it asks for a name or address the API server answers on, such as
+`kubernetes`, the in-cluster API address, the VIP or a control plane's address,
+unless the node is a control plane whose name no join token holds. A token-joined
 worker requests one in every profile. Without a running operator, a new worker
 cannot get a serving certificate automatically. Until an administrator approves
 its certificate signing request (CSR), `kubectl logs`, `exec` and `top` fail for
