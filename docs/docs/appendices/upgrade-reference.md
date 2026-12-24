@@ -1255,8 +1255,8 @@ Upgrade only when both of these are true:
 A policy that shows `False` before the upgrade has an edit that Cilium rejected.
 Cilium can still be enforcing the version before that edit, but it stops when the
 upgrade restarts it. The `jq` command reads the edited version, so it can miss
-such a policy. Correct the edit, or apply the earlier version again, until the
-policy shows `True`.
+such a policy. Follow the restoration instructions above for policies that show
+`False`. Then rerun both pre-upgrade checks.
 
 After the upgrade, run `kubectl get cnp,ccnp -A` again to check that Cilium
 accepted every policy.
