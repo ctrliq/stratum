@@ -1054,7 +1054,12 @@ $ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | select(any(.. | objects | 
 Cilium reads a port with a leading zero as octal (`0100` is 64), but this command
 reads it as decimal, so check any such port by hand before you change it.
 
-Before you change any policy, save a copy of all of them:
+If any policy shows `False` under `VALID`, fix it first and wait until it shows
+`True`. Until then, Cilium can still be enforcing an older version that
+`kubectl get` does not show.
+
+Once no policy shows `False`, and before you change any other policy, save a copy
+of all of them:
 
 ```console
 $ kubectl get cnp,ccnp -A -o yaml > policies-before.yaml
