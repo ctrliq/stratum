@@ -1061,10 +1061,11 @@ port under `ingress` or `ingressDeny`, read
 [A named port shared with a deny](#a-named-port-shared-with-a-deny).
 
 Before you remove `endPort` from a named port under `ingress` or `ingressDeny`,
-write its value down, even if you add no numeric entry. If other `ingress` or
-`ingressDeny` entries on the same pods use the name, write down the highest
-`endPort` across all of them. You need this number if pods
-[later map the name to a lower number](#pods-that-later-map-the-name-to-a-lower-number).
+find every `ingressDeny` rule with that name that selects any of the same pods,
+even a rule with no `endPort`. For each one, write down the highest `endPort`
+across all `ingress` and `ingressDeny` entries with that name on the pods the rule
+selects. Do this even if you add no numeric entry. You need this number if pods
+the rule selects [later map the name to a lower number](#pods-that-later-map-the-name-to-a-lower-number).
 
 | Entry to change | Fix | Effect, compared with Cilium v1.20.5 |
 |---|---|---|
@@ -1197,20 +1198,23 @@ two arm64 nodes upgraded from v1.20.5 to v1.20.6 with the new policies in place.
 The check was tested with a lag forced on one node. A gap between healthy agents
 was not reproduced.
 
-These were not tested: rolling back with the new policies in place, a Cilium agent
-restart between the check and step 4, and a later rollout of pods that map the
-name to a lower number.
+The deny steps, here and in the next section, were not tested on amd64, with HA
+control planes or with UDP traffic. Later rollouts and rollback were not tested
+with a `CiliumClusterwideNetworkPolicy` as the new deny.
 
 #### Pods that later map the name to a lower number
 
-Before you roll out pods that map the name to a lower number than every current
-pod does, compare that number with the `endPort` you wrote down. If it is lower, deny
-the range first. Do this whether or not other entries share the name:
+Before you roll out pods that an `ingressDeny` rule with that name selects, and
+that give the name a number lower than the `endPort` you wrote down, deny the range
+first. Do this whether or not other entries share the name:
 
-1. For every `ingressDeny` rule with that name, write a new policy in a new file,
-   `later-denies.yaml`. Build it as in step 1 of
+1. For each of those rules, write a new policy in a new file, `later-denies.yaml`.
+   Build it as in step 1 of
    [A named port shared with a deny](#a-named-port-shared-with-a-deny), but set
-   `port` to the new lowest number and `endPort` to the number you wrote down.
+   `port` to the lowest number that the new pods the rule selects give the name,
+   and `endPort` to the number you wrote down for the rule. The new policy also
+   applies to pods already running that the rule selects, so it can block traffic
+   that works today. Test required connections.
 2. Run `kubectl create -f later-denies.yaml`, then
    `bash check.sh later-denies.yaml` with the script from that section.
 3. Roll out the pods only after the last line is `SAFE to remove endPort` and
