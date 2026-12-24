@@ -98,7 +98,7 @@ func newSnapshotSaveCommand() *cobra.Command {
 			// Background for every stratum invocation, so on the raw command
 			// context a first Ctrl-C killed the etcdctl run mid-snapshot. On
 			// this context the first signal stops the save at its next step
-			// boundary (the etcdctl run, then the S3 upload) and a second
+			// boundary (the etcdctl run, the digest, then the S3 upload) and a second
 			// kills, the same contract the scheduled loop and the MCP tool run
 			// under. A signal-asked stop exits 0; the partial snapshot the
 			// etcdctl run leaves is the shape the scheduled loop already
