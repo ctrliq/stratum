@@ -69,6 +69,14 @@ without them. Stratum itself sets none, so nothing changes for its own builds.
 See
 [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers).
 
+Pods now run under a gVisor runtime handler, on nodes with SELinux on or off.
+Before, they never started. Stratum runs `runsc` through gVisor's own shim and
+removes the SELinux label from gVisor pods only, so SELinux does not confine
+them. The handler needs the whole gVisor release in one directory. Until it is
+there, a node that already declares `runsc` loses the handler's label at its
+next start, and `stratum runtime apply` restores it once it is. See
+[gVisor](../runtime/index.md#gvisor).
+
 On a control plane where firewalld runs, `stratum up` now prints a
 `WARN: firewalld:` line that names each interface, other than the one that
 holds the node IP, whose zone admits the API server port `6443/tcp` from any

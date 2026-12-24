@@ -30,6 +30,7 @@ page that explains them.
 | `/var/lib/stratum/pki/` | certificates and keys, and any secret the node's profile shares between control planes |
 | `/var/lib/stratum/config/node.yaml` | the persisted NodeState |
 | `/var/lib/stratum/config/containerd.d/stratum-runtime.toml` | the containerd drop-in declaring the node's runtime handlers, when it has any; see [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
+| `/var/lib/stratum/config/containerd.d/gvisor-*/` | the script and shim configuration of each gVisor handler, kept after the handler changes because running pods use them; see [gVisor](../runtime/index.md#gvisor) |
 | `/var/lib/stratum/config/manifests/*.yaml` | the rendered control-plane static pod manifests; see [Overview](../overview/index.md) |
 | `/var/lib/stratum/kubeconfig/admin.conf` | the admin kubeconfig, on control planes; revocable, see [admin.conf and super-admin.conf](../cluster-admin/hardening.md#adminconf-and-super-adminconf) |
 | `/var/lib/stratum/kubeconfig/super-admin.conf` | the `system:masters` kubeconfig Stratum itself uses, on control planes |

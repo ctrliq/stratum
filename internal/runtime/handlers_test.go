@@ -22,12 +22,22 @@ func redirectRuntimeConfD(t *testing.T) string {
 	return version.ContainerdRuntimeConfD
 }
 
-// fakeBinary writes an executable file standing in for a handler's runtime.
+// fakeBinary writes an executable file standing in for a handler's runtime,
+// with the files a gVisor release keeps beside runsc.
 func fakeBinary(t *testing.T, name string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
+	files := []string{p}
+	if isGVisor(p) {
+		files = append(append(files, gvisorShim(p)), gvisorHelpers(p)...)
+	}
+	for _, f := range files {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return p
 }
@@ -52,12 +62,13 @@ func TestRenderHandlersGolden(t *testing.T) {
   cdi_spec_dirs = ['/etc/cdi', '/var/run/cdi']
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.gvisor]
-  runtime_type = 'io.containerd.runc.v2'
+  runtime_type = 'io.containerd.runsc.v1'
+  runtime_path = '/usr/local/bin/containerd-shim-runsc-v1'
   sandboxer = 'podsandbox'
 
   [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.gvisor.options]
-    BinaryName = '/usr/local/bin/runsc'
-    SystemdCgroup = ` + tc.systemd + `
+    TypeUrl = 'io.containerd.runsc.v1.options'
+    ConfigPath = '` + newGVisorFiles("/usr/local/bin/runsc", tc.cgroup).config + `'
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.nvidia]
   runtime_type = 'io.containerd.runc.v2'
@@ -82,7 +93,7 @@ func TestRenderHandlersGolden(t *testing.T) {
 // path or cgroup driver from reaching disk. Each mutation of a correct render
 // must fail it.
 func TestVerifyHandlersCatchesADriftedRender(t *testing.T) {
-	handlers := map[string]string{"nvidia": "/usr/bin/nvidia-container-runtime"}
+	handlers := map[string]string{"nvidia": "/usr/bin/nvidia-container-runtime", "gvisor": "/usr/local/bin/runsc"}
 	good := renderHandlers(handlers, "systemd")
 	for name, mutate := range map[string]func(string) string{
 		"table path": func(s string) string { return strings.ReplaceAll(s, ".containerd.runtimes.", ".runtimes.") },
@@ -97,6 +108,17 @@ func TestVerifyHandlersCatchesADriftedRender(t *testing.T) {
 		"sandboxer":      func(s string) string { return strings.ReplaceAll(s, "sandboxer = 'podsandbox'", "sandboxer = ''") },
 		"unparseable":    func(s string) string { return s + "\n[broken\n" },
 		"options nested": func(s string) string { return strings.ReplaceAll(s, ".nvidia.options]", ".nvidia.options.extra]") },
+		"gvisor shim": func(s string) string {
+			return strings.ReplaceAll(s, "'io.containerd.runsc.v1'", "'io.containerd.runc.v2'")
+		},
+		"gvisor path": func(s string) string {
+			return strings.ReplaceAll(s, "runtime_path = '/usr/local", "runtime_path = '/usr")
+		},
+		"gvisor options": func(s string) string { return strings.ReplaceAll(s, "runsc.v1.options", "runc.v1.options") },
+		"gvisor config":  func(s string) string { return strings.ReplaceAll(s, "shim.toml", "other.toml") },
+		"gvisor sandboxer": func(s string) string {
+			return strings.Replace(s, "sandboxer = 'podsandbox'", "sandboxer = ''", 1)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := verifyHandlers(mutate(good), handlers, "systemd"); err == nil {

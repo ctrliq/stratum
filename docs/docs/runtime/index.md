@@ -202,6 +202,7 @@ It exits 1 when the file does not match the handlers the node saved, when the
 running containerd has not loaded one of them or has not restarted since the
 file last changed, which leaves a handler whose binary changed on its old binary, when a
 handler's binary is missing,
+when a file Stratum wrote for a [gVisor](#gvisor) handler is missing or changed,
 when containerd's configuration does not import the file, when another file in
 `/etc/containerd/conf.d` does not parse, which containerd refuses to start with,
 or, on a control plane, when its configuration file declares other handlers than
@@ -223,6 +224,44 @@ node's handler labels. It refuses, and restarts nothing, when a file in
 
 [GPUs](../cluster-admin/gpus.md) walks through the `nvidia` handler from the
 configuration file to a pod that runs `nvidia-smi`.
+
+### gVisor
+
+Install [gVisor](https://gvisor.dev/docs/user_guide/install/)
+`release-20261019.0` or later, and keep `runsc`, `containerd-shim-runsc-v1` and
+the `gvisor-bin` directory together in one directory. Then declare `runsc` by
+its path in that directory, not through a link elsewhere:
+
+```yaml
+spec:
+  node:
+    runtimeHandlers:
+      gvisor: /usr/local/bin/runsc
+```
+
+A pod selects it through a
+[RuntimeClass](../installation/configuration.md#runtimeclasses).
+
+Stratum recognizes gVisor by the binary's file name, which must start with
+`runsc`. The handler can have any name. Stratum runs it through gVisor's own
+containerd shim, and writes the shim's configuration and a small script to a
+`gvisor-*` directory beside `stratum-runtime.toml`. containerd gives every
+container an SELinux label on a labelled node, and gVisor refuses one, so the
+script removes it before it runs `runsc`. Other handlers keep their labels. For
+what this means on an SELinux host, see
+[Containers](../installation/configuration.md#containers).
+
+A handler counts as missing its binary while the shim, or `gvisor_sentry`,
+`gvisor-sentry-prewarmer` or `gvisor-proc-umounter` in `gvisor-bin`, is not
+beside `runsc`: a worker join and `stratum runtime apply` refuse it, and
+`stratum runtime check` exits 1. None of them changes the label of a node that
+already has it, so new gVisor pods can still be scheduled there. The node loses
+the label at its next start or when you run `stratum runtime restart`. Once the
+files are there, run `stratum runtime apply` to restore the label.
+
+gVisor's shim also reads `/run/containerd/runsc/config.toml`, or else
+`/etc/containerd/runsc/config.toml`, if the host has one. Its `grouping` and
+`enable_hibernate_server` settings then apply to Stratum's gVisor pods too.
 
 ## A containerd Stratum did not start
 

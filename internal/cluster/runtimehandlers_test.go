@@ -377,6 +377,43 @@ func TestNodeLabelsFollowOnlyTheHandlersContainerdLoaded(t *testing.T) {
 	}
 }
 
+// A node whose runsc lacks its shim, or the files Stratum writes for it, cannot
+// run a gVisor pod, so its label must not draw one.
+func TestNodeLabelsLeaveOutAGVisorHandlerThatCannotStart(t *testing.T) {
+	release := []string{"runsc", "containerd-shim-runsc-v1", "gvisor-bin/gvisor_sentry", "gvisor-bin/gvisor-sentry-prewarmer", "gvisor-bin/gvisor-proc-umounter"}
+	t.Run("no shim", func(t *testing.T) { labelsLeaveOutGVisor(t, release[:1]) })
+	t.Run("no generated files", func(t *testing.T) { labelsLeaveOutGVisor(t, release) })
+}
+
+func labelsLeaveOutGVisor(t *testing.T, files []string) {
+	t.Helper()
+	runtimeApplyHost(t, &NodeState{Role: "worker", Hostname: "w1"})
+	redirectVar(t, &version.ContainerdRuntimeConfD, filepath.Join(t.TempDir(), "stratum-runtime.toml"))
+	root := t.TempDir()
+	for _, f := range files {
+		p := filepath.Join(root, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runsc := filepath.Join(root, "runsc")
+	var labelled []string
+	reconcileOwnNodeLabels = func(_ context.Context, _ string, _ map[string]string, handlers, _ []string) error {
+		labelled = handlers
+		return nil
+	}
+	st := &NodeState{Hostname: "w1", RuntimeHandlers: map[string]string{"gvisor": runsc, "kata": executable(t)}}
+	if err := reconcileNodeLabels(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(labelled, []string{"kata"}) {
+		t.Errorf("labelled for %v, want only [kata]", labelled)
+	}
+}
+
 // Two applies at once could save one handler set and leave containerd and
 // the labels on the other, so an apply or a restart refuses while another
 // node operation holds the maintenance lock, before it reads or writes

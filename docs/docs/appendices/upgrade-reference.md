@@ -738,7 +738,7 @@ start of the new build does two things:
    containers keep running, with the labels they started with.
 
 From then on, every new pod runs as `container_t` with its own categories,
-unless it is privileged (see [Containers](../installation/configuration.md#containers)).
+unless it is privileged or runs under gVisor (see [Containers](../installation/configuration.md#containers)).
 A container process started before then shows a label without categories, such
 as `system_u:system_r:spc_t:s0`, in `ps -eZ`.
 

@@ -453,6 +453,10 @@ func checkDropIn(r *HandlerReport, saved map[string]string) {
 	case string(got) != renderHandlers(saved, CgroupDriver()):
 		r.add(SeverityError, "%s does not match the runtime handlers this node saved; run `stratum runtime apply`", path)
 	default:
+		if err := eachGVisor(saved, CgroupDriver(), gvisorFiles.check); err != nil {
+			r.add(SeverityError, "%v; run `stratum runtime apply` to write it", err)
+			return
+		}
 		r.add(SeverityOK, "%s declares %s", path, strings.Join(slices.Sorted(maps.Keys(saved)), ", "))
 	}
 }
