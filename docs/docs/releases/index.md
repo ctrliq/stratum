@@ -119,6 +119,15 @@ The policy does not remove a label a node already set on itself. See
 [Control-plane labels](../cluster-admin/hardening.md#control-plane-labels) to
 check for one.
 
+The Cilium agent can now write only its own Leases, `cilium-l2announce-*` in
+`kube-system`. The agent's token is on every worker, and its ClusterRole lets it
+write any Lease. So root on a worker could take the VIP away, take or delete the
+maintenance fence of an upgrade or a CA rotation, and take over the control
+plane's leader elections. The new ValidatingAdmissionPolicy
+`stratum-cilium-agent-leases`, which every control plane puts in place, refuses
+those writes. L2 announcements work as before. See
+[The Cilium agent's Leases](../cluster-admin/hardening.md#the-cilium-agents-leases).
+
 `stratum node hold`, `stratum node release`, `stratum token create` and
 `stratum token list` act as the person who runs them, through `--kubeconfig`,
 else `KUBECONFIG`, else `~/.kube/config`, else the control plane's
