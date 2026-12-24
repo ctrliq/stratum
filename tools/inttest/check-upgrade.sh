@@ -9,7 +9,8 @@
 # recovering a node whose kubelet is crash-looping, then sticking across a
 # supervisor restart. Also that the upgrade records in its backup set the
 # engine release of the stratum it backed up, and that the rollback is refused
-# while the config sets a key no release reads, and goes through without it.
+# while the config sets a key the restored build does not read, and goes through
+# without it.
 #
 # The "newer" upgrade binary is manufactured from /dist/stratum itself: a
 # same-length patch of the stamped K8sVersion in the ELF (which also bumps the
@@ -321,8 +322,8 @@ fi
 
 # The config is strict, so a control plane is not rolled back onto a stratum
 # that does not read a key its config sets: it would never start again.
-# spec.vip.bgp is the one such key and no release reads it yet, so the rollback
-# is refused whatever the set restores, before anything is restored. The block
+# spec.vip.bgp is such a key, and the build the set restores does not read it
+# (it is no release, or one before the key's Since), so the rollback is refused, before anything is restored. The block
 # is the smallest one that loads: a local ASN and one peer, no VIP address.
 # This cluster started with no --config, so it restarts on the default path,
 # which nothing reads again until the supervisor is next started: the file is
@@ -342,7 +343,7 @@ if out=$("$STRATUM" rollback --soak 5 2>&1); then
 fi
 rm -f "$CONFIG"
 assert_contains "the refusal names the config" "--config $CONFIG" "$out"
-assert_contains "the refusal names the key and what reads it" "sets spec.vip.bgp (read by no release yet)" "$out"
+assert_contains "the refusal names the key and what reads it" "sets spec.vip.bgp (first read by " "$out"
 case $ENGINE in
   *+unreleased) assert_contains "the refusal names the recorded build, which is not a release" \
     "records the build this rollback restores as \"$ENGINE\", which is not a release version" "$out" ;;
