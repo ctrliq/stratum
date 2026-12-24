@@ -94,6 +94,8 @@ spec:
         app: local-path-provisioner
     spec:
       serviceAccountName: local-path-provisioner-service-account
+      nodeSelector:
+        kubernetes.io/os: linux
       containers:
         - name: local-path-provisioner
           image: __STRATUM_REGISTRY__/local-path-provisioner:v__STRATUM_LOCALPATH_VERSION__
@@ -163,6 +165,8 @@ data:
       name: helper-pod
     spec:
       priorityClassName: system-node-critical
+      nodeSelector:
+        kubernetes.io/os: linux
       tolerations:
         - key: node.kubernetes.io/disk-pressure
           operator: Exists

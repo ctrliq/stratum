@@ -141,6 +141,7 @@ func Build(s Spec) *batchv1.Job {
 				Spec: corev1.PodSpec{
 					PriorityClassName:             priorityClass(s.Critical),
 					NodeName:                      s.Node,
+					NodeSelector:                  map[string]string{corev1.LabelOSStable: string(corev1.Linux)},
 					HostPID:                       true,
 					HostNetwork:                   true,
 					RestartPolicy:                 corev1.RestartPolicyNever,
