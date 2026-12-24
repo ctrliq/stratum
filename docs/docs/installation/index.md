@@ -231,7 +231,7 @@ These listeners answer on every interface that no firewall filters:
 | 10250/tcp | kubelet | all |
 | 9448/tcp | Stratum operator admission webhook | control planes |
 | 9962/tcp | Cilium agent metrics | all |
-| 9963/tcp | cilium-operator metrics | wherever the operator pod runs (any node) |
+| 9963/tcp | cilium-operator metrics | the control plane that runs the operator pod |
 | 9964/tcp | cilium-envoy metrics | all |
 | 8472/udp | Cilium VXLAN | all |
 | 30443/tcp | the dashboard's NodePort (`spec.dashboard.nodePort`). Cilium answers it before netfilter, so firewalld does not filter it | all, while the dashboard is on |
@@ -551,7 +551,7 @@ the `stratum` zone of the tested configuration admits them from the node
 subnet. Nothing in Stratum connects to the Cilium metrics ports. They serve
 Prometheus metrics over plain HTTP with no authentication, to any address
 that can reach them: `9962/tcp` and `9964/tcp` on every node, and `9963/tcp`
-on the node that runs the cilium-operator pod. A collector that runs as a pod
+on the control plane that runs the cilium-operator pod. A collector that runs as a pod
 reaches all three from the pod range and needs no rule here.
 
 These are listeners in the host's network namespace: the Cilium pods run with
@@ -824,6 +824,10 @@ control-plane machine, taint the node after it registers:
 ```console
 $ kubectl taint nodes <node> node-role.kubernetes.io/control-plane:NoSchedule
 ```
+
+cilium-operator, local-path-provisioner and the dashboard run only on control
+planes and tolerate this taint. See
+[Add-ons that run only on control planes](../cluster-admin/hardening.md#add-ons-that-run-only-on-control-planes).
 
 To add more control planes, see [High availability](../cluster-admin/high-availability.md).
 

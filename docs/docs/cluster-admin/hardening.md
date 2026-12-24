@@ -718,8 +718,8 @@ checks. A pod that holds an administrator's credential, or can get one, passes
 the policy. cilium-operator can get one in two ways. It can read the
 dashboard's admin token, where one exists. It can also create a DaemonSet in
 `kube-system` that runs a privileged pod on a control plane, which can read
-`super-admin.conf`. cilium-operator can run on a worker, so a worker that runs
-it can still set the label with its stolen credentials.
+`super-admin.conf`. So cilium-operator runs only on control planes; see
+[Add-ons that run only on control planes](#add-ons-that-run-only-on-control-planes).
 [Broad rights](../appendices/rbac-matrix.md#broad-rights) lists every identity
 like it. Select a workload that must run only on control planes by this label.
 
@@ -754,6 +754,31 @@ Remove the label from each node that is not a control plane:
 ```console
 # /usr/local/bin/stratum kubectl label node <node> stratum.ciq.com/control-plane-
 ```
+
+## Add-ons that run only on control planes
+
+Root on a node can take the credentials of every pod that runs there. Three
+add-ons hold credentials that amount to `cluster-admin`, so Stratum runs them
+only on nodes labelled `stratum.ciq.com/control-plane=true`:
+
+| Pod | What it holds |
+|---|---|
+| `cilium-operator` | a token that reads every Secret in the cluster |
+| `local-path-provisioner` | a token that creates privileged pods in `local-path-storage` |
+| `stratum-dashboard` | the dashboard's TLS and session keys, and every token people sign in with |
+
+- They tolerate the `node-role.kubernetes.io/control-plane` taint, with any
+  value and effect. They do not all tolerate another taint. If every control
+  plane carries another `NoSchedule` taint, a pod that does not tolerate it
+  stays Pending.
+- While no control plane is schedulable, for example while the only one is
+  drained, the three stay Pending. They start again when you uncordon it.
+  Until then running pods keep their network, but no `local-path` volume is
+  created or deleted and the dashboard does not answer.
+- local-path creates and deletes a volume's directory through a short-lived
+  helper pod on the volume's node, which can be a worker. That pod runs under
+  the `default` ServiceAccount of `local-path-storage` and mounts no token. Do
+  not grant that account any rights.
 
 ## kube-scheduler's files
 

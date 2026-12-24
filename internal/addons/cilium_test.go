@@ -334,6 +334,7 @@ func TestCiliumRenderAnchorsAreUnique(t *testing.T) {
 	for _, anchor := range []string{
 		"\n  replicas: 2\n",
 		"maxUnavailable: 50%",
+		ciliumOperatorSelectorAnchor + ciliumOperatorAfterSelector,
 		`enable-ipv6: "false"`,
 		ciliumRoutingModeAnchor,
 		ciliumDevicesAnchor,

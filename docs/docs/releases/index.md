@@ -111,13 +111,22 @@ included. So a worker cannot use those credentials to pass itself off as a
 control plane to the workloads, upgrades and certificate rotations that select
 control planes by that label. A pod that can get an administrator's
 credential can still change the label. cilium-operator can, through the
-dashboard's admin token or a privileged DaemonSet in `kube-system`, and it can
-run on a worker. See
+dashboard's admin token or a privileged DaemonSet in `kube-system`. See
 [Broad rights](../appendices/rbac-matrix.md#broad-rights). To let a role of
 your own change the label, grant it that permission.
 The policy does not remove a label a node already set on itself. See
 [Control-plane labels](../cluster-admin/hardening.md#control-plane-labels) to
 check for one.
+
+cilium-operator, local-path-provisioner and the dashboard now run only on
+control planes. Each holds credentials that amount to `cluster-admin`, and
+before, any of them could run on a worker, where root could take them. An
+upgrade moves them off workers. While no control plane is schedulable, they
+stay Pending. They tolerate the `node-role.kubernetes.io/control-plane` taint;
+if every control plane carries another `NoSchedule` taint, check that they
+still run. local-path's helper pods, which run on workers too, no longer use
+the provisioner's account. See
+[Add-ons that run only on control planes](../cluster-admin/hardening.md#add-ons-that-run-only-on-control-planes).
 
 `stratum node hold`, `stratum node release`, `stratum token create` and
 `stratum token list` act as the person who runs them, through `--kubeconfig`,

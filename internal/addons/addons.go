@@ -199,7 +199,7 @@ const (
 // direct RenderCilium caller's bytes say.
 func RenderCilium(dualStack bool, s CiliumSettings) []byte {
 	m := bytes.ReplaceAll(ciliumKPRTrueYAML, []byte(registrySentinel), []byte(ImageRegistry))
-	m = pinCiliumOperatorToOneReplica(m)
+	m = pinCiliumOperatorToControlPlanes(pinCiliumOperatorToOneReplica(m))
 	if dualStack {
 		// Pod IPv6 rides the existing vxlan tunnel over the IPv4 underlay.
 		m = bytes.ReplaceAll(m, []byte(`enable-ipv6: "false"`), []byte(`enable-ipv6: "true"`))
@@ -251,6 +251,24 @@ func RenderCiliumStaged(s CiliumSettings) []byte {
 func pinCiliumOperatorToOneReplica(m []byte) []byte {
 	m = bytes.ReplaceAll(m, []byte("\n  replicas: 2\n"), []byte("\n  replicas: 1\n"))
 	return bytes.ReplaceAll(m, []byte("maxUnavailable: 50%"), []byte("maxUnavailable: 100%"))
+}
+
+// The end of the cilium-operator pod's node selector as the chart renders it.
+// The toleration after it tells it from the DaemonSets' selectors.
+const (
+	ciliumOperatorSelectorAnchor = "        kubernetes.io/os: linux\n"
+	ciliumOperatorAfterSelector  = "      \n      tolerations:\n        - key: node-role.kubernetes.io/control-plane\n"
+)
+
+// pinCiliumOperatorToControlPlanes keeps the cilium-operator pod off workers:
+// its token reads every Secret in the cluster, and root on a node holds the
+// token of every pod there. It selects Stratum's own label, which only an
+// admin can change. The Kubernetes role label would not do: any pod that may
+// patch Nodes can set that one.
+func pinCiliumOperatorToControlPlanes(m []byte) []byte {
+	return bytes.ReplaceAll(m,
+		[]byte(ciliumOperatorSelectorAnchor+ciliumOperatorAfterSelector),
+		[]byte(ciliumOperatorSelectorAnchor+"        stratum.ciq.com/control-plane: \"true\"\n"+ciliumOperatorAfterSelector))
 }
 
 // Stamped from build/versions.mk at link time (see the repo Makefile) so the

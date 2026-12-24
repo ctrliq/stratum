@@ -143,8 +143,10 @@ holds the control-plane static pod manifests that the kubelet runs.
 Every control plane stages a `dashboard` stack, and the operator runs it in the
 cluster: a single `stratum-dashboard` Deployment in the `stratum-dashboard`
 namespace, served over HTTPS on NodePort `30443` of every node, and of the VIP
-on a cluster that has one. Its image is in the payload, so it starts with no
-registry access. To see its objects:
+on a cluster that has one. Its pod
+[runs only on control planes](hardening.md#add-ons-that-run-only-on-control-planes).
+Its image is in the payload, so it starts with no registry access. To see its
+objects:
 
 ```console
 # /usr/local/bin/stratum kubectl -n stratum-dashboard get deploy,svc,secret
