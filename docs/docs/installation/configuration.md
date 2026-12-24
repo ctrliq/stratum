@@ -608,6 +608,8 @@ use is S3 credentials for scheduled snapshot uploads: `stratum snapshot
 schedule` never writes environment credentials to disk, so unless
 `snapshot.conf` holds them, the node needs them in its environment. See
 [Snapshot & Restore](../cluster-admin/snapshot-restore.md#credentials-for-remote-storage).
+`STRATUM_HELM_ALLOWED_RANGES` also goes there; see
+[Where charts may be fetched from](../cluster-admin/hardening.md#where-charts-may-be-fetched-from).
 
 The file holds secrets. Create it owned by root with mode `0600`:
 

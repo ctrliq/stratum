@@ -45,6 +45,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,6 +106,9 @@ const (
 	// failedBackoff throttles re-attempts of a chart that just failed, so a
 	// broken repo/values combo can't hammer the apiserver/registry every tick.
 	failedBackoff = 60 * time.Second
+	// maxHelmTimeout is the longest spec.timeout honoured. The CRD refuses a
+	// longer one; a HelmChart stored before it did is held to this.
+	maxHelmTimeout = 30 * time.Minute
 	// maxHelmHistory caps saved revisions per release (matches helm's default).
 	maxHelmHistory = 5
 
@@ -229,6 +233,9 @@ var helmChartSpecTable = []helmChartSpecField{
 type helmPolicy struct {
 	privilegedNamespaces []string
 	allowInsecureRepos   bool
+	// fetchAllowed are the private address ranges a chart outside a privileged
+	// namespace may be fetched from.
+	fetchAllowed []netip.Prefix
 	// signer verifies the webhook-authored requester stamp before the operator
 	// impersonates it. It is the snapshot this pass took from the signer holder
 	// (operator.go builds one helmPolicy per reconcile pass; the Secret owner in
@@ -280,7 +287,95 @@ func targetNamespaceAllowed(crNS, target string, privileged []string) bool {
 	return slices.Contains(privileged, crNS)
 }
 
-func reconcileHelmCharts(rootCtx context.Context, dyn dynamic.Interface, kubeconfig string, pol helmPolicy) {
+// helmLanes reconciles each namespace's HelmCharts on a goroutine of its own,
+// so a chart whose repository never answers, or whose hook never finishes,
+// delays only the charts beside it in its namespace. It outlives a pass: a
+// namespace still at work is left alone by later passes until it is done.
+type helmLanes struct {
+	mu         sync.Mutex
+	namespaces map[string]bool
+	releases   map[string]bool
+	running    sync.WaitGroup
+}
+
+func newHelmLanes() *helmLanes {
+	return &helmLanes{namespaces: map[string]bool{}, releases: map[string]bool{}}
+}
+
+// wait returns once every lane has finished. Only the caller that starts
+// passes may call it, after its last pass.
+func (l *helmLanes) wait() { l.running.Wait() }
+
+// busy returns the namespaces with work under way.
+func (l *helmLanes) busy() map[string]bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return maps.Clone(l.namespaces)
+}
+
+// start runs work as ns's lane.
+func (l *helmLanes) start(ns string, work func()) {
+	l.mu.Lock()
+	l.namespaces[ns] = true
+	l.mu.Unlock()
+	l.running.Add(1)
+	go func() {
+		defer l.running.Done()
+		defer func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			delete(l.namespaces, ns)
+		}()
+		work()
+	}()
+}
+
+// claimReleases reserves every release in keys, or none and reports false when
+// another lane holds one. A chart in a privileged namespace can name a release
+// in a namespace whose own lane is running, and two Helm actions on one release
+// would each take the other's for an interrupted one to recover.
+func (l *helmLanes) claimReleases(keys []string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, k := range keys {
+		if l.releases[k] {
+			return false
+		}
+	}
+	for _, k := range keys {
+		l.releases[k] = true
+	}
+	return true
+}
+
+func (l *helmLanes) freeReleases(keys []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, k := range keys {
+		delete(l.releases, k)
+	}
+}
+
+// releaseKeys names the releases reconciling hc can touch: the one its spec
+// asks for and the one its status records, which a deletion uninstalls.
+func releaseKeys(hc *unstructured.Unstructured) []string {
+	keys := []string{str(nested(hc.Object, "spec", "targetNamespace"), hc.GetNamespace()) + "/" +
+		str(nested(hc.Object, "spec", "releaseName"), hc.GetName())}
+	status, _, _ := unstructured.NestedMap(hc.Object, "status")
+	if relNS, relName, ok := uninstallTarget(status); ok {
+		keys = append(keys, relNS+"/"+relName)
+	}
+	return keys
+}
+
+// reconcileHelmCharts starts one pass over every HelmChart and returns without
+// waiting for the Helm work, which runs on lanes.
+func reconcileHelmCharts(rootCtx context.Context, dyn dynamic.Interface, kubeconfig string, pol helmPolicy, lanes *helmLanes) {
+	// Taken before the listing: a lane that ends after it may have written a
+	// status the listing missed, and its namespace must not be reconciled from
+	// the older one.
+	busy := lanes.busy()
+
 	// Bound the listing (not the per-chart helm work — that gets its own
 	// spec.timeout budget off the ROOT ctx, since an install/upgrade still
 	// waits for Job and Pod hooks and new CRDs (helmWaitStrategy) and can
@@ -313,14 +408,36 @@ func reconcileHelmCharts(rootCtx context.Context, dyn dynamic.Interface, kubecon
 		configs[c.GetNamespace()+"/"+c.GetName()] = c
 	}
 
+	byNamespace := map[string][]*unstructured.Unstructured{}
 	for i := range list.Items {
 		hc := &list.Items[i]
-		hcc := configs[hc.GetNamespace()+"/"+hc.GetName()]
-		hccValues := ""
-		if hcc != nil {
-			hccValues = str(nested(hcc.Object, "spec", "valuesContent"), "")
+		if ns := hc.GetNamespace(); !busy[ns] {
+			byNamespace[ns] = append(byNamespace[ns], hc)
 		}
-		reconcileHelmChart(rootCtx, dyn, kubeconfig, hc, hccValues, hcc, pol)
+	}
+	for ns, charts := range byNamespace {
+		lanes.start(ns, func() {
+			for _, hc := range charts {
+				if rootCtx.Err() != nil {
+					return
+				}
+				// A panic must end neither the process nor the charts after it.
+				safe(func() {
+					keys := releaseKeys(hc)
+					if !lanes.claimReleases(keys) {
+						log.Printf("helmchart %s/%s: another HelmChart is at work on the same release; retrying next pass", ns, hc.GetName())
+						return
+					}
+					defer lanes.freeReleases(keys)
+					hcc := configs[ns+"/"+hc.GetName()]
+					hccValues := ""
+					if hcc != nil {
+						hccValues = str(nested(hcc.Object, "spec", "valuesContent"), "")
+					}
+					reconcileHelmChart(rootCtx, dyn, kubeconfig, hc, hccValues, hcc, pol)
+				})
+			}
+		})
 	}
 }
 
@@ -704,9 +821,10 @@ func reconcileHelmChart(rootCtx context.Context, dyn dynamic.Interface, kubeconf
 		return
 	}
 
-	chrt, err := loadChart(ctx, spec, ns, name)
+	guard := pol.fetchGuard(ns)
+	chrt, err := loadChart(ctx, spec, ns, name, guard)
 	if err != nil {
-		setHelmStatus(rootCtx, dyn, ns, name, hcPhaseFailed, spec, 0, "", "load chart: "+err.Error())
+		setHelmStatus(rootCtx, dyn, ns, name, hcPhaseFailed, spec, 0, "", "load chart: "+chartLoadFailure(ns, name, guard, err))
 		return
 	}
 
@@ -1211,7 +1329,7 @@ func recordUninstallIncomplete(ctx context.Context, dyn dynamic.Interface, hc *u
 // repo fetch is bounded by spec.timeout: a hung repository fails the chart
 // when the timeout expires instead of holding the reconcile pass until Helm's
 // own client timeout gives up.
-func loadChart(ctx context.Context, spec helmSpec, ns, name string) (*chart.Chart, error) {
+func loadChart(ctx context.Context, spec helmSpec, ns, name string, guard *fetchGuard) (*chart.Chart, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1245,15 +1363,17 @@ func loadChart(ctx context.Context, spec helmSpec, ns, name string) (*chart.Char
 
 	fetchCtx, cancel := context.WithTimeout(ctx, spec.timeout)
 	defer cancel()
-	path, err := locateChart(fetchCtx, spec, settings)
+	path, err := locateChart(fetchCtx, spec, settings, guard)
 	if fetchCtx.Err() != nil {
-		return nil, fmt.Errorf("fetch of chart %q stopped (spec.timeout %s): %w", spec.chart, spec.timeout, fetchCtx.Err())
+		return nil, fetchStopped{fmt.Errorf("fetch of chart %q stopped (spec.timeout %s): %w", spec.chart, spec.timeout, fetchCtx.Err())}
 	}
 	if err != nil {
 		return nil, err
 	}
 	return loader.Load(path)
 }
+
+var legacyMigrationMu sync.Mutex
 
 // migrateLegacyHelmCache moves an upgraded node's helm repository state into
 // the data dir. Releases before the move kept the administrator-owned
@@ -1273,7 +1393,12 @@ func loadChart(ctx context.Context, spec helmSpec, ns, name string) (*chart.Char
 // included, an index of the same name pointing a lookup at another
 // repository's URLs. A failure names the legacy path and fails the fetch —
 // the fetch would fail anyway, without saying why.
+//
+// Charts of several namespaces load at once, so one caller migrates at a time:
+// another must not fetch between the configuration's copy and the indexes'.
 func migrateLegacyHelmCache() error {
+	legacyMigrationMu.Lock()
+	defer legacyMigrationMu.Unlock()
 	legacyConfig := filepath.Join(legacyHelmCacheDir, "repositories.yaml")
 	legacyData, err := os.ReadFile(legacyConfig)
 	if err != nil {
@@ -1666,6 +1791,10 @@ func parseHelmSpec(hc *unstructured.Unstructured) helmSpec {
 		} else {
 			log.Printf("helmchart %s/%s: invalid spec.timeout %q, defaulting to %s", ns, name, t, s.timeout)
 		}
+	}
+	if s.timeout > maxHelmTimeout {
+		log.Printf("helmchart %s/%s: spec.timeout %s is over the limit, using %s", ns, name, s.timeout, maxHelmTimeout)
+		s.timeout = maxHelmTimeout
 	}
 	// An inline chart does no repo/registry fetch, so insecureSkipTLSVerify is
 	// meaningless there (the CRD documents it as ignored). Zero it so it is never

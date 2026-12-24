@@ -1000,6 +1000,23 @@ not declare the field, so the API server drops it.
   the `HelmChart` can read them, or reapply `spec.valuesSecrets` after rolling
   forward.
 
+### HelmChart fetch and timeout limits
+
+A release that is already deployed keeps running. These apply the next time the
+operator installs or upgrades a `HelmChart`:
+
+- **Private repositories.** Outside the privileged namespaces (`kube-system` by
+  default), a chart is no longer fetched from a private address. Register the
+  repository in `/var/lib/stratum/helm/repositories.yaml`, or allow its range on
+  every control plane before you upgrade; see
+  [Where charts may be fetched from](../cluster-admin/hardening.md#where-charts-may-be-fetched-from).
+- **`spec.repoCA`.** It is ignored for a repository in `repositories.yaml`, in every
+  namespace. If that repository's certificate comes from a private CA, set the
+  entry's `caFile`. Outside the privileged namespaces, an `oci://` chart with
+  `spec.repoCA` no longer uses the registry logins stored on the control plane.
+- **`spec.timeout`.** A value over `30m` counts as `30m`, and the API server refuses
+  a new one. A hook that needs longer now fails; move that work out of the hook.
+
 ### Node labels a node can no longer declare
 
 This applies when a node declares `failure-domain.beta.kubernetes.io/zone`,

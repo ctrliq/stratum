@@ -240,6 +240,18 @@ there and that node's drain stalled. The run imports them only when it is
 started from a release with this change, so start it from the new binary. See
 [Add-ons during a rolling upgrade](../appendices/upgrade-reference.md#add-ons-during-a-rolling-upgrade).
 
+**Breaking:** a `HelmChart` outside the privileged namespaces (`kube-system` by
+default) can no longer make the operator connect to loopback, link-local or
+private addresses. Before, whoever could create one could probe the control
+plane's network. Allow the private ranges your chart repositories use with
+`STRATUM_HELM_ALLOWED_RANGES`, or register the repository; see
+[Where charts may be fetched from](../cluster-admin/hardening.md#where-charts-may-be-fetched-from).
+`spec.repoCA` no longer decides what a registered repository's connection trusts,
+since the repository's credentials go out on it. `spec.timeout` is at most `30m`,
+and a chart that hangs delays only its own namespace's charts. Check
+[HelmChart fetch and timeout limits](../appendices/upgrade-reference.md#helmchart-fetch-and-timeout-limits)
+before you upgrade.
+
 A `HelmChart` can take values from Secrets in its namespace with
 `spec.valuesSecrets`, so a password need not sit in the `HelmChart`, where
 anyone who can read it can read the password. Only a `HelmChart` in a
