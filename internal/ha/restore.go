@@ -202,6 +202,8 @@ var (
 	rejoinStartPod    = staticpod.Start
 	rejoinStopPod     = func(name string) error { return staticpod.Stop(name, 90*time.Second) }
 	rejoinEtcdRunning = func() bool { running, err := staticpod.Running("etcd"); return running || err != nil }
+	rejoinPodExists   = staticpod.Exists
+	rejoinPodRunning  = func(name string) bool { running, err := staticpod.Running(name); return running || err != nil }
 	rejoinDataMark    = etcdDataMarkNow
 	rejoinNow         = time.Now
 	rejoinSleep       = time.Sleep
@@ -247,16 +249,37 @@ var (
 	rejoinPollInterval = 2 * time.Second
 	rejoinReportEvery  = 30 * time.Second
 	rejoinPromoteEvery = 10 * time.Second
+	// Bounded so a node whose etcd cannot start is still rejoined.
+	rejoinPodStartWait = 2 * time.Minute
 )
+
+// A manifest removed while the kubelet starts its pod can leave the process running without it.
+func waitForStaticPods(w io.Writer, names ...string) {
+	deadline := rejoinNow().Add(rejoinPodStartWait)
+	for _, name := range names {
+		if !rejoinPodExists(name) || rejoinPodRunning(name) {
+			continue
+		}
+		k8sutil.Step(w, fmt.Sprintf("rejoin: waiting for %s to start before stopping it", name))
+		for !rejoinPodRunning(name) {
+			if !rejoinNow().Before(deadline) {
+				fmt.Fprintf(w, "rejoin: %s did not start within %v; stopping it anyway\n", name, rejoinPodStartWait)
+				return
+			}
+			rejoinSleep(rejoinPollInterval)
+		}
+	}
+}
 
 // rejoinWipeLocalState is the first destructive step. It exists as a
 // variable so a test can record whether the preflights above ran before
 // it -- the ordering is the property, and neither preflight is worth
 // anything if it can drift below this line.
 var rejoinWipeLocalState = func(w io.Writer) error {
+	waitForStaticPods(w, "kube-apiserver", "etcd")
 	k8sutil.Step(w, "rejoin: stop local apiserver + etcd")
 	for _, name := range []string{"kube-apiserver", "etcd"} {
-		if err := staticpod.Stop(name, 90*time.Second); err != nil {
+		if err := rejoinStopPod(name); err != nil {
 			return fmt.Errorf("rejoin: could not stop %s: %w", name, err)
 		}
 	}
