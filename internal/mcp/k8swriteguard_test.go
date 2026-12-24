@@ -879,3 +879,68 @@ func TestUserCertRecordsAreNotWritable(t *testing.T) {
 		t.Errorf("default/stratum-user-cert-0123456789abcdef: %v, want it allowed", err)
 	}
 }
+
+// The Cilium kinds that reach past one namespace need --allow-destructive;
+// the namespaced policy kind, and a ConfigMap of the same name elsewhere, do
+// not.
+func TestCiliumWritesPastOneNamespaceNeedTheDestructiveFlag(t *testing.T) {
+	cm := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	cilium := func(resource string) schema.GroupVersionResource {
+		return schema.GroupVersionResource{Group: "cilium.io", Version: "v2alpha1", Resource: resource}
+	}
+	for _, tc := range []struct {
+		name       string
+		gvr        schema.GroupVersionResource
+		namespaced bool
+		ns, object string
+		refused    bool
+	}{
+		{"cilium-config", cm, true, "kube-system", "cilium-config", true},
+		{"cilium-envoy-config", cm, true, "kube-system", "cilium-envoy-config", true},
+		{"cilium-config elsewhere", cm, true, "default", "cilium-config", false},
+		{"another ConfigMap", cm, true, "kube-system", "coredns", false},
+		{"L2 announcement policy", cilium("ciliuml2announcementpolicies"), false, "", "l2", true},
+		{"a cluster-scoped kind of any name", cilium("ciliumsomethingnew"), false, "", "x", true},
+		{"node config", cilium("ciliumnodeconfigs"), true, "kube-system", "x", true},
+		{"namespaced policy", cilium("ciliumnetworkpolicies"), true, "default", "x", false},
+		{"another group", schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}, false, "", "x", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := WritePolicy{}.checkCilium(tc.gvr, tc.namespaced, tc.ns, tc.object)
+			if refused := err != nil && strings.Contains(err.Error(), "requires --allow-destructive"); refused != tc.refused {
+				t.Errorf("at the write tier: %v, want refused=%v", err, tc.refused)
+			}
+			if err := (WritePolicy{AllowDestructive: true}).checkCilium(tc.gvr, tc.namespaced, tc.ns, tc.object); err != nil {
+				t.Errorf("with --allow-destructive: %v", err)
+			}
+		})
+	}
+}
+
+// The records the engine trusts for a CA rotation and for the cluster-admin
+// binding, and the Leases that keep maintenance runs apart, are refused; the
+// same names in another namespace are ordinary objects.
+func TestEngineRecordsAndLeasesAreNotWritable(t *testing.T) {
+	cm := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	lease := schema.GroupVersionResource{Group: "coordination.k8s.io", Version: "v1", Resource: "leases"}
+	for _, tc := range []struct {
+		gvr   schema.GroupVersionResource
+		check func(schema.GroupVersionResource, string, string) error
+		name  string
+	}{
+		{cm, checkEngineConfigMap, "stratum-ca-rotation"},
+		{cm, checkEngineConfigMap, "stratum-cluster-admins-binding"},
+		{lease, checkMaintenanceLease, "stratum-cluster-maintenance"},
+		{lease, checkMaintenanceLease, "stratum-cluster-upgrade"},
+	} {
+		if err := tc.check(tc.gvr, metav1.NamespaceSystem, tc.name); err == nil || !strings.Contains(err.Error(), "fixed policy") {
+			t.Errorf("kube-system/%s: %v, want the fixed refusal", tc.name, err)
+		}
+		if err := tc.check(tc.gvr, metav1.NamespaceDefault, tc.name); err != nil {
+			t.Errorf("default/%s: %v, want it allowed", tc.name, err)
+		}
+	}
+	if err := checkMaintenanceLease(lease, metav1.NamespaceSystem, "stratum-operator"); err != nil {
+		t.Errorf("another Lease: %v, want it allowed", err)
+	}
+}

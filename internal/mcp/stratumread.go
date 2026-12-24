@@ -16,6 +16,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ctrliq/stratum/internal/backupevidence"
 	"github.com/ctrliq/stratum/internal/certs"
 	clustercfg "github.com/ctrliq/stratum/internal/cluster"
 	"github.com/ctrliq/stratum/internal/comps"
@@ -487,6 +488,9 @@ func RegistryCheckHandler() sdk.ToolHandlerFor[RegistryCheckIn, RegistryCheckOut
 			if registry.WildcardCredentialsDropped(cfg) {
 				out.Note = registry.WildcardCredentialsIgnored + ". " + out.Note
 			}
+			for _, w := range cfg.CredentialWarnings() {
+				out.Note += " " + w + "."
+			}
 			return nil, out, nil
 		}
 		out.Configured = true
@@ -501,6 +505,9 @@ func RegistryCheckHandler() sdk.ToolHandlerFor[RegistryCheckIn, RegistryCheckOut
 		var insecure, notes []string
 		if registry.WildcardCredentialsDropped(cfg) {
 			notes = append(notes, registry.WildcardCredentialsIgnored+".")
+		}
+		for _, w := range cfg.CredentialWarnings() {
+			notes = append(notes, w+".")
 		}
 		for name, c := range cfg.Configs {
 			c, _ = registry.Effective(name, c)
@@ -836,12 +843,12 @@ func restoreCopyPage(copies []etcdsnap.RestoreCopy, limit int, cursor string) ([
 // ---------------------------------------------------------- backup_evidence
 
 // BackupEvidenceIn is backup_evidence's input: the caller's optional caps on
-// the one bounded read. Each cap reaches the engine read unchanged; zero or
-// negative means that budget's engine built-in, never an unbounded read.
+// the one bounded read. A cap can only lower the engine's built-in budget: a
+// higher value, zero or a negative one means the built-in.
 type BackupEvidenceIn struct {
-	MaxEntries int   `json:"max_entries,omitempty" jsonschema:"cap on how many backups — local artifacts and remote copies together — one read may describe; 0 means the engine's built-in page budget"`
-	MaxBytes   int64 `json:"max_bytes,omitempty" jsonschema:"cap on how many artifact bytes the read may account for across the local walk and the remote listing; 0 means the engine's built-in byte budget"`
-	MaxSeconds int   `json:"max_seconds,omitempty" jsonschema:"bound on how long the whole read may take, however patient the caller; 0 means the engine's built-in deadline"`
+	MaxEntries int   `json:"max_entries,omitempty" jsonschema:"cap on how many backups — local artifacts and remote copies together — one read may describe; 0, or more than the engine's built-in page budget, means that budget"`
+	MaxBytes   int64 `json:"max_bytes,omitempty" jsonschema:"cap on how many artifact bytes the read may account for across the local walk and the remote listing; 0, or more than the engine's built-in byte budget, means that budget"`
+	MaxSeconds int   `json:"max_seconds,omitempty" jsonschema:"bound on how long the whole read may take, however patient the caller; 0, or more than the engine's built-in deadline, means that deadline"`
 }
 
 // BackupPolicyRow is the effective backup policy the scheduled snapshot loop
@@ -969,7 +976,18 @@ func BackupEvidenceHandler() sdk.ToolHandlerFor[BackupEvidenceIn, BackupEvidence
 			return nil, BackupEvidenceOut{}, errors.New(
 				"backup_evidence has no evidence reader: the MCP server must be built through the Stratum CLI, which wires the supported pkg/cli evidence surface in")
 		}
-		return nil, BackupEvidenceRead(ctx, in), nil
+		return nil, BackupEvidenceRead(ctx, in.clamped()), nil
+	}
+}
+
+// clamped returns in with no cap above the engine's built-in one. A negative
+// cap becomes zero, so a reader that scales it cannot overflow it into a large
+// positive one.
+func (in BackupEvidenceIn) clamped() BackupEvidenceIn {
+	return BackupEvidenceIn{
+		MaxEntries: min(max(in.MaxEntries, 0), backupevidence.DefaultEvidenceMaxEntries),
+		MaxBytes:   min(max(in.MaxBytes, 0), backupevidence.DefaultEvidenceMaxBytes),
+		MaxSeconds: min(max(in.MaxSeconds, 0), int(backupevidence.DefaultEvidenceMaxTime/time.Second)),
 	}
 }
 

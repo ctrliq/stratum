@@ -43,7 +43,9 @@ func newMCPCommand(cfg rootConfig) *cobra.Command {
 			"some targets unless --allow-destructive was given as well:\n" +
 			"resource_delete refuses namespaces, persistent volumes and claims,\n" +
 			"nodes and custom resource definitions, and resource_apply refuses\n" +
-			"creating or changing a namespace or a custom resource definition.",
+			"creating or changing a namespace or a custom resource definition.\n" +
+			"Both refuse Cilium's ConfigMaps, a CiliumNodeConfig and cluster-scoped\n" +
+			"Cilium objects.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts := mcpsrv.Options{

@@ -347,3 +347,30 @@ func TestRegistryCheckAuthlessConfigsIsNothing(t *testing.T) {
 		t.Errorf("a configs entry with neither auth nor TLS is nothing configured:\n%s", out)
 	}
 }
+
+// Neither command prints a credential written into a mirror URL, and both warn
+// that one was left out.
+func TestRegistryCommandsNeverPrintURLCredentials(t *testing.T) {
+	_, _, regYaml := redirectRegistry(t)
+	const yaml = "mirrors:\n  docker.io:\n    endpoint: [\"https://bob:hunter2@mirror:5000\"]\n" +
+		"configs:\n  \"mirror:5000\":\n    tls: {insecure_skip_verify: true}\n"
+	if err := os.WriteFile(regYaml, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := captureStdout(t, func() {
+		if err := newRegistryCheckCommand().Execute(); err != nil {
+			t.Error(err)
+		}
+	})
+	for name, out := range map[string]string{"check": check, "apply": runRegistryApply(t)} {
+		if strings.Contains(out, "hunter2") || strings.Contains(out, "bob") {
+			t.Errorf("registry %s printed the credential:\n%s", name, out)
+		}
+		if !strings.Contains(out, "WARN: mirrors.\"docker.io\": the user part, query or fragment in the URL of endpoint https://mirror:5000 is ignored") {
+			t.Errorf("registry %s does not warn that a credential was left out:\n%s", name, out)
+		}
+	}
+	if !strings.Contains(check, "docker.io -> https://mirror:5000\n") {
+		t.Errorf("registry check does not list the endpoint without its credential:\n%s", check)
+	}
+}
