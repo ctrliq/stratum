@@ -431,6 +431,12 @@ func (publisher depotPublisher) verify(ctx context.Context, record fileRecord) (
 	digest := sha256.New()
 	size, err = io.Copy(digest, io.LimitReader(response.Body, record.Size+1))
 	if err != nil {
+		// Behind a wrapped transport, net/http names Client.Timeout on a body
+		// read only if its timer goroutine wins a race with the read; a
+		// deadline the caller's context did not set can only be that timeout.
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && publisher.client.Timeout > 0 {
+			return false, fmt.Errorf("readback of %s exceeded the client's Client.Timeout of %s: %w", record.Path, publisher.client.Timeout, err)
+		}
 		return false, err
 	}
 	if size != record.Size || hex.EncodeToString(digest.Sum(nil)) != record.SHA256 {
