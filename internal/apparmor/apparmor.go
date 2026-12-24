@@ -345,7 +345,7 @@ func load(ctx context.Context) (warning, err error) {
 }
 
 // remedy ends an error that keeps Stratum's runc from its profile.
-const remedy = " (with kernel.apparmor_restrict_unprivileged_unconfined set, containers cannot signal their own processes without it; to run without that restriction instead, set it to 0 in a file under /etc/sysctl.d)"
+const remedy = " (with kernel.apparmor_restrict_unprivileged_unconfined set, containers cannot signal their own processes without it; to run without that restriction instead, set it to 0 in a file under /etc/sysctl.d and apply it with sysctl -p <that file>)"
 
 // ErrNotCovered marks a kernel whose runc profile does not cover Stratum's
 // runc.

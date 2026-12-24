@@ -88,6 +88,20 @@ func TestValidateRefusesEachBrokenDeclaration(t *testing.T) {
 		{"an engine sysctl in slashed form", func(p *Profile) { p.Sysctls[0] = "net/ipv4/ip_forward = 0" }, "99-stratum.conf"},
 		{"an engine sysctl marked ignore-errors", func(p *Profile) { p.Sysctls[0] = "-net.ipv4.ip_forward=0" }, "99-stratum.conf"},
 		{"an engine sysctl marked ignore-errors in slashed form", func(p *Profile) { p.Sysctls[0] = " -net/ipv4/ip_forward = 0" }, "99-stratum.conf"},
+		{"the all-interfaces reverse-path filter Cilium sets", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.all.rp_filter=1" }, "Cilium sets"},
+		{"a Cilium pod interface's reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.lxc12ab.rp_filter=1" }, "Cilium sets"},
+		{"a Cilium host interface's reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.cilium_host.rp_filter=2" }, "Cilium sets"},
+		{"a glob over every interface's reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.*.rp_filter=1" }, "Cilium sets"},
+		{"a reverse-path filter in slashed form, marked ignore-errors", func(p *Profile) { p.Sysctls[0] = " -net/ipv4/conf/all/rp_filter = 1" }, "Cilium sets"},
+		{"a bracket glob over the all-interfaces reverse-path filter", func(p *Profile) { p.Sysctls[0] = "net.ipv4.conf.[a]ll.rp_filter=1" }, "set net.ipv4.conf.default.rp_filter in the profile"},
+		{"a glob part that matches ..", func(p *Profile) { p.Sysctls[0] = "net/ipv4/conf/default/.?/all/rp_filter=2" }, "no kernel sysctl name has"},
+		{"a bracket part that matches ..", func(p *Profile) { p.Sysctls[0] = "net/ipv4/conf/default/.[.]/all/rp_filter=2" }, "no kernel sysctl name has"},
+		{"a key that leaves /proc/sys through a glob", func(p *Profile) { p.Sysctls[0] = "/../../pro[c]/sys/net/ipv4/conf/all/rp_filter=2" }, "no kernel sysctl name has"},
+		{"a key that leaves /proc/sys through a magic link", func(p *Profile) {
+			p.Sysctls[0] = "/../../proc/self/root/proc/sys/net/ipv4/conf/all/rp_filter=2"
+		}, "no kernel sysctl name has"},
+		{"an escaped bracket", func(p *Profile) { p.Sysctls[0] = `net/ipv4/conf/all/rp_filte[\^r]=2` }, "no kernel sysctl name has"},
+		{"a key BusyBox reads with dots as separators", func(p *Profile) { p.Sysctls[0] = "net/ipv4/conf/all.rp_filter=2" }, "Cilium sets"},
 		{"a config file named after the engine's kubelet.conf", func(p *Profile) { p.ConfigFiles[0].Name = "kubelet.conf"; p.APIServerFlags[0].Value = "kubelet.conf" }, "engine keeps"},
 		{"a config file named after the engine's admission file", func(p *Profile) { p.ConfigFiles[1].Name = "admission-webhook.yaml" }, "engine keeps"},
 		{"a kubelet key the engine writes", func(p *Profile) { p.KubeletSettings[0].Key = "staticPodPath" }, "engine writes"},
@@ -102,6 +116,100 @@ func TestValidateRefusesEachBrokenDeclaration(t *testing.T) {
 		err := p.Validate()
 		if err == nil || !strings.Contains(err.Error(), c.wants) {
 			t.Errorf("%s: Validate = %v, want an error containing %q", c.name, err, c.wants)
+		}
+	}
+}
+
+// A reverse-path filter on a host's own uplink is the site's to set; only the
+// keys Cilium sets, and globs that can reach them, are refused.
+func TestCiliumOwnsSysctlLeavesTheHostsOwnInterfaces(t *testing.T) {
+	for key, want := range map[string]bool{
+		"net.ipv4.conf.all.rp_filter":                                true,
+		"net.ipv4.conf.lxc_health.rp_filter":                         true,
+		"net.ipv4.conf.cilium_net.rp_filter":                         true,
+		"net.ipv4.conf.eth?.rp_filter":                               false,
+		"net.ipv4.conf.en*.rp_filter":                                false,
+		"net.ipv4.conf.ens[0-9]*.rp_filter":                          false,
+		"net.ipv4.conf.l*.rp_filter":                                 true,
+		"net.ipv4.conf.cil*.rp_filter":                               true,
+		"net.ipv4.conf.?xc0.rp_filter":                               true,
+		"net.ipv4.conf.[a-z]ll.rp_filter":                            true,
+		"net.ipv4.conf.[en]*.rp_filter":                              false,
+		"net.ipv4.conf.[^acl]*.rp_filter":                            false,
+		"net.ipv4.conf.[a-z]*.rp_filter":                             true,
+		"net.ipv4.conf.[l]x*.rp_filter":                              true,
+		"net.ipv4.conf.c[i]l*.rp_filter":                             true,
+		"net.ipv4.conf.[!e]*.rp_filter":                              true,
+		"net.ipv4.conf.l[x.rp_filter":                                true,
+		"net/ipv4/conf/all.rp_filter":                                true,
+		"net/ipv4/conf/default/.?/all/rp_filter":                     true,
+		"net/ipv4/conf/default/.[.]/all/rp_filter":                   true,
+		"net/ipv4/conf/all/rp_filte[\\^r]":                           true,
+		"/../../pro[c]/sys/net/ipv4/conf/all/rp_filter":              true,
+		"/../../proc/self/root/proc/sys/net/ipv4/conf/all/rp_filter": true,
+		"net/ipv4/conf/*/rp_filter":                                  true,
+		"net.ipv4.conf.eth0.rp_filter":                               false,
+		"net.ipv4.conf.eth0.100.rp_filter":                           false,
+		"net/ipv4/conf/eth0.100/rp_filter":                           false,
+		"net.ipv4.conf.default.rp_filter":                            false,
+		"net.ipv4.conf.all.accept_redirects":                         false,
+		"net.ipv4.conf.all.log_martians":                             false,
+		"net.ipv6.conf.all.accept_redirects":                         false,
+		"kernel.yama.ptrace_scope":                                   false,
+		"net.ipv4.conf.[a]ll.rp_filter":                              true,
+		"net/ipv4/conf/[a]ll/rp_filter":                              true,
+		"net.ipv4.conf.all.rp_filte?":                                true,
+		"net.ipv4.conf.all.*":                                        true,
+		"net.ipv4.conf.*.rp_*":                                       true,
+		"n?t.ipv4.conf.all.rp_filter":                                true,
+		"net.ipv4.conf.*.log_martians":                               false,
+		"net.ipv4.conf.lxc*.rp_filte\\r":                             true,
+		"net/ipv4/conf/*/rp_filte[r.]":                               true,
+		"net/ipv4/conf/*/rp_filte[!.]":                               true,
+		"net.ipv4.conf.*.rp_filte[r/]":                               true,
+		"--net.ipv4.conf.all.rp_filter":                              true,
+		"net.ipv4.conf.all.rp_filte[r]":                              true,
+		"net.ipv4.conf.a\\ll.rp_filter":                              true,
+		"kernel.sched_*":                                             false,
+		"net.core.*":                                                 false,
+		"net.ipv4.tcp_*":                                             false,
+		"net.ipv6.conf.all.*":                                        false,
+		"net.ipv4.conf.eth0.rp_filte?":                               false,
+		"net.ipv4.conf.all.rp_filte[[:alpha:]]":                      true,
+		"n[[:alpha:]]t.ipv4.conf.all.rp_filter":                      true,
+		"net/ipv4//conf/all/rp_filter":                               true,
+		"net.ipv4.conf..all.rp_filter":                               true,
+		"/net/ipv4/conf/all/rp_filter":                               true,
+		"net/ipv4/conf/./all/rp_filter":                              true,
+		"net.ipv4.conf./.all.rp_filter":                              true,
+		"net/ipv4/conf/default/../all/rp_filter":                     true,
+		"net/ipv4/conf/*/../all/rp_filter":                           true,
+		"net.ipv4.conf.all.rp_filte[":                                true,
+		"foo.ipv4.conf.all.rp_filter":                                false,
+		"net.ipv4.neigh.all.rp_filter":                               false,
+		"net/ipv4/conf/all/rp_filter/x":                              false,
+		"net/ipv4/conf/default/../eth0/rp_filter":                    true,
+		"/../sys/net/ipv4/conf/all/rp_filter":                        true,
+		"/../../proc/sys/net/ipv4/conf/all/rp_filter":                true,
+		"net/ipv4/conf/\\./[a]ll/rp_filter":                          true,
+		"net/ipv4/conf/\\.\\./conf/all/rp_filter":                    true,
+		"net.ipv4.conf.\\..all.rp_filter":                            true,
+		"/../../etc/net/ipv4/conf/all/rp_filter":                     true,
+	} {
+		if got := CiliumOwnsSysctl(key); got != want {
+			t.Errorf("CiliumOwnsSysctl(%q) = %t, want %t", key, got, want)
+		}
+	}
+}
+
+// A profile may set the default reverse-path filter and a glob over host
+// interface names that cannot reach a Cilium one.
+func TestValidateAcceptsAHostInterfaceGlob(t *testing.T) {
+	for _, line := range []string{"net.ipv4.conf.default.rp_filter=1", "net.ipv4.conf.en*.rp_filter=1", "net.ipv4.conf.eth?.rp_filter=1", "net.ipv4.conf.[en]*.rp_filter=1"} {
+		p := full()
+		p.Sysctls[0] = line
+		if err := p.Validate(); err != nil {
+			t.Errorf("%s: Validate = %v", line, err)
 		}
 	}
 }

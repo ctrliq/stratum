@@ -51,7 +51,7 @@ const slaveRootMountinfo = "30 1 0:24 / / rw,relatime master:36 - ext4 /dev/sda1
 const slaveSharedRootMountinfo = "30 1 0:24 / / rw,relatime shared:102 master:36 - ext4 /dev/sda1 rw\n"
 
 // Prereqs wires the check in. A source pin, because Prereqs runs its whole
-// host stack (the cgroup-v2 floor check, a real sysctl --system) before it,
+// host stack (the cgroup-v2 floor check, a real sysctl) before it,
 // which no external test can stand in for.
 func TestPrereqsCallsEnsureRootShared(t *testing.T) {
 	fset := token.NewFileSet()

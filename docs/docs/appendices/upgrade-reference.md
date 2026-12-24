@@ -796,8 +796,9 @@ not compile, is refused with exit code `11`, and its reason is relayed as a
 `WARN` line.
 
 - Install the `apparmor` package on that node, or fix what the reason names,
-  and re-run. Setting the restriction to `0` in a file under `/etc/sysctl.d`
-  also lets the node through, and turns that hardening off.
+  and re-run. Setting the restriction to `0` in a file under `/etc/sysctl.d`,
+  applied with `sysctl -p <that file>`, also lets the node through, and turns
+  that hardening off.
 - Before you upgrade, add `signal (receive) peer=runc,` to each `Localhost`
   profile of your own that has `signal` rules, on every node that loads it.
   Once a node runs this build, runc stops containers as `runc`, and a pod

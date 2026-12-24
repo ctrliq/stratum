@@ -53,6 +53,23 @@ refuses rather than letting you find out afterwards.
 
 ### Changes awaiting release
 
+`stratum up` no longer runs `sysctl --system`. It applies only Stratum's own
+sysctl files, `99-stratum.conf` and a profile's drop-in, with `sysctl -p`. On
+procps, `--system` applies `/etc/sysctl.conf` after every drop-in. A host that
+set `net.ipv4.conf.all.rp_filter` there, as CIS OS hardening does, took back
+the `0` Cilium sets on every `stratum up`. Pod networking on that node broke
+until Cilium set it again. The host's own files are applied at boot and left
+alone. After you change a host sysctl file, run `sysctl -p <that file>` or
+reboot.
+
+If you build a Stratum binary that registers its own profiles with
+`cli.WithProfiles`, a profile may no longer set a reverse-path filter key
+Cilium sets: `all`, an `lxc*` or `cilium_*` interface, or a glob that can
+match them. Nor may it set a key with a path part that is empty, starts with
+a dot or holds a backslash. The node commands that read profiles, `stratum up`
+among them, fail with an error naming the key. See
+[Host settings](../installation/index.md#host-settings).
+
 A worker that is reinstalled and joins again while its old Node is still
 registered is now held. Its certificate request already waited for you to
 approve it; when you do, the operator adds

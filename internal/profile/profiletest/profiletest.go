@@ -33,7 +33,6 @@ var Sysctls = []string{
 	"kernel.kptr_restrict=1",
 	"kernel.dmesg_restrict=1",
 	"kernel.yama.ptrace_scope=1",
-	"net.ipv4.conf.all.rp_filter=1",
 }
 
 // Hardened is the fixture with the given file bodies and secret: files are
