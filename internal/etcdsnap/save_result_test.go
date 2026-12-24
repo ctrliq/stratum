@@ -2,6 +2,7 @@ package etcdsnap_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -295,5 +296,28 @@ func TestSaveContextFillsResult(t *testing.T) {
 			}
 			c.check(t, dir, path, res)
 		})
+	}
+}
+
+// A save that cannot hash its snapshot keeps it and says so: an upload nobody
+// has a digest for cannot be checked at a restore.
+func TestSaveReportsASnapshotItCannotHash(t *testing.T) {
+	fakeEtcdctl(t, "mkdir \"$3\"")
+	var res etcdsnap.SaveResult
+	path, err := etcdsnap.SaveContext(context.Background(), io.Discard, etcdsnap.SaveOptions{Dir: t.TempDir(), Host: "cp1", Result: &res})
+	if path == "" || err == nil || !strings.Contains(err.Error(), "SHA-256") || res.SHA256 != "" {
+		t.Errorf("path %q, err = %v, digest %q; want the path, an error naming the SHA-256 and no digest", path, err, res.SHA256)
+	}
+}
+
+func TestFileSHA256StopsWithItsContext(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.db")
+	if err := os.WriteFile(p, []byte("snapshot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if sum, err := etcdsnap.FileSHA256(ctx, p); !errors.Is(err, context.Canceled) || sum != "" {
+		t.Errorf("FileSHA256 = %q, %v; want the cancellation and no digest", sum, err)
 	}
 }

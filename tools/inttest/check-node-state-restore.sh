@@ -127,6 +127,8 @@ if out=$($W snapshot restore-node-state "$bundle" --identity-file "$KEEP/identit
 else
   fail "node-state restore failed: $out"; done_testing; exit 1
 fi
+snap_digest=$(sha256sum "$KEEP/inttest-node-state.db" | cut -d' ' -f1)
+assert_contains "the restore gives the digest of the snapshot taken with the bundle" "--sha256 $snap_digest --yes" "$out"
 if differs=$(same_keys); then
   pass "the cluster CA, the service-account key and the rest are the ones the cluster had (${keys[*]})"
 else
@@ -149,7 +151,7 @@ if differs=$(same_keys); then pass "the start kept the restored keys"; else fail
 mkdir -p /var/backups/etcd
 chmod 700 /var/backups/etcd
 install -m 0600 "$KEEP/inttest-node-state.db" /var/backups/etcd/
-if out=$($W snapshot restore /var/backups/etcd/inttest-node-state.db --yes 2>&1); then
+if out=$($W snapshot restore /var/backups/etcd/inttest-node-state.db --sha256 "$snap_digest" --yes 2>&1); then
   pass "the snapshot was restored on the replacement"
 else
   fail "snapshot restore on the replacement failed: $out"; done_testing; exit 1

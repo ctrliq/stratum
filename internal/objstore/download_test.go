@@ -2,11 +2,14 @@ package objstore
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -172,5 +175,55 @@ func TestDownloadSurvivesADirSwap(t *testing.T) {
 	}
 	if es, _ := os.ReadDir(victim); len(es) != 0 {
 		t.Errorf("victim holds %d entries; the download followed the swapped symlink", len(es))
+	}
+}
+
+// An object with another digest never reaches name: what is there stays, and
+// the download is not left behind under a temp name.
+func TestDownloadSHA256(t *testing.T) {
+	saved := strings.Repeat("snap", 2<<20) // over the downloader's part size, so it arrives in parts
+	want := fmt.Sprintf("%x", sha256.Sum256([]byte(saved)))
+	for _, tc := range []struct {
+		name, object string
+		refused      bool
+	}{
+		{"the object that was saved", saved, false},
+		{"one byte changed in the last part", saved[:len(saved)-1] + "X", true},
+		{"a truncated object", saved[:len(saved)-1], true},
+		{"an empty object", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// ServeContent honours Range as S3 does, except on an empty object.
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.object == "" {
+					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+					return
+				}
+				http.ServeContent(w, r, "", time.Time{}, strings.NewReader(tc.object))
+			}))
+			defer srv.Close()
+			target := &Target{Endpoint: srv.URL, Bucket: "b", AccessKey: "k", SecretKey: "s", PathStyle: true}
+			root, dir := openRoot(t)
+			p := filepath.Join(dir, "x.db")
+			if err := os.WriteFile(p, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			err := target.DownloadSHA256(ctx, root, "x.db", want)
+			kept := tc.object
+			if tc.refused {
+				kept = "old"
+			}
+			if (err != nil) != tc.refused {
+				t.Fatalf("err = %v, want refused = %v", err, tc.refused)
+			}
+			if b, _ := os.ReadFile(p); string(b) != kept {
+				t.Errorf("x.db holds %d bytes, want the %d of the kept file", len(b), len(kept))
+			}
+			if es, _ := os.ReadDir(dir); len(es) != 1 {
+				t.Errorf("dir holds %d entries, want only x.db", len(es))
+			}
+		})
 	}
 }

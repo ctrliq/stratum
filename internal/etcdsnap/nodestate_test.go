@@ -1,10 +1,12 @@
 package etcdsnap_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -111,8 +113,10 @@ func TestSaveTakesAndUploadsTheNodeStateBundle(t *testing.T) {
 	fakeEtcdctl(t, "printf snapshot > \"$3\"")
 	ns, id := nodeStateFixture(t)
 	var bucket recordingBucket
-	path, err := etcdsnap.SaveContext(context.Background(), io.Discard, etcdsnap.SaveOptions{
-		Dir: dir, Host: "cp1", Evidence: true, S3: bucket.target(t, "clusters/a"), NodeState: ns,
+	var out bytes.Buffer
+	var res etcdsnap.SaveResult
+	path, err := etcdsnap.SaveContext(context.Background(), &out, etcdsnap.SaveOptions{
+		Dir: dir, Host: "cp1", Evidence: true, S3: bucket.target(t, "clusters/a"), NodeState: ns, Result: &res,
 	})
 	if err != nil {
 		t.Fatalf("SaveContext: %v", err)
@@ -143,6 +147,10 @@ func TestSaveTakesAndUploadsTheNodeStateBundle(t *testing.T) {
 	m, err := nodebackup.Inspect(plain, nodebackup.Destination{PKIDir: ns.Sources.PKIDir, StatePath: ns.Sources.StatePath})
 	if err != nil || m.Snapshot != snapshot || m.Hostname != "cp1" || m.NodeIP != "10.0.0.1" {
 		t.Errorf("manifest = %+v (%v), want this host and snapshot %s", m, err, snapshot)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("snapshot")))
+	if m.SnapshotSHA256 != digest || res.SHA256 != digest || !strings.Contains(out.String(), "snapshot SHA-256: "+digest+" ("+snapshot+")\n") {
+		t.Errorf("digest in the manifest %q, the result %q, the output %q; want %s in each", m.SnapshotSHA256, res.SHA256, out.String(), digest)
 	}
 	want := []string{"clusters/a/" + snapshot, "clusters/a/node-state/" + filepath.Base(bundles[0])}
 	if got := slices.Sorted(slices.Values(bucket.puts)); !slices.Equal(got, want) {

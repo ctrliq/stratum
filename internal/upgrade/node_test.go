@@ -2078,8 +2078,8 @@ func TestPreUpgradeSnapshotWritesProgressThroughWriter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
-	if progress.String() != "saved snapshot\n" {
-		t.Fatalf("snapshot progress = %q, want the child process's report", progress.String())
+	if !strings.HasPrefix(progress.String(), "saved snapshot\nsnapshot SHA-256: ") {
+		t.Fatalf("snapshot progress = %q, want the child process's report, then the digest", progress.String())
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "snapshot" {
 		t.Fatalf("snapshot at requested path = %q, %v", data, err)

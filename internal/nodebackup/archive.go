@@ -69,6 +69,9 @@ type Meta struct {
 	// Snapshot is the etcd snapshot taken with this bundle, the one to
 	// restore beside it.
 	Snapshot string `json:"snapshot,omitempty"`
+	// SnapshotSHA256 is that snapshot's SHA-256 in lowercase hex; empty in a
+	// bundle from a release that did not record it.
+	SnapshotSHA256 string `json:"snapshotSHA256,omitempty"`
 }
 
 // File is one entry of a bundle.
@@ -400,6 +403,12 @@ func checkManifest(m Manifest) error {
 	for _, f := range m.Files {
 		if !printable(f.Path) || !printable(f.Link) {
 			return fmt.Errorf("the entry %q holds a character that is not printable", f.Path)
+		}
+	}
+	// Printed as part of a command to run, like the config path.
+	if m.SnapshotSHA256 != "" {
+		if b, err := hex.DecodeString(m.SnapshotSHA256); err != nil || len(b) != sha256.Size || strings.ToLower(m.SnapshotSHA256) != m.SnapshotSHA256 {
+			return fmt.Errorf("snapshotSHA256 %q is not a SHA-256 digest", m.SnapshotSHA256)
 		}
 	}
 	if m.ConfigPath != "" && (!filepath.IsAbs(m.ConfigPath) || filepath.Clean(m.ConfigPath) != m.ConfigPath) {

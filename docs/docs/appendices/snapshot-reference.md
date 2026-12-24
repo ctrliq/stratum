@@ -176,7 +176,7 @@ invocation.
 
 `snapshot save -o json` (or `--output json`) writes one JSON document to
 stdout and nothing else. Everything the text output prints on stdout — the
-etcdctl progress, `node state saved: …`, prune `WARN` lines,
+etcdctl progress, `snapshot SHA-256: …`, `node state saved: …`, `WARN` lines,
 `snapshot saved: …`, the `uploaded to s3 bucket …` lines and the stop line —
 goes to stderr instead. An error still prints on stderr as `stratum: <error>`,
 exactly as in text mode. Any other `-o` value is refused before the snapshot
@@ -191,7 +191,7 @@ config is read, and nothing is saved.
 | `schemaVersion` | `1` |
 | `outcome` | `saved`, `incomplete`, `failed` or `stopped` |
 | `dir` | the snapshot directory in effect |
-| `snapshot` | `path` and `name` of the snapshot; `null` when none was taken |
+| `snapshot` | `path`, `name` and `sha256` of the snapshot; `null` when none was taken. `sha256` is absent when a signal stopped the save before it was computed, or the file could not be read back |
 | `uploads` | one entry per S3 upload: `artifact` (`snapshot` or `node-state`), `bucket`, `prefix`, `key`, `result` (`succeeded` or `failed`), and for a failure a `condition` (`denied`, `timeout`, `cancelled` or `failed`) and a fixed `reason`. `[]` when no S3 target is in force |
 | `nodeState` | the node-state bundle: `result` (`saved`, `failed`, `stopped`, `skipped` for `--no-node-state`, `not-configured` when `spec.snapshots.nodeState` names no recipient, or `not-attempted`), its `path` when one was written, and for a failure a `condition` (`save-failed`, `upload-failed` or `recipients-unreadable`) and a fixed `reason` |
 | `failure` | for `outcome` `failed` only: a `condition` (`config-unreadable` or `etcd-save-failed`) and a fixed `reason`; otherwise `null` |
@@ -218,6 +218,7 @@ it had one.
 | a signal after the snapshot, no bundle asked for and no upload running | `saved` | set | as the upload ended, or `[]` | `skipped` or `not-configured` | 0 |
 | saved, no S3 target | `saved` | set | `[]` | `saved`, `skipped` or `not-configured` | 0 |
 | saved and uploaded | `saved` | set | all `succeeded` | `saved`, `skipped` or `not-configured` | 0 |
+| saved, its SHA-256 could not be computed | `incomplete` | set, no `sha256` | as each upload ended, or `[]` | its own result | 1 |
 | saved, snapshot upload failed | `incomplete` | set | snapshot `failed` | its own result | 1 |
 | saved, node-state bundle failed | `incomplete` | set | `[]` with no S3 target; else snapshot `succeeded`, and node-state `failed` if its upload failed | `failed` | 1 |
 | saved, snapshot upload and bundle both failed | `incomplete` | set | snapshot `failed` | `failed` | 1 |
@@ -287,6 +288,11 @@ separately. The first one set wins:
   not in the snapshot. The [node-state bundle](#the-node-state-bundle) carries
   it with the rest of `/var/lib/stratum/pki/`. A reader with the snapshot and
   the key can read the encrypted Secrets. A restore without the key cannot.
+- Whoever can write the bucket chooses what an unchecked restore from it puts in
+  the datastore, which is cluster-admin and root on the nodes. Every control
+  plane's S3 credential can. `snapshot restore s3://…` therefore asks for the
+  snapshot's SHA-256; see
+  [Record each snapshot's digest](../cluster-admin/snapshot-restore.md#record-each-snapshots-digest).
 - An S3 credential used for backups needs write, list and delete on the
   bucket. One used for `snapshot restore s3://…` also needs read.
 
@@ -303,12 +309,32 @@ separately. The first one set wins:
 | an absolute path | used as given |
 | any other relative path | prefixed with the current directory and not otherwise changed, so `..` after a symlink still follows the symlink |
 | `.`, `..` or another directory | refused before anything is stopped |
-| `s3://<bucket>/<key>` | downloaded from the configured S3 target, then restored |
+| `s3://<bucket>/<key>` | downloaded from the configured S3 target, checked against `--sha256`, then restored |
 
 Without `--yes`, restore exits with
 `stratum snapshot restore is disruptive (resets etcd on this seed node); re-run with --yes`.
 
-The MCP `snapshot_restore` tool resolves a bare name in the snapshot directory.
+### Checking the snapshot's digest
+
+| Flag | `s3://` URL | Name or file |
+|---|---|---|
+| `--sha256 <digest>` | the download is checked before it is kept | the file is checked |
+| `--no-sha256` | restored unchecked, with a warning | no effect |
+| neither | refused before anything is downloaded | restored unchecked |
+
+- The digest is the 64 hex digits `snapshot save` prints, in either case, with
+  or without a leading `sha256:`. Any other value, an empty one included, is
+  refused, and so are both flags together.
+- A snapshot with another digest is refused before the API server and etcd are
+  stopped. A refused download is deleted, and a local file of that name stays
+  as it was.
+- With `--no-sha256` the download replaces a local file of that name and stays
+  in the snapshot directory, where a later restore by name finds it.
+- Snapshots saved by a release that printed no digest need `--no-sha256`, or
+  the digest of the original file from the control plane that took it.
+
+The MCP `snapshot_restore` tool restores local files only and does not check a
+digest. It resolves a bare name in the snapshot directory.
 It refuses any other relative path, so pass it an absolute path for a file
 elsewhere.
 
@@ -338,7 +364,8 @@ exits with
 ### Downloading an s3:// snapshot
 
 - The snapshot is downloaded into the snapshot directory under its key's base
-  name. It replaces any local file of that name, and is restored from there.
+  name. Once its digest is checked it replaces any local file of that name, and
+  is restored from there.
 - Restore opens the snapshot directory one path component at a time from `/`,
   without following symlinks, and creates each missing component with mode
   `0700`. It refuses the directory, and downloads nothing, when:
@@ -351,7 +378,8 @@ exits with
   directory it opened and checked, so renaming the directory or replacing it
   with a symlink during the download does not move where the file lands.
 - The file is written with mode `0600` to a temporary name, `.<name>.<digits>`,
-  and renamed into place when the download completes. A failed download leaves
+  and renamed into place when the download is complete and has the digest
+  `--sha256` names. A failed or refused download leaves
   an existing local file of that name untouched.
 - A download killed partway, by `SIGKILL` or a power loss, leaves the temporary
   file behind, holding a partial copy of the snapshot. The next
@@ -465,6 +493,7 @@ plane takes a bundle with every scheduled snapshot and every
 | In S3 | `<prefix>/node-state/`, one level below the snapshots |
 | Retention | The snapshots' `retain`, counted for this host's scheduled bundles alone. The bundle of a `--name` snapshot is kept, as the snapshot is |
 | Holds | `/var/lib/stratum/pki/`, with the at-rest key under a profile that encrypts Secrets, `/var/lib/stratum/config/node.yaml`, `/etc/stratum/`, `/var/lib/stratum/manifests/`, and the cluster config file when it is kept outside `/etc/stratum` |
+| Records | The name and SHA-256 of the snapshot taken with it, which `stratum snapshot restore-node-state` prints |
 | Leaves out | The kubeconfigs and the systemd unit, which `stratum up` writes again. It also leaves out the image archives in `/etc/stratum/images.d/`: copy them back yourself before the first start |
 | Limits | 16 MiB for one file and 64 MiB in all. A node over either takes no bundle, and the save says which file. A link is taken only when it points to a file beside it. A save checks its bundle the way a restore will, and refuses to keep one a restore would turn away. |
 | Encryption | HPKE (RFC 9180) with X25519, HKDF-SHA256 and AES-256-GCM. One data key seals the bundle and is wrapped for each recipient, at most 16. |

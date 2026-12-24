@@ -53,6 +53,16 @@ refuses rather than letting you find out afterwards.
 
 ### Changes awaiting release
 
+`stratum snapshot restore s3://…` now needs `--sha256` with the snapshot's
+digest, and refuses an object that does not have it before anything is stopped.
+Before, it restored whatever the bucket held, so anyone who could write the
+bucket could choose the restored datastore. **Scripts that restore from S3 must
+pass `--sha256`, or `--no-sha256` to restore unchecked.** `stratum snapshot save`
+and the scheduled snapshot print the digest, `-o json` reports it as
+`snapshot.sha256`, and the node-state bundle records it. Restoring a local file
+is unchanged; `--sha256` checks one there too. See
+[Record each snapshot's digest](../cluster-admin/snapshot-restore.md#record-each-snapshots-digest).
+
 A worker that is reinstalled and joins again while its old Node is still
 registered is now held. Its certificate request already waited for you to
 approve it; when you do, the operator adds

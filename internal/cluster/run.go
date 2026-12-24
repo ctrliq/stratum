@@ -594,7 +594,7 @@ var (
 	// etcd is still coming up (see snapshotLoop).
 	snapshotStartRetry = time.Minute
 	// snapshotSave returns SaveContext's path beside its error: a path with
-	// an error is a local snapshot whose S3 upload failed, which the loop's
+	// an error is a local snapshot whose digest, S3 upload or bundle failed, which the loop's
 	// start phase must not mistake for etcd not being up yet.
 	snapshotSave = func(ctx context.Context, c *ClusterConfig) (string, error) {
 		// The save's prune warnings are the daemon's log: the controller's

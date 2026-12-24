@@ -28,6 +28,11 @@ copied from disk. The supervisor on each control plane takes one every 12
 hours. When an S3 target is configured, Stratum uploads each snapshot as well
 as keeping it locally.
 
+Each save prints the snapshot's SHA-256 digest:
+`snapshot SHA-256: <digest> (<name>)`. Record it somewhere other than the
+bucket: a restore from S3 asks for it. See
+[Record each snapshot's digest](#record-each-snapshots-digest).
+
 `snapshot save -o json` prints the result as one JSON document instead; see
 [Machine-readable save output](../appendices/snapshot-reference.md#machine-readable-save-output).
 
@@ -107,6 +112,42 @@ which the node reads keys.
 
     See [Snapshot security](../appendices/snapshot-reference.md#snapshot-security).
 
+### Record each snapshot's digest
+
+!!! warning "Write access to the bucket is cluster-admin at the next restore"
+    A restore replaces the whole datastore: RBAC, Secrets and workloads. Anyone
+    who can write the bucket can replace a snapshot in it with one of their own,
+    and is cluster-admin, and root on the nodes, once it is restored. That
+    includes every control plane, because each one's S3 credential can write,
+    list and delete there. etcd's own hash is inside the file, so it finds a
+    damaged snapshot and not a replaced one.
+
+    The digest closes this. `snapshot restore s3://…` needs `--sha256` with the
+    digest the save printed, and refuses any other object before it stops
+    anything. Limit who can write the bucket as you limit who is cluster-admin,
+    and turn on object versioning or object lock if your store has them: the
+    digest detects a replaced snapshot but does not bring the original back.
+
+Where to find a snapshot's digest:
+
+- **The save's output.** For a scheduled snapshot that is the controller's log.
+  On the control plane that took it:
+
+    ```console
+    # journalctl -u stratum | grep 'snapshot SHA-256:'
+    ```
+
+- **The snapshot file**, while the control plane that took it still has it:
+  `sha256sum /var/backups/etcd/<name>.db`. Do not take the digest from a copy
+  you downloaded from the bucket: it matches whatever the bucket held.
+- **The node-state bundle** taken with the snapshot.
+  `snapshot restore-node-state` prints it. Trust it only when `--ca-sha256`
+  matched, because anyone can make a bundle for a CA of their own.
+
+Copy the digests off the cluster, for example by shipping the controller's log.
+The log and the local file are lost with the machine. A digest kept in the same
+bucket proves nothing, because whoever replaces the snapshot can replace it too.
+
 !!! warning "A snapshot on the same disk does not survive losing the machine"
     Configure remote storage if the cluster matters. A snapshot still does not
     hold the cluster CA or the node state, and a replacement controller without
@@ -132,8 +173,20 @@ instead.
     # /usr/local/bin/stratum snapshot restore etcd-snapshot-<host>-<stamp>.db --yes
     ```
 
-    You can also pass a path to a file, or `s3://<bucket>/<key>` from the
-    configured S3 target. A name with no `/` is always looked up in the
+    You can also pass a path to a file. For a snapshot in the configured S3
+    target, pass its URL and the [digest you recorded](#record-each-snapshots-digest):
+
+    ```console
+    # /usr/local/bin/stratum snapshot restore s3://<bucket>/<key> --sha256 <digest> --yes
+    ```
+
+    If the object is not the snapshot that was saved, the restore refuses it and
+    the cluster keeps running untouched. `--no-sha256` restores without the
+    check, for a snapshot whose digest you do not have. Use it only if you trust
+    everyone who can write the bucket. Pass `--sha256` for a local file too if
+    you copied it from the bucket: without it, a local file is not checked.
+
+    A name with no `/` is always looked up in the
     snapshot directory, so pass `./<name>` for a file in the current directory.
     See [The snapshot argument](../appendices/snapshot-reference.md#the-snapshot-argument).
 
@@ -594,7 +647,9 @@ because that start otherwise creates a new CA. The commands call Stratum as
     If `/var/backups/etcd` already exists with looser permissions, run
     `sudo chmod 700 /var/backups/etcd` first. If the restored `snapshot.conf`
     names an S3 target you can reach, you can pass `s3://<bucket>/<key>`
-    instead.
+    instead, with `--sha256 <digest>`. Pass `--sha256` with a copied file too if
+    the copy came from the bucket. If you restored a node-state bundle with
+    `--ca-sha256`, it printed the digest of the snapshot taken with it.
 
     From the list the restore prints, the rejoins and the repeated restarts
     wait for step 8, and are needed only when control planes come back
