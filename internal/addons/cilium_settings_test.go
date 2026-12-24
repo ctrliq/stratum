@@ -35,7 +35,8 @@ func podChecksum(t *testing.T, m []byte, kind, name string) string {
 // checksum, so they do not restart.
 func TestCiliumDefaultSettingsRenderTheShippedManifest(t *testing.T) {
 	m := RenderCilium(false, CiliumSettings{})
-	shipped := pinCiliumOperatorToOneReplica(bytes.ReplaceAll(ciliumKPRTrueYAML, []byte(registrySentinel), []byte(ImageRegistry)))
+	shipped := pinCiliumOperatorToControlPlanes(pinCiliumOperatorToOneReplica(
+		bytes.ReplaceAll(ciliumKPRTrueYAML, []byte(registrySentinel), []byte(ImageRegistry))))
 	if want := appendCiliumBGPSecretsRBAC(shipped, false); !bytes.Equal(m, want) {
 		t.Fatal("the default settings changed the rendered manifest beyond the BGP secrets Role and RoleBinding")
 	}

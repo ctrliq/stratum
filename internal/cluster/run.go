@@ -1366,7 +1366,8 @@ waitForRegistration:
 		return
 	}
 	fmt.Fprintf(os.Stderr, "stratum: node %s did not register within %v — could not label it control-plane; "+
-		"run `stratum kubectl label node %s %s=true` or `stratum upgrade --cluster` will treat it as a worker\n",
+		"run `stratum kubectl label node %s %s=true` or `stratum upgrade --cluster` will treat it as a worker, "+
+		"and cilium-operator, local-path-provisioner and the dashboard cannot run on it\n",
 		hostname, nodeRegistrationGiveUp, hostname, k8sutil.ControlPlaneLabel)
 	<-ctx.Done()
 }
@@ -1380,7 +1381,8 @@ func labelUntilApplied(ctx context.Context, hostname string, err error) {
 	fmt.Fprintf(os.Stderr, "stratum: label control-plane %s: %v; retrying\n", hostname, err)
 	took, ok := retryUntilApplied(ctx, func(ctx context.Context) error { return labelControlPlane(ctx, hostname) }, func(err error) {
 		fmt.Fprintf(os.Stderr, "stratum: WARN: cannot label %s control-plane yet (%v); still retrying — until it lands, "+
-			"`stratum upgrade --cluster` and `stratum certs rotate-ca --cluster` treat it as a worker; label it by hand with %s=true\n",
+			"`stratum upgrade --cluster` and `stratum certs rotate-ca --cluster` treat it as a worker, "+
+			"and cilium-operator, local-path-provisioner and the dashboard cannot run on it; label it by hand with %s=true\n",
 			hostname, err, k8sutil.ControlPlaneLabel)
 	})
 	if ok {

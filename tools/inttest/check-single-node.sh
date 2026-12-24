@@ -111,6 +111,16 @@ pass "CoreDNS serving"
 sc=$($K get storageclass -o jsonpath='{range .items[*]}{.metadata.name}={.metadata.annotations.storageclass\.kubernetes\.io/is-default-class} {end}')
 assert_contains "local-path is the default StorageClass" "local-path=true" "$sc"
 
+# These three run only on control planes, and a single node is one.
+for d in kube-system/cilium-operator local-path-storage/local-path-provisioner stratum-dashboard/stratum-dashboard; do
+  if wait_for "$d to be available" 300 sh -c \
+    "$K -n ${d%/*} get deploy ${d#*/} -o jsonpath='{.status.availableReplicas}' | grep -qE '^[1-9]'"; then
+    pass "$d runs on the single node"
+  else
+    fail "$d does not run on the single node"
+  fi
+done
+
 # Live: services work with NO kube-proxy anywhere (Cilium replaces it).
 if $K get ds -n kube-system kube-proxy >/dev/null 2>&1; then
   fail "a kube-proxy DaemonSet exists — SKE runs without kube-proxy"
