@@ -18,6 +18,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ctrliq/stratum/internal/fileowner"
 )
 
 // DefaultAddr is where the HTTP transport listens when --addr is not given.
@@ -230,7 +232,7 @@ func readToken(path string) (string, error) {
 		return "", fmt.Errorf("MCP token file %s is mode %04o: other users can read it; chmod it to 0600", path, perm)
 	}
 	// The owner can read the file whatever its mode.
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != geteuid() {
+	if uid, ok := fileowner.UID(fi); !ok || uid != geteuid() {
 		return "", fmt.Errorf("MCP token file %s is not owned by the user running the server (uid %d)", path, geteuid())
 	}
 	b, err := io.ReadAll(f)

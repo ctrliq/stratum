@@ -16,6 +16,7 @@ import (
 
 	"github.com/ctrliq/stratum/internal/cluster"
 	"github.com/ctrliq/stratum/internal/etcdsnap"
+	"github.com/ctrliq/stratum/internal/fileowner"
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/interrupt"
 	"github.com/ctrliq/stratum/internal/nodebackup"
@@ -113,7 +114,7 @@ func readIdentityFile(path string) (nodebackup.Identity, error) {
 	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
 		return nodebackup.Identity{}, fmt.Errorf("identity file %s is mode %04o: other users can read it; chmod it to 0600", path, perm)
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != geteuid() {
+	if uid, ok := fileowner.UID(fi); !ok || uid != geteuid() {
 		return nodebackup.Identity{}, fmt.Errorf("identity file %s is not owned by the user running the restore (uid %d)", path, geteuid())
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 4096))
