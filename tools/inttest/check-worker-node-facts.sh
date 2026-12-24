@@ -49,18 +49,20 @@ for _ in 1 2 3 4 5 6; do
 done
 line=$(grep -F -- '--worker' <<<"$out" | head -1 || true)
 [[ -n $line ]] || { fail "token create never succeeded: $out"; done_testing; exit 1; }
-read -r token cahash < <(python3 -c '
+read -r token_file cahash < <(python3 -c '
 import shlex, sys
 a = shlex.split(sys.stdin.read())
-print(a[a.index("--token") + 1], a[a.index("--discovery-token-ca-cert-hash") + 1])
+print(a[a.index("--token-file") + 1], a[a.index("--discovery-token-ca-cert-hash") + 1])
 ' <<<"$line") || { fail "no parseable worker join line in token output"; done_testing; exit 1; }
-node_up cp2 --worker --server "https://$HA_VIP:6443" --token "$token" \
+copy_secret "$token_file" cp1 cp2
+node_up cp2 --worker --server "https://$HA_VIP:6443" --token-file "$token_file" \
   --discovery-token-ca-cert-hash "$cahash" --node-ip "$(ip_of cp2)" \
   --node-taint "$TAINT=true:NoSchedule" --node-label topology.kubernetes.io/zone=rack-1 \
   --runtime-handler "fake=$FAKE"
 wait_for "the worker to start" 600 node_started cp2 || { node_log cp2; exit 1; }
 wait_for "2 nodes Ready" 600 ready_at_least cp1 2 || { on cp1 "$K get nodes -o wide" || true; exit 1; }
 pass "cp2 joined as a worker"
+assert_token_not_in_argv cp2 "$token_file"
 
 # --- what the worker declared ---------------------------------------------------
 assert_contains "the worker registered with its startup taint" \

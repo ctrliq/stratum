@@ -654,8 +654,9 @@ because that start otherwise creates a new CA. The commands call Stratum as
 
     Join a freshly installed machine as in
     [Growing to three controllers](high-availability.md#growing-to-three-controllers).
-    Mint the token on the replacement and run the join command it prints, as
-    `sudo /usr/local/bin/stratum up --join ...`:
+    Mint the token on the replacement, copy the token file and the
+    certificate-key file it names to the new machine, and run the join command
+    it prints, as `sudo /usr/local/bin/stratum up --join ...`:
 
     ```console
     # /usr/local/bin/stratum token create --control-plane

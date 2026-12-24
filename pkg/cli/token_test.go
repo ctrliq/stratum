@@ -32,9 +32,10 @@ func okCmd(out *bytes.Buffer, revoked *[]string) tokenCmd {
 		create: func(w io.Writer, _ string, _ time.Duration, _ bool, confirm func(context.Context) error) (string, string, *metav1.OwnerReference, error) {
 			return "abcdef.0123456789abcdef", "sha256:aa", nil, nil
 		},
-		newCertKey:   func() (string, error) { return "deadbeef", nil },
-		uploadCerts:  func(_ string, _ *metav1.OwnerReference, _ func(context.Context) error) error { return nil },
-		writeKeyFile: func(string) (string, error) { return "/run/stratum/ha-certificate-key-test", nil },
+		newCertKey:     func() (string, error) { return "deadbeef", nil },
+		uploadCerts:    func(_ string, _ *metav1.OwnerReference, _ func(context.Context) error) error { return nil },
+		writeTokenFile: func(string) (string, error) { return "/run/stratum/join-token-test", nil },
+		writeKeyFile:   func(string) (string, error) { return "/run/stratum/ha-certificate-key-test", nil },
 		// Behaves like the real revoke: revokeMintedSecret folds a WARNING into
 		// the error when the delete fails, and that warning is the ONLY thing
 		// that ever tells an operator a live non-expiring credential is stranded.
@@ -69,6 +70,10 @@ func TestCreateTokenPrintsNothingUntilEveryStepSucceeds(t *testing.T) {
 		},
 		"uploadCerts": func(c tokenCmd) tokenCmd {
 			c.uploadCerts = func(_ string, _ *metav1.OwnerReference, _ func(context.Context) error) error { return boom }
+			return c
+		},
+		"writeTokenFile": func(c tokenCmd) tokenCmd {
+			c.writeTokenFile = func(string) (string, error) { return "", boom }
 			return c
 		},
 		"writeKeyFile": func(c tokenCmd) tokenCmd {
@@ -165,7 +170,7 @@ func TestCreateTokenSuccessPrintsAndKeeps(t *testing.T) {
 				t.Errorf("revoked %v on the success path", revoked)
 			}
 			got := out.String()
-			workerLine := "stratum up --worker --server https://cp:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:aa"
+			workerLine := "stratum up --worker --server https://cp:6443 --token-file '/run/stratum/join-token-test' --discovery-token-ca-cert-hash sha256:aa"
 			if has := strings.Contains(got, workerLine); has == cp {
 				t.Errorf("--control-plane=%v: worker join line present = %v, want %v:\n%s", cp, has, !cp, got)
 			}
@@ -189,14 +194,90 @@ func TestCreateTokenSuccessPrintsAndKeeps(t *testing.T) {
 			if hasFile := strings.Contains(got, "--certificate-key-file '/run/stratum/ha-certificate-key-test'"); hasFile != cp {
 				t.Errorf("certificate-key-file referenced = %v, want %v:\n%s", hasFile, cp, got)
 			}
-			// The safe-token guidance must appear for BOTH join forms: the HA command
-			// also carries --token, so a worker-only placement left the printed HA
-			// command advertising nothing safer than the bare flag.
-			if !strings.Contains(got, "--token-file <path>") || !strings.Contains(got, tokenEnvVar) {
-				t.Errorf("safe-token guidance missing for cp=%v (must name --token-file and $%s):\n%s", cp, tokenEnvVar, got)
+			// The token must never reach stdout either: a printed --token stays in
+			// the arguments of the supervisor `stratum up` becomes.
+			if strings.Contains(got, "0123456789abcdef") {
+				t.Errorf("the raw join token leaked to stdout:\n%s", got)
+			}
+			if n := strings.Count(got, "--token-file '/run/stratum/join-token-test'"); n != 1 {
+				t.Errorf("--token-file names the token's file %d time(s), want 1:\n%s", n, got)
+			}
+			for _, want := range []string{"copy that file to the same path on each joining node", "mode 0600", "Delete every copy"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("output does not say what to do with the token's file, missing %q:\n%s", want, got)
+				}
 			}
 		})
 	}
+}
+
+// TestPrintedJoinLineCarriesTheTokenByFile runs each printed join line through
+// a shell and `stratum up`'s own flags: the node must resolve the minted
+// token, while no argument of the process holds it.
+func TestPrintedJoinLineCarriesTheTokenByFile(t *testing.T) {
+	const minted = "abcdef.0123456789abcdef"
+	for _, cp := range []bool{false, true} {
+		t.Run(fmt.Sprintf("--control-plane=%v", cp), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "it's a dir")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TMPDIR", dir)
+			t.Setenv(tokenEnvVar, "")
+			var out bytes.Buffer
+			var revoked []string
+			c := okCmd(&out, &revoked)
+			c.writeTokenFile, c.writeKeyFile = writeJoinTokenFile, writeHACertKeyFile
+			if err := createToken("https://cp:6443", cp, token.DefaultTokenTTL, c); err != nil {
+				t.Fatal(err)
+			}
+			args := printedUpArgs(t, out.String())
+			for _, a := range args {
+				if strings.Contains(a, minted) {
+					t.Errorf("argument %q holds the token", a)
+				}
+			}
+			up := newUpCommand(rootConfig{})
+			if err := up.ParseFlags(args[1:]); err != nil {
+				t.Fatalf("`stratum up` refuses the printed flags %q: %v", args, err)
+			}
+			flag := func(name string) string { return up.Flags().Lookup(name).Value.String() }
+			got, err := resolveToken(flag("token"), flag("token-file"))
+			if err != nil || got != minted {
+				t.Errorf("the printed line resolves to token %q, %v; want the minted one", got, err)
+			}
+			if name := filepath.Base(flag("token-file")); !strings.HasPrefix(name, "stratum-join-token-") {
+				t.Errorf("token file is named %q, which does not say what it holds", name)
+			}
+			fi, err := os.Stat(flag("token-file"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm() != 0o600 {
+				t.Errorf("token file mode = %o, want 600", fi.Mode().Perm())
+			}
+		})
+	}
+}
+
+// printedUpArgs returns the arguments a shell passes to stratum when it runs
+// the join line in out.
+func printedUpArgs(t *testing.T, out string) []string {
+	t.Helper()
+	var join string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "stratum up --") {
+			join = line
+		}
+	}
+	if join == "" {
+		t.Fatalf("no join line in:\n%s", out)
+	}
+	got, err := exec.Command("sh", "-c", "stratum() { printf '%s\\n' \"$@\"; };\n"+join).CombinedOutput()
+	if err != nil {
+		t.Fatalf("printed command failed: %v: %s", err, got)
+	}
+	return strings.Split(strings.TrimSuffix(string(got), "\n"), "\n")
 }
 
 // TestCreateTokenUploadsBeforePrinting pins the ORDERING directly: the upload
@@ -257,11 +338,11 @@ func TestCreateTokenTreatsTheWriteAsTheHandover(t *testing.T) {
 		}
 	})
 
-	// Once the complete token reaches the terminal, keep it even if later
-	// output fails. A partial heading is not a token handover.
+	// Once the complete path of the token's file reaches the terminal, keep the
+	// token even if later output fails. A partial heading is not a handover.
 	t.Run("partially handed over: report, do not revoke", func(t *testing.T) {
 		var revoked []string
-		prefix := "\nControl-plane (HA) join:\n\n  stratum up --join https://cp:6443 --token abcdef.0123456789abcdef"
+		prefix := "\nControl-plane (HA) join:\n\n  stratum up --join https://cp:6443 --token-file '/run/stratum/join-token-test'"
 		w := &failingWriter{accept: len(prefix)}
 		c := okCmd(&bytes.Buffer{}, &revoked)
 		c.out = w
@@ -274,7 +355,7 @@ func TestCreateTokenTreatsTheWriteAsTheHandover(t *testing.T) {
 			t.Errorf("revoked %v after part of the credential was already printed; "+
 				"that turns a stranded credential into output that lies", revoked)
 		}
-		for _, wantStr := range []string{"partially printed", "WARNING", "until its expiration", "field-selector"} {
+		for _, wantStr := range []string{"partially printed", "WARNING", "/run/stratum/join-token-test", "until its expiration", "field-selector"} {
 			if !strings.Contains(err.Error(), wantStr) {
 				t.Errorf("message missing %q\n got: %v", wantStr, err)
 			}
@@ -283,27 +364,33 @@ func TestCreateTokenTreatsTheWriteAsTheHandover(t *testing.T) {
 }
 
 // TestCreateTokenWorkerHandoverEndsAtTheToken: on the worker path the token is
-// handed over once the whole token reaches the terminal, and not a byte before.
+// handed over once the whole path of its file reaches the terminal, and not a
+// byte before. Until then a failure removes the file.
 func TestCreateTokenWorkerHandoverEndsAtTheToken(t *testing.T) {
-	prefix := "\nWorker join:\n\n  stratum up --worker --server https://cp:6443 --token abcdef.0123456789abcdef"
+	path := filepath.Join(t.TempDir(), "join-token")
+	prefix := "\nWorker join:\n\n  stratum up --worker --server https://cp:6443 --token-file " + shellQuote(path)
 	for _, tc := range []struct {
 		name   string
 		accept int
 		revoke bool
 	}{
 		{name: "nothing written", accept: 0, revoke: true},
-		{name: "one byte short of the token", accept: len(prefix) - 1, revoke: true},
-		{name: "whole token written", accept: len(prefix), revoke: false},
+		{name: "one byte short of the path", accept: len(prefix) - 1, revoke: true},
+		{name: "whole path written", accept: len(prefix), revoke: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var revoked []string
 			c := okCmd(&bytes.Buffer{}, &revoked)
+			c.writeTokenFile = func(tok string) (string, error) { return path, os.WriteFile(path, []byte(tok), 0o600) }
 			c.out = &failingWriter{accept: tc.accept}
 			if err := createToken("https://cp:6443", false, token.DefaultTokenTTL, c); err == nil {
 				t.Fatal("a failed write was reported as success")
 			}
 			if got := len(revoked) == 1; got != tc.revoke {
 				t.Errorf("revoked = %v, want revoked %v", revoked, tc.revoke)
+			}
+			if _, err := os.Stat(path); os.IsNotExist(err) != tc.revoke {
+				t.Errorf("token file stat = %v, want removed %v", err, tc.revoke)
 			}
 		})
 	}
@@ -341,11 +428,16 @@ func TestCreateTokenKeyFileHandover(t *testing.T) {
 			var out bytes.Buffer
 			var revoked []string
 			c := okCmd(&out, &revoked)
-			var path string
+			var path, tokenPath string
 			c.writeKeyFile = func(key string) (string, error) {
 				var err error
 				path, err = writeHACertKeyFile(key)
 				return path, err
+			}
+			c.writeTokenFile = func(tok string) (string, error) {
+				var err error
+				tokenPath, err = writeJoinTokenFile(tok)
+				return tokenPath, err
 			}
 			if accepted >= 0 {
 				c.out = &failingWriter{accept: accepted}
@@ -355,11 +447,15 @@ func TestCreateTokenKeyFileHandover(t *testing.T) {
 				t.Fatalf("handover error: %v", err)
 			}
 			data, readErr := os.ReadFile(path)
+			tok, tokErr := os.ReadFile(tokenPath)
 			if accepted >= 0 {
-				if !os.IsNotExist(readErr) || len(revoked) != 1 {
-					t.Fatalf("zero handover must remove file and revoke: file=%v revoked=%v", readErr, revoked)
+				if !os.IsNotExist(readErr) || !os.IsNotExist(tokErr) || len(revoked) != 1 {
+					t.Fatalf("zero handover must remove both files and revoke: key=%v token=%v revoked=%v", readErr, tokErr, revoked)
 				}
 			} else {
+				if tokErr != nil || string(tok) != "abcdef.0123456789abcdef\n" {
+					t.Fatalf("handover must retain the token's file: %q, %v", tok, tokErr)
+				}
 				if readErr != nil || string(data) != "deadbeef\n" || len(revoked) != 0 {
 					t.Fatalf("handover must retain key and token: file=%v revoked=%v", readErr, revoked)
 				}
@@ -381,30 +477,38 @@ func TestCreateTokenIndependentHandoverBoundaries(t *testing.T) {
 		extra                        string // joinExtra, appended after the key's path
 	}{
 		{name: "heading", boundary: "Control-plane (HA) join:", keepToken: false},
-		{name: "partial token", boundary: "abcdef.0123456789abcdef", delta: -1},
-		{name: "complete token", boundary: "abcdef.0123456789abcdef", keepToken: true},
+		{name: "partial token path", boundary: "token path", delta: -1},
+		{name: "complete token path", boundary: "token path", keepToken: true},
 		{name: "partial path", boundary: "path", delta: -1, keepToken: true},
 		{name: "complete path", boundary: "path", keepToken: true, keepKey: true},
 		// The path was handed over; failing on the --cis after it must not
 		// delete the file it names.
 		{name: "complete path, then --cis", boundary: "path", keepToken: true, keepKey: true, extra: " --cis"},
-		{name: "short nil error", boundary: "abcdef.0123456789abcdef", delta: -1, shortNil: true},
+		{name: "short nil error", boundary: "token path", delta: -1, shortNil: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			var revoked []string
 			c := okCmd(&bytes.Buffer{}, &revoked)
 			c.joinExtra = tc.extra
-			var path string
+			var path, tokenPath string
 			c.writeKeyFile = func(key string) (string, error) {
 				var err error
 				path, err = writeHACertKeyFile(key)
 				return path, err
 			}
+			c.writeTokenFile = func(tok string) (string, error) {
+				var err error
+				tokenPath, err = writeJoinTokenFile(tok)
+				return tokenPath, err
+			}
 			c.out = handoverWriter(func(p []byte) (int, error) {
 				needle := tc.boundary
-				if needle == "path" {
+				switch needle {
+				case "path":
 					needle = shellQuote(path)
+				case "token path":
+					needle = shellQuote(tokenPath)
 				}
 				start := bytes.Index(p, []byte(needle))
 				if start < 0 {
@@ -422,6 +526,9 @@ func TestCreateTokenIndependentHandoverBoundaries(t *testing.T) {
 			}
 			if (len(revoked) == 0) != tc.keepToken {
 				t.Fatalf("revoked=%v, keepToken=%v", revoked, tc.keepToken)
+			}
+			if _, statErr := os.Stat(tokenPath); os.IsNotExist(statErr) == tc.keepToken {
+				t.Fatalf("token file stat = %v, keepToken=%v", statErr, tc.keepToken)
 			}
 			data, readErr := os.ReadFile(path)
 			if tc.keepKey {
@@ -447,21 +554,7 @@ func TestTokenJoinCommandQuotesKeyPath(t *testing.T) {
 	if err := createToken("https://cp:6443", true, token.DefaultTokenTTL, c); err != nil {
 		t.Fatal(err)
 	}
-	var join string
-	for _, line := range strings.Split(out.String(), "\n") {
-		if strings.Contains(line, "stratum up --join") {
-			join = line
-		}
-	}
-	if join == "" {
-		t.Fatal("missing HA command")
-	}
-	// Execute the printed command with a harmless stub, not a real join.
-	got, err := exec.Command("sh", "-c", "stratum() { printf '%s\\n' \"$@\"; };\n"+join).CombinedOutput()
-	if err != nil {
-		t.Fatalf("printed command failed: %v: %s", err, got)
-	}
-	args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n")
+	args := printedUpArgs(t, out.String())
 	if len(args) != 9 || args[7] != "--certificate-key-file" || args[8] != path {
 		t.Fatalf("shell did not preserve key path as one literal argument: %q", args)
 	}
@@ -471,6 +564,24 @@ func TestKeyFileRejectsMultilineTempDirectory(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir()+"\nambiguous")
 	if _, err := writeHACertKeyFile("secret"); err == nil || !strings.Contains(err.Error(), "line breaks") {
 		t.Fatalf("want explicit multiline-path rejection, got %v", err)
+	}
+}
+
+// TestCreateTokenKeyFileFailureRemovesTheTokenFile: the token's file is
+// written first, so a certificate-key file that cannot be written must take
+// it away again along with the token.
+func TestCreateTokenKeyFileFailureRemovesTheTokenFile(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	var revoked []string
+	c := okCmd(&bytes.Buffer{}, &revoked)
+	c.writeTokenFile = writeJoinTokenFile
+	c.writeKeyFile = func(string) (string, error) { return "", errors.New("no space left on device") }
+	if err := createToken("https://cp:6443", true, token.DefaultTokenTTL, c); err == nil {
+		t.Fatal("a failed key write was reported as success")
+	}
+	left, err := os.ReadDir(os.TempDir())
+	if err != nil || len(left) != 0 || len(revoked) != 1 {
+		t.Errorf("files left = %v (%v), revoked = %v; want no file and one revoke", left, err, revoked)
 	}
 }
 
@@ -753,7 +864,7 @@ func TestTokenCreateNamesTheVIP(t *testing.T) {
 	if err := createToken("https://10.0.0.10:6443", false, token.DefaultTokenTTL, okCmd(&out, &revoked)); err != nil {
 		t.Fatal(err)
 	}
-	if want := "stratum up --worker --server https://10.0.0.10:6443 --token abcdef.0123456789abcdef"; !strings.Contains(out.String(), want) {
+	if want := "stratum up --worker --server https://10.0.0.10:6443 --token-file "; !strings.Contains(out.String(), want) {
 		t.Errorf("printed worker join line does not name the VIP:\n%s", out.String())
 	}
 }

@@ -258,9 +258,9 @@ log "cp1 up, apiserver healthy"
 
 # ---------------------------------------------------------------------- joins
 
-# Current artifacts hand off the CA-decryption key through a file. Keep the
-# inline-key fallback for older release artifacts exercised by this harness.
-# The bootstrap token still travels in argv.
+# Current artifacts hand off the join token and the CA-decryption key through
+# files. Keep the inline fallbacks for older release artifacts exercised by this
+# harness. Its own joins still pass the bootstrap token in argv.
 log "minting join credentials"
 CERTKEY_FILE='' join_key_path=''
 # shellcheck disable=SC2154  # exit_status IS assigned, first thing in the same trap string
@@ -291,6 +291,9 @@ cp_line=$(grep -F -- '--join' <<<"$TOKEN_OUT" | head -1) || true
   die "no control-plane join line in token output"
 }
 parse_join_credentials "$cp_line" || die "could not parse token/hash/certificate-key handoff"
+if [[ -n $TOKEN_FILE ]]; then
+  TOKEN=$(take_token_file "$CP1_H" "$TOKEN_FILE") || die "could not read the join token from $TOKEN_FILE on $CP1_H"
+fi
 
 # Serially, and deliberately: each join adds an etcd member, and etcd membership
 # changes are one at a time. Two concurrent joins race the quorum.
@@ -326,6 +329,10 @@ if (( ${#WORKER_H[@]} > 0 )); then
     || die "worker token create failed"
   worker_line=$(grep -F -- '--worker' <<<"$WORKER_OUT" | head -1) || true
   parse_worker_credentials "$worker_line" || die "could not parse token/hash from the worker join line"
+  if [[ -n $WORKER_TOKEN_FILE ]]; then
+    WORKER_TOKEN=$(take_token_file "$CP1_H" "$WORKER_TOKEN_FILE") \
+      || die "could not read the join token from $WORKER_TOKEN_FILE on $CP1_H"
+  fi
   for h in ${WORKER_H[@]+"${WORKER_H[@]}"}; do
     start_node "$h" "--worker --server $(q "$SERVER") --token $(q "$WORKER_TOKEN") --discovery-token-ca-cert-hash $(q "$WORKER_CAHASH")"
   done
