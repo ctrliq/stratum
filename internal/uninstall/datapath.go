@@ -15,12 +15,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/pki"
+	"github.com/ctrliq/stratum/internal/procid"
 	"github.com/ctrliq/stratum/internal/toolenv"
 )
 
@@ -1331,10 +1333,18 @@ func foreignRuntimes(fx *hostEffects) (foreign, bystanders []string, err error) 
 		}
 		live[e.Name()] = comm
 		p := fmt.Sprintf("%s (pid %s)", comm, e.Name())
-		switch {
-		case matchComm(comm, sharingComms):
+		sharing := matchComm(comm, sharingComms)
+		if !sharing && !matchComm(comm, runtimeComms) {
+			continue
+		}
+		if real, err := canBeRuntime(fx, e.Name()); err != nil {
+			return nil, nil, fmt.Errorf("check whose process %s is: %w", p, err)
+		} else if !real {
+			continue
+		}
+		if sharing {
 			kubelets = append(kubelets, p)
-		case matchComm(comm, runtimeComms):
+		} else {
 			runtimes = append(runtimes, p)
 		}
 	}
@@ -1352,6 +1362,29 @@ func foreignRuntimes(fx *hostEffects) (foreign, bystanders []string, err error) 
 		return append(runtimes, pods...), nil, nil
 	}
 	return nil, runtimes, nil
+}
+
+// canBeRuntime is whether a process with a kubelet's, Cilium agent's or
+// runtime's name can be one that shares the datapath. Any process can take the
+// name. One that is not root's cannot share it, and a pod's own process is not
+// what runs the pods: the kubelet or runtime outside it is. A pod's cgroup alone
+// does not make a process the pod's: CRI-O puts its conmon there, which runs on
+// the host and can be all that is left to show another's pods. One in a
+// container that is not a pod's, such as a kubelet or Cilium agent under Docker,
+// can share it too.
+func canBeRuntime(fx *hostEffects, pid string) (bool, error) {
+	n, err := strconv.Atoi(pid)
+	if err != nil {
+		return false, err
+	}
+	if root, err := procid.RootOwned(fx.procRoot, n); err != nil || !root {
+		return false, err
+	}
+	if onHost, err := procid.OnHost(fx.procRoot, n); err != nil || onHost {
+		return onHost, err
+	}
+	pod, err := procid.PodUID(fx.procRoot, n)
+	return pod == "", err
 }
 
 // podEvidence names what shows that pods run on the node: a live process whose
@@ -1413,8 +1446,12 @@ func podEvidence(fx *hostEffects, live map[string]string) ([]string, error) {
 
 // underKubepods is whether a cgroup path has a kubepods cgroup in it: kubepods
 // under cgroupfs, kubepods.slice and its children under systemd, and a nested
-// kubelet's (kind's kubelet-kubepods.slice).
+// kubelet's (kind's kubelet-kubepods.slice). A cgroup an unprivileged user named
+// so is not one.
 func underKubepods(path string) bool {
+	if procid.IsUserCgroup(path) {
+		return false
+	}
 	for _, seg := range strings.Split(path, "/") {
 		if strings.Contains(seg, "kubepods") {
 			return true
