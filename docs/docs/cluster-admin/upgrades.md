@@ -39,6 +39,7 @@ link gives the check to run before you upgrade.
 | joins new workers during the upgrade | [Node client certificate approval](../appendices/upgrade-reference.md#node-client-certificate-approval) |
 | has a `HelmChart` with `spec.valuesSecrets` | [HelmCharts that take values from Secrets](../appendices/upgrade-reference.md#helmcharts-that-take-values-from-secrets) |
 | has nodes that declare `failure-domain.beta.kubernetes.io` or `beta.kubernetes.io/instance-type` labels | [Node labels a node can no longer declare](../appendices/upgrade-reference.md#node-labels-a-node-can-no-longer-declare) |
+| has a `CiliumNetworkPolicy` or `CiliumClusterwideNetworkPolicy` of your own | [Cilium policies with an invalid endPort](../appendices/upgrade-reference.md#cilium-policies-with-an-invalid-endport) |
 
 ## Stage the upgrade binary
 

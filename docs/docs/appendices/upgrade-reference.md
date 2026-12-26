@@ -1025,3 +1025,258 @@ Before you upgrade, check the config file on every control plane (by default
 instance type from a control plane with `stratum kubectl label node`. On a
 worker that saved one, restart it after the upgrade with `--node-label` giving
 the labels it should keep, or with `--clear-node-labels`.
+
+### Cilium policies with an invalid endPort
+
+This applies when you upgrade from a build whose Cilium is older than v1.20.6.
+`stratum version --components` prints a build's Cilium version. Cilium v1.20.6
+rejects a `CiliumNetworkPolicy` or `CiliumClusterwideNetworkPolicy` when any
+rule in it has one of these:
+
+- a reversed range, where `endPort` is lower than `port`
+- an `endPort` beside a named port, such as `port: http`
+
+!!! warning "A rejected policy stops being enforced, and the upgrade can still succeed"
+    Cilium drops the whole policy, including its valid rules, its egress rules
+    and its deny rules. A workload that no other policy selects can then become
+    open to all traffic. `stratum upgrade` does not check for these policies. In
+    a single-node test it exited 0, and afterwards every port probed to or from
+    the affected workloads was open unless another policy blocked it.
+
+Before you upgrade, list the policies to fix. The command needs `jq`, and
+permission to list both kinds across the cluster. It prints nothing when there
+are none. If it prints an error, the check did not run, even if it exits 0:
+
+```console
+$ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | select(any(.. | objects | select((.endPort? // 0) > 0); (.port|tostring|test("^[0-9]+$")|not) or ((.port|tonumber) > .endPort))) | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)"'
+```
+
+Cilium reads a port with a leading zero as octal (`0100` is 64), but this command
+reads it as decimal, so check any such port by hand before you change it.
+
+If any policy shows `False` under `VALID`, restore the last accepted revision
+with its original selectors, rules and `endPort` values intact. Wait until it
+shows `True` before saving the copy. If you cannot identify the accepted
+revision, stop: these steps do not cover that case. Do not repair it by editing
+only the broken rule, which can open traffic that the older version denies. Until
+a policy shows `True`, Cilium can still be enforcing an older version that
+`kubectl get` does not show. A Cilium agent restart drops that older version and
+opens what it denied, so restore the accepted revision promptly.
+
+Once no policy shows `False`, and before you change any other policy, save a copy
+of all of them:
+
+```console
+$ kubectl get cnp,ccnp -A -o yaml > policies-before.yaml
+```
+
+Do not overwrite this file once you start editing, and keep it after the upgrade.
+You need it before any later rollout of pods that use a port name: see
+[Later rollouts of pods that use a port name](#later-rollouts-of-pods-that-use-a-port-name).
+
+Fix each listed policy in the manifest or chart it comes from. Change only the
+entries where `endPort` is lower than `port` or sits beside a named port. Leave
+every other port and rule as it is, with one exception: before you change a named
+port under `ingress` or `ingressDeny`, read
+[A named port shared with a deny](#a-named-port-shared-with-a-deny).
+
+| Entry to change | Fix | Effect, compared with Cilium v1.20.5 |
+|---|---|---|
+| `endPort` lower than `port` | Omit `endPort`. | Same access |
+| Named port under `egress` or `egressDeny` | Keep the name and omit `endPort`. | Same access |
+| Named port under `ingress` | Keep the name and omit `endPort`. | Narrower: only the named port stays open. If a deny uses the same name, this can shrink that deny too: see [A named port shared with a deny](#a-named-port-shared-with-a-deny) first. |
+| Named port under `ingressDeny` | Only if no other `ingress` or `ingressDeny` entry on the same pods uses the name: keep the name and omit `endPort`. If the lowest number any selected pod gives the name is below `endPort`, also add an entry to the same rule with that number as `port`, the old `endPort` and the same `protocol`, if one is set. Make both changes in one edit. | Same or broader block. This can block traffic that worked before, including UDP if you omitted `protocol`. Test required connections before upgrading. Without the added entry, the rest of the range opens. |
+
+Single-node tests covered all four fixes. The ingress deny test included the
+numeric entry. Skipping it when the lowest port is at or above `endPort` was not
+tested. They tested an `endPort` lower than `port` under `ingress` only. These
+fixes were not tested on versions before v1.20.5. For a port name shared with a
+deny, Cilium v1.20.3 and v1.20.4 were compared on the policy engine only, not on
+a cluster.
+
+#### A named port shared with a deny
+
+Cilium v1.20.3 to v1.20.5 can apply the `endPort` from one named entry to every
+`ingress` and `ingressDeny` entry with the same name on the same pods, even in
+another policy. If you remove it from one entry, a deny elsewhere can shrink.
+When any of those entries has an `endPort` and any of them is under
+`ingressDeny`, follow the steps below for that name. Do not use the `ingressDeny`
+row in the table: its single edit is only for a name that no other entry shares.
+
+The `jq` command does not list valid entries. Search all your
+`CiliumNetworkPolicy` and `CiliumClusterwideNetworkPolicy` objects for
+`ingressDeny` entries with that name.
+
+Do not edit any existing `ingress` or `ingressDeny` entry for that name yet. In
+these steps, "the highest `endPort`" means the highest across all `ingress` and
+`ingressDeny` entries with that name on those pods, even if it comes from an
+allow.
+
+1. Find every `ingressDeny` rule with a named entry for that name, where the
+   lowest number any selected pod gives the name is below the highest `endPort`.
+   For each one, write one new policy in a file, `new-denies.yaml`:
+    - Use the same `kind` and namespace as the policy that holds the rule, and a
+      name that is not in use.
+    - Copy the rule's `endpointSelector` or `nodeSelector`, its
+      `enableDefaultDeny` if set, and every `from…` field exactly.
+    - Under `toPorts`, add one entry for each named entry of that name. Set `port`
+      to that lowest number, `endPort` to the highest `endPort`, and `protocol` to
+      that entry's, if set.
+2. Run `kubectl create -f new-denies.yaml`. Use `create`, not `apply`: it fails if
+   a name is taken.
+3. Save the script below as `check.sh` and run `bash check.sh new-denies.yaml`.
+   Continue only if the last line is `SAFE to remove endPort` and every node shows
+   a `has` line for every new policy.
+4. Remove `endPort` from the named entries for that name in your existing
+   policies. Add nothing else to them.
+
+If no rule needs a new policy, skip to step 4.
+
+Keep the new policies: they now deny the range. Do not edit them. To correct one,
+create a replacement under a new name and put it in the file in place of the old
+one. Delete the old one only after step 4.
+
+The new policies can block traffic that worked before, including UDP if an entry
+sets no `protocol`. Test required connections before upgrading.
+
+The check matters because a Cilium agent can process the removal before the new
+deny. The range is then open on that node until the agent catches up. The check
+only reads from the cluster.
+
+- Only `SAFE to remove endPort` is a pass.
+- The check reads only the file, so every new policy must be in it.
+- `MISSING` means that node's agent does not have the policy. Wait and rerun the
+  check. If it stays, restart the Cilium pod on that node and rerun. First run
+  `kubectl get cnp,ccnp -A` and restore any policy that shows `False`: a restart
+  drops its older version.
+- If a node joins or an agent restarts during or after the check, rerun it before
+  step 4.
+- A node that is not `Ready` fails the check. A node that has just become
+  unreachable can make it hang: press Ctrl-C and treat it as not safe.
+- You need permission to get both policy kinds, to get and list nodes, and to list
+  pods and `exec` in `kube-system`.
+
+```bash
+#!/usr/bin/env bash
+# Usage: bash check.sh new-denies.yaml   (the file you created the new numeric deny policies from)
+# Run before removing any endPort. Read-only: nothing is created or changed.
+fail() { echo "NOT SAFE: $*"; exit 1; }
+
+inpod=$(cat <<'POD'
+set -euo pipefail
+input=$(cat)
+have=$(timeout 30 cilium-dbg policy get -o json)
+out=$(printf '%s\n%s\n' "$input" "$have" | jq -rs '
+  def id: "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)";
+  def ranges: [(.spec // empty, .specs[]?) | .ingressDeny[]?.toPorts[]?.ports[]?
+    | select((.endPort // 0) > 0 and (.port | test("^[0-9]+$"))) | "\(.protocol // "ANY") \(.port)-\(.endPort)"] | join(", ");
+  (.[0] | if .kind == "List" then .items else [.] end) as $live
+  | .[1:-1] as $file
+  | [.[-1].policy | fromjson | .[].Labels[]? | select(.key == "io.cilium.k8s.policy.uid") | .value] as $agent
+  | if ($live | length) != ($file | length) then "REFUSE the cluster and the file do not list the same policies" else
+    $live[] | . as $p | id as $id
+    | [$file[] | select(.kind == $p.kind and .metadata.name == $p.metadata.name
+        and (.metadata.namespace // $p.metadata.namespace) == $p.metadata.namespace)] as $f
+    | if .metadata.generation != 1 then "REFUSE \($id): edited after it was created; create it again under a new name"
+      elif ($f | length) != 1 or $f[0].spec != .spec or $f[0].specs != .specs then "REFUSE \($id): differs from the file"
+      elif ranges == "" then "REFUSE \($id): has no numeric ingressDeny range"
+      elif (.metadata.uid | IN($agent[])) | not then "MISSING \($id)"
+      else "has \($id) (\(ranges))" end
+    end')
+[ -n "$out" ] || { echo "nothing to check"; exit 1; }
+if grep -E '^(REFUSE|MISSING)' <<<"$out"; then exit 1; fi
+rev=$(jq .revision <<<"$have")
+timeout 90 cilium-dbg policy wait "$rev" --max-wait-time 60 >/dev/null
+echo "$out"; echo "all endpoints at revision $rev"
+POD
+)
+
+[ -f "${1:-}" ] || fail "give the file you created the new deny policies from"
+file=$(kubectl create --dry-run=client -f "$1" -o json) || fail "cannot read $1"
+live=$(kubectl get -f "$1" -o json) || fail "a policy in $1 is not in the cluster, or cannot be read"
+nodes=$(kubectl get nodes -o name) && [ -n "$nodes" ] || fail "cannot list nodes"
+bad=0
+for node in $nodes; do
+  node=${node#node/} out=
+  ready=$(kubectl get node "$node" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}')
+  if [ "$ready" != True ]; then printf 'FAIL %s: node is not Ready\n' "$node"; bad=1; continue; fi
+  pod=$(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector "spec.nodeName=$node" -o name)
+  if [ -n "$pod" ] && out=$(printf '%s\n%s\n' "$live" "$file" | kubectl -n kube-system exec -i "$pod" -c cilium-agent -- bash -c "$inpod" 2>&1); then
+    printf 'ok   %s: %s\n' "$node" "$out"
+  else
+    printf 'FAIL %s: %s\n' "$node" "${out:-no Cilium agent pod}"; bad=1
+  fi
+done
+[ $bad = 0 ] || fail "do not remove endPort"
+echo "SAFE to remove endPort"
+```
+
+These steps were tested on the Cilium v1.20.5 and v1.20.6 policy engines, and on
+two arm64 nodes upgraded from v1.20.5 to v1.20.6 with the new policies in place.
+Cilium v1.20.3 and v1.20.4 were compared on the policy engine only, not on a
+cluster. The check was tested with a lag forced on one node. A gap between
+healthy agents was not reproduced.
+
+The deny steps, here and in the next section, were not tested on amd64, with HA
+control planes or with UDP traffic. Later rollouts and rollback were not tested
+with a `CiliumClusterwideNetworkPolicy` as the new deny.
+
+#### Later rollouts of pods that use a port name
+
+The upper bound for a port name is the highest `endPort` beside that name in any
+`ingress` or `ingressDeny` entry in `policies-before.yaml`, whichever pods the
+entry selects.
+
+Before you roll out pods that an `ingressDeny` rule with that name selects, and
+that give the name a number lower than the upper bound, deny the range first. Do
+this whether or not other entries share the name, and even if running pods
+already use the same number:
+
+1. For each of those rules, write a new policy in a new file, `later-denies.yaml`.
+   Build it as in step 1 of
+   [A named port shared with a deny](#a-named-port-shared-with-a-deny), but set
+   `port` to the lowest number that the new pods the rule selects give the name,
+   and `endPort` to the upper bound. The new policy also applies to pods already
+   running that the rule selects, so it can block traffic that works today. Test
+   required connections.
+2. Run `kubectl create -f later-denies.yaml`, then
+   `bash check.sh later-denies.yaml` with the script from that section.
+3. Roll out the pods only after the last line is `SAFE to remove endPort` and
+   every node shows a `has` line for every new policy. If a node joins or an agent
+   restarts before the rollout, rerun the check first.
+
+Optional: the upper bound can block more than Cilium v1.20.5 did. To narrow it for
+one `ingressDeny` rule, leave out the entries that select none of the new pods
+that rule selects. Use the result for that rule in the comparison and in step 1.
+
+#### Before and after the upgrade
+
+Upgrade only when both of these are true:
+
+- The `jq` command lists nothing except policies you checked by hand and found
+  valid.
+- No policy shows `False` under `VALID`:
+
+    ```console
+    $ kubectl get cnp,ccnp -A
+    ```
+
+A policy that shows `False` before the upgrade has an edit that Cilium rejected.
+Cilium can still be enforcing the version before that edit, but it stops when the
+upgrade restarts it. The `jq` command reads the edited version, so it can miss
+such a policy. Follow the restoration instructions above for policies that show
+`False`. Then rerun both pre-upgrade checks.
+
+After the upgrade, run `kubectl get cnp,ccnp -A` again to check that Cilium
+accepted every policy.
+
+A rejected policy shows `False` under `VALID`, and its `Valid` status condition
+gives the reason, for example `endPort must be greater than or equal to port` or
+`endPort cannot be used with a named port`. Fix the policy, and Cilium enforces
+it again without a restart.
+
+If you cannot fix it at once, you can roll back. In a single-node test, that
+restored enforcement only of policies that showed `True` under `VALID` before the
+upgrade. A policy that already showed `False` stayed open. A rollback can be
+refused, so read
+[Roll back a node](../cluster-admin/upgrades.md#roll-back-a-node) first.
