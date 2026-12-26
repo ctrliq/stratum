@@ -12,7 +12,7 @@
 start_cluster
 trap finish EXIT
 
-wait_for "default ServiceAccount" 60 $K get sa default
+wait_for "default ServiceAccount" 60 sh -c "$K get sa default"
 BB=$(/tools/mirror-images.sh --list | grep '/busybox:' | cut -d@ -f1)
 container() {  # name, path to run as
   cat <<EOF
