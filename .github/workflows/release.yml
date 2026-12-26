@@ -562,6 +562,9 @@ jobs:
         # configuration. The OS matrix belongs to nightly.
         env:
           PULUMI_CONFIG_PASSPHRASE: ${{ secrets.OSTESTS_PULUMI_PASSPHRASE }}
+          # Authenticates the pulumi plugin download; unauthenticated runner IPs hit
+          # GitHub's 60/hr API limit.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # Plain assignment first: a command substitution embedded in echo's
