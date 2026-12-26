@@ -103,11 +103,13 @@ runc_binaries = runc
 # Pinned to what upstream Kubernetes $(kubernetes_version) declares in
 # build/dependencies.yaml, NOT to etcd's latest release. Kubernetes' e2e and
 # storage tests are run against this exact etcd; tracking latest instead would
-# put SKE outside the tested combination.
+# put SKE outside the tested combination. The one exception is a security fix
+# kubeadm has not picked up: 3.7.3 fixes GO-2026-6107. Go back to kubeadm's pin
+# once it is 3.7.3 or newer.
 
 # renovate: datasource=github-tags depName=etcd-io/etcd
-etcd_version = 3.7.0
-etcd_revision = 4d71f7c83a2cef992d57abd3284edfaf66c91a4a
+etcd_version = 3.7.3
+etcd_revision = 0a173d0410a96d01091b484daae81365bbcde57e
 etcd_buildimage = $(default_buildimage)
 etcd_build_go_tags =
 etcd_build_go_cgo_enabled = 0
