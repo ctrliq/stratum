@@ -147,7 +147,7 @@ func TestWriteBundlesRemovesDroppedImporterFiles(t *testing.T) {
 
 func TestWriteBundlesKeepsBundledFilesAnIndexNames(t *testing.T) {
 	withImporterStacks(t, nil)
-	if err := os.WriteFile(filepath.Join(version.ManifestsDir, importerIndex), []byte(`["coredns/coredns.yaml","../x.yaml"]`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(version.ManifestsDir, stackpath.ImporterIndex), []byte(`["coredns/coredns.yaml","../x.yaml"]`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(filepath.Dir(version.ManifestsDir), "x.yaml")
@@ -173,5 +173,24 @@ func TestBundledStacksNamesEveryStackWriteBundlesStages(t *testing.T) {
 	}
 	if got := importerFiles(t); len(got) != 0 {
 		t.Errorf("writeBundles staged %v outside bundledStacks, so an importer could overwrite them", got)
+	}
+}
+
+// A rollback removes from a bundled stack directory only the files a start
+// stages, so StagedBundleFiles names every one of them.
+func TestStagedBundleFilesNamesEveryFileWriteBundlesStages(t *testing.T) {
+	withImporterStacks(t, nil)
+	cfg := &ClusterConfig{Spec: Spec{Storage: Storage{Default: addons.StorageLocalPath}, RuntimeClasses: []string{"nvidia"}}}
+	if err := writeBundles(cfg, &NodeState{Role: "controller", NodeIP: "10.0.0.11"}); err != nil {
+		t.Fatal(err)
+	}
+	staged := sortedStacks(stagedStacks(t, version.ManifestsDir))
+	for _, rel := range staged {
+		if !slices.Contains(StagedBundleFiles(), rel) {
+			t.Errorf("writeBundles staged %s, which StagedBundleFiles does not name", rel)
+		}
+	}
+	if len(staged) != len(StagedBundleFiles()) {
+		t.Errorf("writeBundles staged %v; StagedBundleFiles names %v", staged, StagedBundleFiles())
 	}
 }

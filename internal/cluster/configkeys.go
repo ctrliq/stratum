@@ -55,6 +55,11 @@ var configKeys = []ConfigKey{
 		Since:   nil,
 		Without: "nothing is denied between the namespaces it listed",
 	},
+	{
+		Key:     "spec.runtimeClasses",
+		Since:   []string{"v1.36.6-stratum.0-rc.1", "v1.37.2-stratum.0-rc.1"},
+		Without: "no RuntimeClass is published for the handlers it listed, and a pod that names one is not created",
+	},
 }
 
 // ConfigKeys returns the table.
