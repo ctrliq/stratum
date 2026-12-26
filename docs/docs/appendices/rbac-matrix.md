@@ -92,7 +92,7 @@ a review.
 
 | Identity | What it is |
 |---|---|
-| `Component cilium v1.20.5` | The network. The agent and operator RBAC is upstream's; see [Broad rights](#broad-rights). |
+| `Component cilium v1.20.6` | The network. The agent and operator RBAC is upstream's; see [Broad rights](#broad-rights). |
 | `Component coredns 1.15.0` | Cluster DNS; reads Services, Pods, Namespaces and EndpointSlices. |
 | `Component local-path v0.0.37` | The local-path storage provisioner; manages PersistentVolumes and its helper pods. |
 
@@ -120,7 +120,7 @@ a review.
 
 | Component | Version |
 |---|---|
-| cilium | `v1.20.5` |
+| cilium | `v1.20.6` |
 | coredns | `1.15.0` |
 | local-path | `v0.0.37` |
 
