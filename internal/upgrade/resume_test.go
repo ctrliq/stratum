@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"bytes"
+	"context"
 
 	"errors"
 	"fmt"
@@ -551,7 +552,7 @@ func etcdRollbackFixture(t *testing.T, restore func(io.Writer, etcdsnap.RestoreO
 	oldIP, oldMembers, oldRestore := rollbackNodeIP, rollbackMemberIPs, rollbackEtcdRestore
 	rollbackNodeIP = func() (string, error) { return "192.0.2.10", nil }
 	rollbackMemberIPs = func(string) ([]string, error) { return []string{"192.0.2.10"}, nil }
-	rollbackEtcdRestore = restore
+	rollbackEtcdRestore = func(_ context.Context, w io.Writer, o etcdsnap.RestoreOptions) error { return restore(w, o) }
 	t.Cleanup(func() { rollbackNodeIP, rollbackMemberIPs, rollbackEtcdRestore = oldIP, oldMembers, oldRestore })
 }
 

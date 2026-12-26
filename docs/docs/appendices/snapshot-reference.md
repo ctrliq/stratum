@@ -363,6 +363,84 @@ exits with
   on. Temporary files for other names stay until those names are restored; you
   can delete them by hand.
 
+### Waiting for another operation
+
+Before it stops anything, restore takes two locks in turn. A scheduled backup
+holds each of them briefly, and so can other operations on the node.
+
+| Lock | Error if it is still held after 30 seconds |
+|---|---|
+| node maintenance lock, `/run/stratum-upgrade.lock` | `<operation> is already running on this node (pid <pid> holds /run/stratum-upgrade.lock); nothing was changed` |
+| etcd data lock, `/var/lib/stratum-etcd.lock` | `etcd restore: etcd data lock: another operation is changing /var/lib/stratum/etcd: … (gave up after 30s; etcd restore did not stop any services or change the datastore)` |
+
+- Restore waits up to 30 seconds for each lock, so up to 60 seconds if both are
+  busy. It prints nothing while it waits.
+- Only a held lock is waited for. Any other lock error, such as a lock file that
+  cannot be opened, fails the restore at once with nothing stopped.
+- If a lock is still held after that, the restore is refused with nothing
+  stopped and the datastore unchanged. Run it again once the other operation
+  finishes.
+- `stratum rollback --etcd-snapshot` already holds the node maintenance lock, so
+  its restore waits only for the etcd data lock. The restore comes after the
+  binaries are rolled back. The error's `etcd restore did not stop any services
+  or change the datastore` covers the restore alone: any binaries the rollback
+  put back stay in place. Finish as in
+  [After a rollback's etcd restore is cancelled](#after-a-rollbacks-etcd-restore-is-cancelled).
+- `snapshot rejoin`, `snapshot prune-restores --yes` and `uninstall` do not
+  wait. They refuse at once if a lock they need is held.
+
+### Cancelling a restore
+
+You can cancel a restore safely only until it holds both locks. After that, let
+it finish.
+
+| Started with | While it waits for a lock | Once it holds both locks |
+|---|---|---|
+| `stratum snapshot restore` | Ctrl-C ends the command. Nothing was stopped or changed. | Ctrl-C kills the command partway and puts nothing back. Do not press it once `etcd restore: stopping apiserver + etcd` is printed. |
+| the MCP `snapshot_restore` tool | cancelled when the client cancels the call, the server gets a stop signal, or a stdio client disconnects. Nothing was stopped or changed. | none of these stops it: the restore runs to its end. A second stop signal kills the server, and the restore with it. |
+
+A cancelled MCP restore fails with
+`etcd restore: cancelled while taking its locks: context canceled (etcd restore did not stop any services or change the datastore)`.
+
+An HTTP client that only disconnects does not cancel a restore, even while it
+waits. The restore goes ahead once the lock is free. Cancel the call or stop the
+server instead.
+
+#### The restore inside a rollback
+
+The MCP `rollback` tool with `etcd_snapshot` is cancelled by the same three
+things, but only its etcd restore stops:
+
+- A cancel counts at any point before the restore holds the etcd data lock, even
+  while binaries are still being rolled back. They finish rolling back and stay
+  that way, and etcd is not restored.
+- Once the restore holds the lock, a cancel does nothing.
+- Without `etcd_snapshot`, a cancel does nothing.
+
+Ctrl-C on `stratum rollback` is not a clean cancel. It kills the command
+wherever it is, and any binaries already rolled back stay that way.
+
+#### After a rollback's etcd restore is cancelled
+
+The rollback fails with
+`stratum rollback: etcd was not restored: etcd restore: cancelled while taking its locks: context canceled (etcd restore did not stop any services or change the datastore)`.
+
+It stops there, so its last steps have not run. The supervisor can still be
+running the newer build. If the rollback was undoing an interrupted upgrade,
+`/var/lib/stratum/upgrade/in-progress.json` is still there. To finish:
+
+- **To restore etcd as well,** run the same rollback again, with the same
+  snapshot. It restores the same backup set again, then etcd, and then runs the
+  last steps.
+- **To keep etcd's current data,** run `stratum rollback` once without
+  `--etcd-snapshot`. It runs the last steps and leaves etcd's data alone. If it
+  says there is nothing to roll back, or that it removed the interrupted
+  upgrade's marker and restored nothing, you are done. Running it again after
+  that would roll back the upgrade before it.
+
+Do not use `stratum snapshot restore` to finish. It restores etcd but does not
+run the rollback's last steps.
+
 ### What restore does to the datastore
 
 Restore rebuilds this node's datastore from the snapshot and resets etcd to a

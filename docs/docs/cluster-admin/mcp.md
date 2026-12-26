@@ -483,6 +483,16 @@ none of which the server's own credential should ever be able to write. Do not
 add Secret or RBAC permissions to the selected MCP kubeconfig for these: they
 do not use it.
 
+`snapshot_restore` can wait up to 60 seconds for other operations on the node
+before it changes anything. While it waits, cancelling the call or stopping the
+server cancels the restore. Over HTTP, a client that only disconnects does not:
+the restore still runs.
+
+`rollback` with `etcd_snapshot` is cancelled the same way, but only its etcd
+restore stops. The binaries finish rolling back and stay that way, and you have
+to run the rollback again to finish it. See
+[Cancelling a restore](../appendices/snapshot-reference.md#cancelling-a-restore).
+
 `upgrade_apply` with `scope: cluster` runs only an upgrade binary an operator
 staged in `/var/lib/stratum/upgrade`. `from` is the binary's name there, or its
 full path. The binary must be a regular file, not a symlink, owned by root and

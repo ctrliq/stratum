@@ -1179,15 +1179,19 @@ func TestRestoreOwnsTheProductionRestoreEffects(t *testing.T) {
 		t.Error("runRestore's signature changed; want func runRestore(w io.Writer, o RestoreOptions, fx *restoreEffects) error")
 	}
 
-	delegates := false
-	ast.Inspect(restore.Body, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && id.Name == "runRestore" {
-			delegates = true
-		}
-		return true
-	})
-	if !delegates {
-		t.Error("Restore never mentions runRestore; the runner must be what the entry point calls")
+	mentions := func(fn *ast.FuncDecl, name string) bool {
+		found := false
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == name {
+				found = true
+			}
+			return true
+		})
+		return found
+	}
+	withContext := funcs["RestoreContext"]
+	if withContext == nil || !mentions(restore, "RestoreContext") || !mentions(withContext, "runRestore") {
+		t.Error("Restore must go through RestoreContext to runRestore; the runner must be what the entry points call")
 	}
 
 	// RemoveRestoreCopies keeps its exported signature: pkg/cli/snapshot.go and

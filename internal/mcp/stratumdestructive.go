@@ -137,7 +137,7 @@ func invalidateConnectors(connectors ...*kube.Connector) {
 type destructiveDeps struct {
 	upgradeNode          func(io.Writer, upgrade.NodeOptions) error
 	upgradeCluster       func(io.Writer, upgrade.ClusterOptions) error
-	rollbackNode         func(io.Writer, upgrade.RollbackOptions) error
+	rollbackNode         func(context.Context, io.Writer, upgrade.RollbackOptions) error
 	certsRotate          func(context.Context, io.Writer, certs.Options) (bool, error)
 	rotateCA             func(io.Writer, certs.CARotateOptions) error
 	rotateCACluster      func(context.Context, io.Writer, certs.CARotateOptions) error
@@ -148,7 +148,7 @@ type destructiveDeps struct {
 	// refuses a cluster run before it, and the flag validator owns that
 	// refusal, so no handler path reaches a nil field.
 	migrateKubeletCACluster func(context.Context, io.Writer, certs.KubeletCAOptions) error
-	restoreLocalSeed        func(io.Writer, string) error
+	restoreLocalSeed        func(context.Context, io.Writer, string) error
 	removeRestoreCopies     func([]etcdsnap.RestoreCopy) ([]etcdsnap.RestoreCopy, error)
 	rejoinEtcd              func(context.Context, io.Writer, string, bool) error
 	nodeRepoint             func(io.Writer, string) ([]string, error)
@@ -191,9 +191,7 @@ func destructiveDepsFor(buildClient func() (kubernetes.Interface, error)) destru
 		upgradeCluster: func(w io.Writer, o upgrade.ClusterOptions) error {
 			return upgrade.UpgradeCluster(w, o)
 		},
-		rollbackNode: func(w io.Writer, o upgrade.RollbackOptions) error {
-			return upgrade.RollbackNode(w, o)
-		},
+		rollbackNode: upgrade.RollbackNodeContext,
 		certsRotate: func(ctx context.Context, w io.Writer, o certs.Options) (bool, error) {
 			return certs.RotateContext(ctx, w, o)
 		},
@@ -212,9 +210,7 @@ func destructiveDepsFor(buildClient func() (kubernetes.Interface, error)) destru
 		migrateKubeletCACluster: func(ctx context.Context, w io.Writer, o certs.KubeletCAOptions) error {
 			return certs.MigrateKubeletClientCAClusterContext(ctx, w, o, buildClient)
 		},
-		restoreLocalSeed: func(w io.Writer, path string) error {
-			return etcdsnap.RestoreLocalSeed(w, path)
-		},
+		restoreLocalSeed:    etcdsnap.RestoreLocalSeedContext,
 		removeRestoreCopies: etcdsnap.RemoveRestoreCopies,
 		rejoinEtcd:          ha.RejoinEtcd,
 		nodeRepoint: func(w io.Writer, vip string) ([]string, error) {
@@ -434,7 +430,7 @@ type RollbackIn struct {
 // on this node, and its API calls use this node's super-admin.conf, not the
 // server's credential: RBAC neither enables nor limits it.
 func RollbackHandler() sdk.ToolHandlerFor[RollbackIn, destructiveOut] {
-	return func(_ context.Context, _ *sdk.CallToolRequest, in RollbackIn) (*sdk.CallToolResult, destructiveOut, error) {
+	return func(ctx context.Context, _ *sdk.CallToolRequest, in RollbackIn) (*sdk.CallToolResult, destructiveOut, error) {
 		snapshot := in.EtcdSnapshot
 		if snapshot != "" {
 			var err error
@@ -443,8 +439,11 @@ func RollbackHandler() sdk.ToolHandlerFor[RollbackIn, destructiveOut] {
 			}
 		}
 
+		// Cancellation reaches only the etcd restore's wait for its lock.
+		ctx, cancel := untilServerStops(ctx)
+		defer cancel()
 		out, err := run("rollback node", func(w io.Writer) ([]string, error) {
-			return nil, destructiveOps.rollbackNode(w, upgrade.RollbackOptions{
+			return nil, destructiveOps.rollbackNode(ctx, w, upgrade.RollbackOptions{
 				SoakSec: in.SoakSeconds, EtcdSnapshot: snapshot,
 			})
 		})
@@ -709,7 +708,7 @@ const snapshotRestoreNext = "This node is now a single-member cluster seeded fro
 // this node's super-admin.conf, not the server's credential: RBAC neither enables nor
 // limits it.
 func SnapshotRestoreHandler() sdk.ToolHandlerFor[SnapshotRestoreIn, destructiveOut] {
-	return func(_ context.Context, _ *sdk.CallToolRequest, in SnapshotRestoreIn) (*sdk.CallToolResult, destructiveOut, error) {
+	return func(ctx context.Context, _ *sdk.CallToolRequest, in SnapshotRestoreIn) (*sdk.CallToolResult, destructiveOut, error) {
 		if in.Snapshot == "" {
 			return nil, destructiveOut{}, fmt.Errorf(
 				"snapshot is required: the path to a .db file on this node. snapshot_list reports what " +
@@ -722,8 +721,12 @@ func SnapshotRestoreHandler() sdk.ToolHandlerFor[SnapshotRestoreIn, destructiveO
 			return nil, destructiveOut{}, err
 		}
 
+		// Cancelled by the client or by the server stopping, a restore still
+		// waiting for its locks changes nothing.
+		ctx, cancel := untilServerStops(ctx)
+		defer cancel()
 		out, err := run("restore etcd from snapshot "+path, func(w io.Writer) ([]string, error) {
-			return nil, destructiveOps.restoreLocalSeed(w, path)
+			return nil, destructiveOps.restoreLocalSeed(ctx, w, path)
 		})
 		// otherNodes is what is left once the node's own data is restored, besides
 		// rejoining the other control planes (snapshotRejoinNext), rendered from the

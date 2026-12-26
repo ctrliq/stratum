@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
@@ -750,12 +751,17 @@ func List(dir string, s3 *objstore.Target) ([]SnapItem, error) {
 // warning reaches the caller's stream: the CLI passes os.Stdout byte-identically,
 // the MCP handler the buffer its result is built from.
 func RestoreLocalSeed(w io.Writer, snapshotPath string) error {
+	return RestoreLocalSeedContext(context.Background(), w, snapshotPath)
+}
+
+// RestoreLocalSeedContext is RestoreLocalSeed cancellable as RestoreContext is.
+func RestoreLocalSeedContext(ctx context.Context, w io.Writer, snapshotPath string) error {
 	nodeIP, err := nodestate.NodeIP()
 	if err != nil {
 		return err
 	}
 	peer := nodestate.EtcdPeerURL(nodeIP)
-	return Restore(w, RestoreOptions{
+	return RestoreContext(ctx, w, RestoreOptions{
 		Snapshot:       snapshotPath,
 		Name:           version.EtcdName,
 		PeerURL:        peer,
@@ -1539,14 +1545,36 @@ func restoreArgs(o RestoreOptions, token, dataDir string) []string {
 // The writer leads: every "etcd restore:" step, warning and rollback note is
 // written through it, never to the process's own stdout.
 func Restore(w io.Writer, o RestoreOptions) error {
+	return RestoreContext(context.Background(), w, o)
+}
+
+// RestoreContext is Restore that ctx can cancel until it holds its locks. A
+// restore cancelled by then changes nothing; once it has both, ctx is not
+// consulted again, so a restore that has started stopping the control plane
+// runs to its end.
+func RestoreContext(ctx context.Context, w io.Writer, o RestoreOptions) error {
 	// The one place a production effects value is built: one per call, with
 	// every effect's real implementation wired inline, so a second Restore never
 	// inherits the first run's value and no effect stays behind as a package
 	// variable a forgotten stub could fall back to.
+	// Both locks are waited for: a scheduled backup holds each of them briefly,
+	// the node lock to collect its bundle and the data lock to record its result.
+	// No holder of the data lock waits for the node lock, so waiting for the data
+	// lock with the node lock held cannot deadlock.
+	const unchanged = "etcd restore did not stop any services or change the datastore"
+	cancelled := func() error {
+		return fmt.Errorf("etcd restore: cancelled while taking its locks: %w (%s)", ctx.Err(), unchanged)
+	}
 	fx := &restoreEffects{
-		etcdDataDir:              version.EtcdDataDir,
-		etcdutlPath:              etcdutl(),
-		restoreAcquireNodeLock:   func() (func(), error) { return nodelock.Acquire("etcd restore") },
+		etcdDataDir: version.EtcdDataDir,
+		etcdutlPath: etcdutl(),
+		restoreAcquireNodeLock: func() (func(), error) {
+			release, err := waitForLock(ctx, func() (func(), error) { return nodelock.Acquire("etcd restore") })
+			if err != nil && ctx.Err() != nil {
+				return nil, cancelled()
+			}
+			return release, err
+		},
 		restoreStat:              os.Stat,
 		restoreSupervisorRunning: comps.SupervisorRunning,
 		restoreStartLockHeld:     etcddata.StartLockHeld,
@@ -1568,7 +1596,24 @@ func Restore(w io.Writer, o RestoreOptions) error {
 		rolloutWait:              defaultRolloutWait,
 		restartRetry:             defaultRestartRetry,
 	}
-	fx.restoreAcquireDataLock = func() (func(), error) { return etcddata.Lock(fx.etcdDataDir) }
+	fx.restoreAcquireDataLock = func() (func(), error) {
+		release, err := waitForLock(ctx, func() (func(), error) { return etcddata.Lock(fx.etcdDataDir) })
+		// This is the last lock, so a cancellation that arrived at any point
+		// before here ends the restore.
+		if ctx.Err() != nil {
+			if err == nil {
+				release()
+			}
+			return nil, cancelled()
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("etcd restore: %w (gave up after %s; %s)", err, lockWait, unchanged)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("etcd restore: %w (%s)", err, unchanged)
+		}
+		return release, nil
+	}
 	// The steps that are themselves built from other effects close over fx: by
 	// the time any of them runs, the value above is complete.
 	fx.seedKubectl = fx.localKubectl
@@ -1590,8 +1635,8 @@ func runRestore(w io.Writer, o RestoreOptions, fx *restoreEffects) error {
 	// The node maintenance lock first, then the data lock: the data lock
 	// fences only other writers of the etcd data dir, and an upgrade, rollback
 	// or CA rotation takes none, so a restore that took it alone would run
-	// beside them. While another maintenance operation holds the lock, the
-	// restore refuses before anything is stopped. A caller that already holds
+	// beside them. A lock another operation still holds after Restore's wait
+	// refuses the restore before anything is stopped. A caller that already holds
 	// it (the restore nested in a rollback) passes NodeLockHeld; the data lock
 	// below is always taken.
 	if !o.NodeLockHeld {
