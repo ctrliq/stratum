@@ -11,11 +11,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -239,8 +242,6 @@ func TestKubeletsRefuseRootVerdict(t *testing.T) {
 			map[string]answer{"10.0.0.2": closed}, Exception, "w1 (context canceled)"},
 		{"an open kubelet outranks the deadline", false, []corev1.Node{node("cp1", "10.0.0.1"), node("w1", "10.0.0.2")},
 			map[string]answer{"10.0.0.1": {root: 200, api: 200, expire: true}, "10.0.0.2": closed}, Fail, "cp1 (HTTP 200)"},
-		{"nodes left once the deadline passes", false, []corev1.Node{node("cp1", "10.0.0.1"), node("w1", "10.0.0.2")},
-			map[string]answer{"10.0.0.1": {root: 401, api: 200, expire: true}, "10.0.0.2": closed}, Exception, "w1 (context canceled)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -269,6 +270,62 @@ func TestKubeletsRefuseRootVerdict(t *testing.T) {
 			}
 		})
 	}
+}
+
+// slowKubelets returns n nodes whose kubelets each take about a second per
+// probe, later nodes answering first; the nodes named in open accept the root.
+func slowKubelets(t *testing.T, n int, root tls.Certificate, open ...int) []corev1.Node {
+	t.Helper()
+	old := kubeletProbe
+	t.Cleanup(func() { kubeletProbe = old })
+	kubeletProbe = func(_ context.Context, addr string, _ []*x509.Certificate, c tls.Certificate) (int, error) {
+		var i int
+		if _, err := fmt.Sscanf(addr, "10.0.0.%d:", &i); err != nil {
+			return 0, err
+		}
+		time.Sleep(time.Second - time.Duration(i))
+		if bytes.Equal(c.Certificate[0], root.Certificate[0]) && !slices.Contains(open, i) {
+			return 401, nil
+		}
+		return 200, nil
+	}
+	nodes := make([]corev1.Node, n)
+	for i := range nodes {
+		nodes[i].Name = fmt.Sprintf("n%02d", i)
+		nodes[i].Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: fmt.Sprintf("10.0.0.%d", i)}}
+	}
+	return nodes
+}
+
+func TestKubeletsRefuseRootProbesNodesInParallel(t *testing.T) {
+	rootCert := tls.Certificate{Certificate: [][]byte{[]byte("root")}}
+	apiCert := tls.Certificate{Certificate: [][]byte{[]byte("apiserver")}}
+	synctest.Test(t, func(t *testing.T) {
+		nodes := slowKubelets(t, 40, rootCert, 3, 35)
+		start := time.Now()
+		got := kubeletsRefuseRootVerdict(context.Background(), nodes, nil, rootCert, apiCert)
+		// 40 nodes, 16 at a time, is three rounds of two probes each.
+		if took := time.Since(start).Round(time.Second); took != 6*time.Second {
+			t.Errorf("40 nodes took %v, want 6s", took)
+		}
+		if got.Result != Fail || !strings.Contains(got.Detail, "on n03 (HTTP 200), n35 (HTTP 200);") {
+			t.Errorf("got %s (%s), want FAIL naming the open kubelets in node order", got.Result, got.Detail)
+		}
+	})
+}
+
+func TestKubeletsRefuseRootLeavesQueuedNodesUnverifiedAtTheDeadline(t *testing.T) {
+	rootCert := tls.Certificate{Certificate: [][]byte{[]byte("root")}}
+	apiCert := tls.Certificate{Certificate: [][]byte{[]byte("apiserver")}}
+	synctest.Test(t, func(t *testing.T) {
+		nodes := slowKubelets(t, 20, rootCert)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		defer cancel()
+		got := kubeletsRefuseRootVerdict(ctx, nodes, nil, rootCert, apiCert)
+		if got.Result != Exception || strings.Count(got.Detail, context.DeadlineExceeded.Error()) != 4 {
+			t.Errorf("got %s (%s), want EXCEPTION naming the 4 nodes never probed", got.Result, got.Detail)
+		}
+	})
 }
 
 func TestEtcdTrustVerdictNamesARealCommand(t *testing.T) {
