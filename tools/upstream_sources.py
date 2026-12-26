@@ -132,6 +132,21 @@ def kubeadm_constants(tag):
     return out
 
 
+def etcd_security_floors(path="build/versions.mk"):
+    """etcd_security_floor: releases SKE ships ahead of kubeadm's pin."""
+    m = re.search(r"^etcd_security_floor[ \t]*=(.*)$", open(path).read(), re.M)
+    return m.group(1).split() if m else []
+
+
+def etcd_pin(kubeadm_etcd, floors):
+    """(version, reason): the etcd a release branch runs. A floor applies to
+    its own major.minor only, and stops applying once kubeadm pins it or newer."""
+    for floor in floors:
+        if line_of(floor) == line_of(kubeadm_etcd) and ver(floor) > ver(kubeadm_etcd):
+            return floor, f"security fix ahead of kubeadm's {kubeadm_etcd}"
+    return kubeadm_etcd, "kubeadm DefaultEtcdVersion"
+
+
 def go_pin(tag):
     """Go toolchain upstream pins for a Kubernetes tag. Source: .go-version."""
     v = fetch(f"{RAW}/kubernetes/kubernetes/v{tag}/.go-version")

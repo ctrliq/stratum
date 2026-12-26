@@ -142,14 +142,17 @@ CASES = [
     ("release-1.35", "containerd/containerd",    "2.4.0",    False),
     ("release-1.36", "coredns/coredns",          "1.14.7",   True),
     ("release-1.35", "coredns/coredns",          "1.14.7",   False),
-    # etcd is exact: kubeadm's pin and nothing else, binary and image alike.
-    ("release-1.36", "etcd-io/etcd",             "3.6.8",    True),
-    ("release-1.36", "etcd-io/etcd",             "3.6.9",    False),
-    ("release-1.36", "etcd-io/etcd",             "3.7.1",    False),
-    ("release-1.37", "etcd-io/etcd",             "3.7.2",    False),
-    ("release-1.37", "go.etcd.io/etcd/client/v3", "v3.7.0",  True),
-    ("release-1.37", "registry.k8s.io/etcd",     "3.7.0-0",  True),
-    ("release-1.37", "registry.k8s.io/etcd",     "3.7.1-0",  False),
+    # etcd is exact: one version and nothing else, binary and image alike. It
+    # is the security floor while kubeadm pins an older, vulnerable one.
+    ("release-1.36", "etcd-io/etcd",             "3.6.18",   True),
+    ("release-1.36", "etcd-io/etcd",             "3.6.8",    False),
+    ("release-1.36", "etcd-io/etcd",             "3.6.19",   False),
+    ("release-1.36", "etcd-io/etcd",             "3.7.3",    False),
+    ("release-1.35", "etcd-io/etcd",             "3.6.18",   True),
+    ("release-1.37", "etcd-io/etcd",             "3.7.5",    False),
+    ("release-1.37", "go.etcd.io/etcd/client/v3", "v3.7.3",  True),
+    ("release-1.37", "registry.k8s.io/etcd",     "3.7.3-0",  True),
+    ("release-1.37", "registry.k8s.io/etcd",     "3.7.0-0",  False),
     ("release-1.36", "cilium/cilium",            "1.20.2",   True),
     ("release-1.36", "cilium/cilium",            "1.21.0",   False),
     # kube-vip publishes no matrix, so it is deliberately unfenced.
@@ -255,6 +258,20 @@ GROUP_CASES = [
 ]
 
 fail = 0
+
+# An etcd security floor ends by itself: kubeadm's pin wins once it is as new.
+# (kubeadm's pin, expected), with floors of this test's own.
+sys.path.insert(0, "tools")
+from upstream_sources import etcd_pin
+for kubeadm, want in [("3.6.8", "3.6.18"), ("3.6.18", "3.6.18"), ("3.6.19", "3.6.19"),
+                      ("3.7.0", "3.7.3"), ("3.8.0", "3.8.0"), ("3.5.1", "3.5.1")]:
+    got, why = etcd_pin(kubeadm, ["3.6.18", "3.7.3"])
+    if got != want or why.startswith("kubeadm") != (got == kubeadm):
+        print(f"test-fences: FAIL etcd with kubeadm {kubeadm}: {got} ({why}), want {want}")
+        fail = 1
+    else:
+        print(f"test-fences: ok   etcd with kubeadm {kubeadm} -> {got}")
+
 for branch, manager, dep, update, file, want in UPDATE_CASES:
     got = enabled(branch, dep, manager=manager, update=update, file=file)
     if got != want:
