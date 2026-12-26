@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/nodejob"
 )
 
@@ -607,14 +608,22 @@ func TestScanNodeArgv(t *testing.T) {
 	}
 }
 
-// nodeAPI answers for the API the scan asks about this node's pods.
-func nodeAPI(t *testing.T, objs ...runtime.Object) *fake.Clientset {
+// stubNodeClient answers for the client the scan reads this node's pods with.
+// The scan asks for them by node name, so it skips on a host that has none.
+func stubNodeClient(t *testing.T, cs kubernetes.Interface, err error) {
 	t.Helper()
-	cs := fake.NewSimpleClientset(objs...)
+	if _, err := host.NodeName(); err != nil {
+		t.Skipf("this host's name cannot name a node: %v", err)
+	}
 	old := nodeClient
 	t.Cleanup(func() { nodeClient = old })
-	nodeClient = func() (kubernetes.Interface, error) { return cs, nil }
-	return cs
+	nodeClient = func() (kubernetes.Interface, error) { return cs, err }
+}
+
+// nodeAPI answers for the API the scan asks about this node's pods.
+func nodeAPI(t *testing.T, objs ...runtime.Object) {
+	t.Helper()
+	stubNodeClient(t, fake.NewSimpleClientset(objs...), nil)
 }
 
 // projectedPod is the pod uid-1, whose one projected volume, creds, has sources.
@@ -723,9 +732,7 @@ func TestScanCountsEveryMatchWhenThePodsCannotBeRead(t *testing.T) {
 	root := t.TempDir()
 	mount(t, root, "uid-1", "creds", jwtWithKid(oldKid))
 	(&kubelet{root: root}).install(t)
-	old := nodeClient
-	t.Cleanup(func() { nodeClient = old })
-	nodeClient = func() (kubernetes.Interface, error) { return nil, errors.New("no kubeconfig") }
+	stubNodeClient(t, nil, errors.New("no kubeconfig"))
 	var out strings.Builder
 	if err := ScanTokens(&out, oldKid, false); !errors.Is(err, ErrStaleTokens) {
 		t.Errorf("ScanTokens = %v, want ErrStaleTokens", err)
