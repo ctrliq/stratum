@@ -17,6 +17,9 @@ const github.com/ctrliq/stratum/pkg/cli.BackupPolicyDisabled github.com/ctrliq/s
 const github.com/ctrliq/stratum/pkg/cli.BackupPolicyUnconfigured github.com/ctrliq/stratum/pkg/cli.BackupPolicyState = "unconfigured"
 const github.com/ctrliq/stratum/pkg/cli.BackupPolicyUnknown github.com/ctrliq/stratum/pkg/cli.BackupPolicyState = "unknown"
 const github.com/ctrliq/stratum/pkg/cli.BackupPolicyUnreadable github.com/ctrliq/stratum/pkg/cli.BackupPolicyState = "unreadable"
+const github.com/ctrliq/stratum/pkg/cli.GroupAdvanced untyped string = "advanced"
+const github.com/ctrliq/stratum/pkg/cli.GroupCluster untyped string = "cluster"
+const github.com/ctrliq/stratum/pkg/cli.GroupTools untyped string = "tools"
 const github.com/ctrliq/stratum/pkg/cli.ProfileAdmissionConfiguration github.com/ctrliq/stratum/pkg/cli.ProfileFileKind = 2
 const github.com/ctrliq/stratum/pkg/cli.ProfileConfigFile github.com/ctrliq/stratum/pkg/cli.ProfileSource = 2
 const github.com/ctrliq/stratum/pkg/cli.ProfileLiteral github.com/ctrliq/stratum/pkg/cli.ProfileSource = 1
@@ -58,7 +61,9 @@ func github.com/ctrliq/stratum/pkg/cli.WithBackupEvidenceNode(node string) githu
 func github.com/ctrliq/stratum/pkg/cli.WithClusterStacks(stacks ...github.com/ctrliq/stratum/pkg/cli.ClusterStack) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithComponentVersions(v github.com/ctrliq/stratum/pkg/cli.ComponentVersions) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithDefaultJoinTaints(taints ...string) github.com/ctrliq/stratum/pkg/cli.Option
+func github.com/ctrliq/stratum/pkg/cli.WithNextSteps(fn func() []string) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithNodeReleaseGuard(g github.com/ctrliq/stratum/pkg/cli.NodeReleaseGuard) github.com/ctrliq/stratum/pkg/cli.Option
+func github.com/ctrliq/stratum/pkg/cli.WithProductName(name string) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithProfiles(ps ...github.com/ctrliq/stratum/pkg/cli.Profile) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithStacks(f github.com/ctrliq/stratum/pkg/cli.StackFunc) github.com/ctrliq/stratum/pkg/cli.Option
 func github.com/ctrliq/stratum/pkg/cli.WithToolSets(sets ...github.com/ctrliq/stratum/pkg/cli.ToolSet) github.com/ctrliq/stratum/pkg/cli.Option
