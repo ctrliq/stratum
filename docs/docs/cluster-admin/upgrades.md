@@ -198,11 +198,12 @@ not name.
 
 !!! warning "Writing this ConfigMap is root on the nodes it selects"
     Anyone who can create, update or patch ConfigMaps in `kube-system` can
-    declare a command that a cluster upgrade runs as root. `--node-checks`
-    stops a run that finds a check you did not name, but not a named check
-    whose command someone else changed, so review the plan's check lines
-    before you confirm. Treat that write access as cluster-admin, and check
-    who has it with
+    declare a command that a cluster upgrade runs as root. Name each check as
+    `<name>=<sha256>`, with the SHA-256 the dry run prints: the run then refuses
+    an entry that changed after you reviewed it. A bare name accepts whatever
+    the entry holds when the run starts, and the run does not ask you to
+    confirm it. Treat that write access as cluster-admin, and check who has it
+    with
     `stratum kubectl auth can-i update configmaps -n kube-system --as=<subject>`.
 
 1. Install the check binary on every node the check selects, at the same
@@ -235,11 +236,13 @@ not name.
     ```
 
 4. Preview the rollout, as in step 1 of
-   [Upgrade a whole cluster](#upgrade-a-whole-cluster). The plan has one line
-   for each check:
+   [Upgrade a whole cluster](#upgrade-a-whole-cluster). The plan shows what
+   each check runs, and the `--node-checks` value that accepts exactly that
+   entry:
 
     ```text
       after each node's upgrade, before its uncordon: check accel-diag on nodes matching example.com/accelerator=true: /usr/bin/accel-diag --quick
+        to accept exactly this entry: --node-checks accel-diag=<sha256>
     ```
 
     A malformed entry stops the preview with an error that names the check, and
@@ -247,9 +250,11 @@ not name.
     without `--node-checks` naming every check also prints
     `this run would refuse: …`.
 
-5. Run the rollout with `--node-checks` naming each check you expect, comma
-   separated, for example `--node-checks accel-diag` added to the
-   `upgrade --cluster` command. For each node the check selects, the run prints
+5. Review those lines, then run the rollout with the `--node-checks` value of
+   each check you expect, comma separated, for example
+   `--node-checks accel-diag=<sha256>` added to the `upgrade --cluster`
+   command. If an entry changed since the preview, the run stops before it
+   cordons any node. For each node the check selects, the run prints
    `==> Post-upgrade check accel-diag on <node>` and, once the check passes,
    `<node> passed check accel-diag`. The check runs as the node's
    `stratum-upgrade-<node>` Job, so follow it with the commands in step 3 of

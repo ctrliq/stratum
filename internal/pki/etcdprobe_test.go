@@ -1,6 +1,8 @@
 package pki
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -33,6 +36,7 @@ func fakeEtcd(t *testing.T, trustRoot bool) string {
 		Certificates: []tls.Certificate{srv},
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    pool,
+		NextProtos:   []string{"h2"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -45,21 +49,185 @@ func fakeEtcd(t *testing.T, trustRoot bool) string {
 				return
 			}
 			go func() {
-				_ = c.(*tls.Conn).Handshake()
-				_ = c.Close()
+				defer c.Close()
+				if c.(*tls.Conn).Handshake() == nil {
+					// An HTTP/2 server's first frame: an empty SETTINGS.
+					_, _ = c.Write([]byte{0, 0, 0, 4, 0, 0, 0, 0, 0})
+				}
 			}()
 		}
 	}()
 	return ln.Addr().String()
 }
 
-// TestProbeDetectsMigratedEtcd pins the failure mode that would make this
-// control useless: under TLS 1.2 the Go client filters Config.Certificates
-// against the CertificateRequest's AcceptableCAs, so after drop-root — when etcd
-// advertises only the etcd CA — a root-signed leaf never reached the wire. etcd
-// answered with a bare handshake_failure rather than an unknown-CA alert, and the
-// probe reported INDETERMINATE on precisely the clusters that were fixed. CIS 2.7
-// could report OPEN but never CLOSED.
+// replayedEtcd answers as someone who has this node's public etcd.crt but not
+// its key: it serves the certificate with a key of its own. rewrite, when set,
+// edits each write before it goes out, which under TLS 1.2 forges the clear
+// part of the handshake.
+func replayedEtcd(t *testing.T, vers uint16, rewrite func([]byte) []byte) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(loadCert(t, EtcdCAName)) // the CA list a migrated etcd sends
+	cfg := &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{loadCert(t, "etcd").Raw}, PrivateKey: key}},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    pool,
+		MinVersion:   vers,
+		MaxVersion:   vers,
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				if rewrite != nil {
+					c = rewriteConn{c, rewrite}
+				}
+				_ = tls.Server(c, cfg).Handshake()
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+type rewriteConn struct {
+	net.Conn
+	rewrite func([]byte) []byte
+}
+
+func (c rewriteConn) Write(b []byte) (int, error) {
+	if _, err := c.Conn.Write(c.rewrite(b)); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// The TLS 1.2 handshake messages the forgeries below look for.
+const (
+	tlsServerKeyExchange  = 12
+	tlsCertificateRequest = 13
+)
+
+// clearRecords splits a write into its TLS records.
+func clearRecords(b []byte) (records [][]byte) {
+	for len(b) >= 5 {
+		n := 5 + int(b[3])<<8 + int(b[4])
+		if n > len(b) {
+			break
+		}
+		records = append(records, b[:n])
+		b = b[n:]
+	}
+	return records
+}
+
+func isClearHandshake(record []byte, msg byte) bool {
+	return len(record) > 5 && record[0] == 22 && record[5] == msg
+}
+
+// forgeCAList drops the signed message, so the client reads the certificate and
+// the CA list with nothing to check the peer's key by.
+func forgeCAList(b []byte) []byte {
+	var out []byte
+	for _, r := range clearRecords(b) {
+		if !isClearHandshake(r, tlsServerKeyExchange) {
+			out = append(out, r...)
+		}
+	}
+	return out
+}
+
+// forgeRefusal is forgeCAList that then sends the alert etcd sends for a client
+// certificate it does not trust.
+func forgeRefusal(b []byte) []byte {
+	var out []byte
+	for _, r := range clearRecords(forgeCAList(b)) {
+		out = append(out, r...)
+		if isClearHandshake(r, tlsCertificateRequest) {
+			return append(out, 21, 3, 3, 0, 2, 2, 42) // fatal bad_certificate
+		}
+	}
+	return out
+}
+
+// TestProbeIgnoresAReplayedCertificate: etcd.crt is public, so a listener that
+// serves it without its key must never be read as etcd refusing the client.
+func TestProbeIgnoresAReplayedCertificate(t *testing.T) {
+	genInto(t)
+	migrateAll(t)
+
+	for name, addr := range map[string]string{
+		"TLS 1.2, refusal forged before the key is proven": replayedEtcd(t, tls.VersionTLS12, forgeRefusal),
+		"TLS 1.3, signed with another key":                 replayedEtcd(t, tls.VersionTLS13, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rejected, err := EtcdRejectsRootSignedClientAt(addr)
+			if rejected || err == nil {
+				t.Errorf("probe = %v, %v; want it indeterminate: the listener does not hold etcd's key", rejected, err)
+			}
+		})
+	}
+}
+
+// TestProbeIndeterminateWithoutAnAnswer: a peer that completes the handshake
+// and then says nothing, or hangs up, has neither accepted nor refused.
+func TestProbeIndeterminateWithoutAnAnswer(t *testing.T) {
+	genInto(t)
+	migrateAll(t)
+	saved := probeReadTimeout
+	probeReadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { probeReadTimeout = saved })
+
+	srv, err := tls.LoadX509KeyPair(path("etcd", "crt"), path("etcd", "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, hangUp := range map[string]bool{"silent": false, "hangs up": true} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+				Certificates: []tls.Certificate{srv},
+				ClientAuth:   tls.RequireAnyClientCert,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				_ = c.(*tls.Conn).Handshake()
+				if !hangUp {
+					<-done
+				}
+			}()
+			rejected, err := EtcdRejectsRootSignedClientAt(ln.Addr().String())
+			if rejected || err == nil || !strings.Contains(err.Error(), "neither served nor refused") {
+				t.Errorf("probe = %v, %v; want it indeterminate", rejected, err)
+			}
+		})
+	}
+}
+
+// TestProbeDetectsMigratedEtcd: once the root is gone from etcd's trust, etcd
+// refuses the root-signed certificate, and the probe must read that refusal after
+// the handshake rather than report INDETERMINATE on a cluster that is fixed.
 func TestProbeDetectsMigratedEtcd(t *testing.T) {
 	genInto(t)
 	migrateAll(t)
@@ -170,9 +338,8 @@ func TestProbeIndeterminateWhenNothingListening(t *testing.T) {
 }
 
 // TestIsCertRejectionDiscriminates is the direct test for the classifier the
-// whole control rests on. Nothing else reaches it: the closed-port test fails at
-// the dial, so peerOK is false and the probe returns before isCertRejection is
-// ever called — meaning the function could be widened to `return true` and every
+// whole control rests on. No other test gives it an alert it must refuse —
+// meaning the function could be widened to `return true` and every
 // other test in this package would still pass, on the one function that decides
 // whether CIS 2.7 reports the etcd trust hole closed.
 //
@@ -180,12 +347,9 @@ func TestProbeIndeterminateWhenNothingListening(t *testing.T) {
 // untrusted or absent client cert, plus a requirement that the alert came from
 // the PEER. Both halves are load-bearing and both are pinned here:
 //
-//   - handshake failure must stay INDETERMINATE. It is what a TLS1.3-only or
-//     otherwise mismatched server answers, and it is also what the client-side
-//     AcceptableCAs filtering produces when the leaf is supplied through
-//     Config.Certificates instead of GetClientCertificate — the exact bug
-//     TestProbeDetectsMigratedEtcd pins. Reading it as a rejection would report
-//     the vulnerability closed on a cluster nobody ever probed.
+//   - handshake failure must stay INDETERMINATE. It is what a mismatched server
+//     answers. Reading it as a rejection would report the vulnerability closed on
+//     a cluster nobody ever probed.
 //   - a peer alert is the only evidence. A string that merely CONTAINS the alert
 //     text, or an alert this side sent, proves nothing about what etcd decided.
 func TestIsCertRejectionDiscriminates(t *testing.T) {
@@ -216,8 +380,7 @@ func TestIsCertRejectionDiscriminates(t *testing.T) {
 		// errors.As matches the OUTERMOST net.OpError, so this is judged on Op
 		// "read" and degrades to indeterminate — the conservative direction, and
 		// the reason the type/Op guard is not redundant with the text match below
-		// it. The probe pins TLS 1.2 precisely so the alert lands on the handshake
-		// instead of arriving like this.
+		// it.
 		{"alert behind an outer op", &net.OpError{Op: "read", Net: "tcp", Err: &net.OpError{Op: "remote error", Err: errors.New("tls: bad certificate")}}, false},
 		// The alert text without an alert behind it.
 		{"text only", errors.New("remote error: tls: bad certificate"), false},
