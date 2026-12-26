@@ -93,6 +93,7 @@ func TestLookAlikesAreRuledOut(t *testing.T) {
 		{"a pod's, cgroupfs driver", owned{root0, "100 1", apiCgroupfs, podMnt, false}, "", false, false},
 		{"a pod's, cgroup v1", owned{root0, "100 1", "12:pids:/\n4:memory:" + apiCgroupfs, podMnt, false}, "", false, false},
 		{"a hostPID pod's", owned{root0, "100", apiSystemd, podMnt, false}, "", false, false},
+		{"the host's, put in a pod's cgroup by its runtime", owned{root0, "100", apiSystemd, hostMnt, false}, "", true, false},
 		{"a static pod's, systemd driver", owned{root0, "100 1", staticSystemd, podMnt, false}, "", false, true},
 		{"a static pod's, cgroupfs driver", owned{root0, "100 1", staticCgroupfs, podMnt, false}, "", false, true},
 		{"a static pod's, not run as root", owned{"65532 65532 65532 65532", "100 1", staticSystemd, podMnt, false}, "", false, true},
