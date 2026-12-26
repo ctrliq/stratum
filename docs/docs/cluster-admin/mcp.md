@@ -341,7 +341,9 @@ grant itself more than you gave it:
   [Post-upgrade node checks](../appendices/upgrade-reference.md#post-upgrade-node-checks).
   It is refused for apply and delete. `upgrade_apply` with `scope: cluster`
   runs only the checks its `node_checks` input names, and refuses a declared
-  check it does not name.
+  check it does not name. Give each as `<name>=<sha256>` to also refuse an entry
+  that changed since it was reviewed. No MCP tool shows the SHA-256 before a
+  rollout: take it from `stratum upgrade --cluster --dry-run` on a control plane.
 - **Writing `kube-system/stratum-user-certificates`** — it sets how long the
   apiserver signs a person's client certificate for; see
   [User certificate lifetime](certificates.md#user-certificate-lifetime). It is

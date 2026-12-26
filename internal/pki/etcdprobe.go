@@ -22,6 +22,10 @@ import (
 // runs the probe, so this stays short.
 const probeTimeout = 5 * time.Second
 
+// probeReadTimeout bounds the wait for etcd's verdict after the handshake. A
+// var, so a test can shorten it.
+var probeReadTimeout = probeTimeout
+
 // EtcdRejectsRootSignedClient reports whether the etcd RUNNING on this node
 // rejects a cluster-root-signed client certificate — i.e. whether the etcd trust hole is
 // actually closed on this process rather than merely on disk.
@@ -59,21 +63,28 @@ func EtcdRejectsRootSignedClientAt(addr string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// Two non-obvious requirements, both load-bearing:
+	// Three non-obvious requirements, all load-bearing:
 	//
-	// GetClientCertificate rather than Certificates. Under TLS 1.2 the Go client
-	// filters Config.Certificates against the CertificateRequest's AcceptableCAs,
-	// and after drop-root etcd advertises only the etcd CA — so a root-signed leaf
-	// is dropped client-side, etcd never sees a certificate, and it answers with a
-	// bare handshake_failure instead of an unknown-CA alert. The probe would then
-	// be permanently indeterminate on exactly the clusters that are fixed.
-	// GetClientCertificate bypasses that filter: we WANT etcd to judge this cert.
+	// GetClientCertificate rather than Certificates. The Go client filters
+	// Config.Certificates against the CertificateRequest's AcceptableCAs, and
+	// after drop-root etcd advertises only the etcd CA — so a root-signed leaf is
+	// dropped client-side, and etcd refuses the missing certificate without ever
+	// judging this one. GetClientCertificate bypasses that filter: we WANT etcd
+	// to judge this cert.
 	//
 	// VerifyPeerCertificate to identify who answered. The client port is above
 	// 1024, so if etcd is down any local process can bind it, and a listener that
 	// simply refuses client certs would otherwise satisfy a control that gates a
 	// CIS audit. InsecureSkipVerify stops a half-migrated server cert from masking
 	// the answer, so this is the only peer check there is.
+	//
+	// TLS 1.3, and an answer read only after the handshake completed. etcd's
+	// certificate is public, so presenting it proves nothing: the peer proves it
+	// holds the key by signing the handshake. Under TLS 1.2 an alert can arrive,
+	// in clear, before that signature, so anyone who can answer on the port could
+	// replay the certificate and forge the refusal. Under TLS 1.3 the client's
+	// handshake completes only once the signature is checked, and what etcd says
+	// about our certificate comes after it, encrypted under that handshake's keys.
 	var peerOK bool
 	cfg := &tls.Config{
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -84,29 +95,33 @@ func EtcdRejectsRootSignedClientAt(addr string) (bool, error) {
 			peerOK = peerIsEtcdAt(addr, rawCerts)
 			return nil // never fail here: we are probing OUR cert, not judging theirs
 		},
-		// Pin TLS 1.2 so an untrusted client cert is refused during the handshake.
-		// Under TLS 1.3 the client finishes before the server validates, and the
-		// alert only surfaces on a later read — far harder to classify and easy to
-		// mistake for a healthy connection. A TLS1.3-only etcd yields a version
-		// error, which is not a cert rejection, so it degrades to INDETERMINATE.
-		MaxVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
+		// Over HTTP/2 the server speaks first, so an etcd that accepts the
+		// certificate says so without being asked anything.
+		NextProtos: []string{"h2"},
 	}
 	conn, err := dialProbeTLS(addr, cfg)
 	if err != nil {
 		if !peerOK {
 			return false, fmt.Errorf("probe %s: the listener did not present this node's etcd certificate, so its answer proves nothing: %w", addr, err)
 		}
-		if isCertRejection(err) {
-			return true, nil // etcd refused the root-signed cert: the etcd trust hole closed here
-		}
-		return false, fmt.Errorf("probe etcd at %s: %w", addr, err)
+		return false, fmt.Errorf("probe etcd at %s: the TLS 1.3 handshake did not complete, so its answer proves nothing: %w", addr, err)
 	}
-	_ = conn.Close()
+	defer conn.Close()
 	if !peerOK {
 		return false, fmt.Errorf("probe %s: the listener did not present this node's etcd certificate", addr)
 	}
-	// Handshake completed with a root-signed client cert: etcd still accepts it.
-	return false, nil
+	if err := conn.SetReadDeadline(time.Now().Add(probeReadTimeout)); err != nil {
+		return false, fmt.Errorf("probe etcd at %s: %w", addr, err)
+	}
+	n, err := conn.Read(make([]byte, 1))
+	switch {
+	case n > 0:
+		return false, nil // etcd serves a root-signed client: it still accepts it
+	case isCertRejection(err):
+		return true, nil // etcd refused the root-signed cert: the etcd trust hole closed here
+	}
+	return false, fmt.Errorf("probe etcd at %s: it neither served nor refused the client certificate: %w", addr, err)
 }
 
 // peerIsEtcdAt identifies the listener that answered at addr as that node's etcd.

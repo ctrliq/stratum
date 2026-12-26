@@ -786,8 +786,12 @@ any node finalizes, `rotate-ca` checks that no pod still mounts such a token.
 The check reads every file in each projected volume under
 `/var/lib/stratum/kubelet/pods/`, because the pod spec chooses the path of the
 token inside the volume. For each file that holds a token, it compares the key
-ID (`kid`) in the token's header with the ID of the old key. It changes
-nothing. A file or directory it cannot read fails the check.
+ID (`kid`) in the token's header with the ID of the old key. A match counts only
+if the pod's spec mounts a service-account token at that path: a ConfigMap,
+Secret or downward API file that looks like an old-key token is ignored. The
+node reads its pods with its own kubelet credential. If it cannot, it prints a
+`WARN:` line and counts every match. The check changes nothing. A file or
+directory it cannot read fails the check.
 
 With `--cluster`, after `sign-new` has completed on every node, the run:
 
@@ -827,7 +831,7 @@ scanned, the run halts before any node finalizes. Every node still trusts both
 CAs and the API server still accepts both keys, so nothing is broken:
 
 ```text
-finalize refused (cluster left in the safe old‖new state): after 1h0m0s the old service-account key still could not be cleared for finalize: these nodes still mount them: <node>: <namespace>/<pod> (volume <volume>/<path>) (clients holding a token it signed would get 401)
+finalize refused (cluster left in the safe old‖new state): after 1h0m0s the old service-account key still could not be cleared for finalize: these nodes still mount them: <node>: <namespace>/<pod> (volume "<volume>/<path>") (clients holding a token it signed would get 401)
   the run halted in sign-new. Re-run `stratum certs rotate-ca --cluster --yes` from this control plane, …
 ```
 
@@ -851,7 +855,7 @@ that node only. It does not restart the kubelet and does not wait. If the node
 mounts an old-key token, it refuses and lists the pods:
 
 ```text
-finalize refused: 2 token(s) mounted on this node are signed by the old service-account key, which finalize drops (their clients would get 401): <namespace>/<pod> (volume <volume>/<path>), <namespace>/<pod> (volume <volume>/<path>). Restart this node's kubelet to re-issue them and run finalize again, or pass --skip-token-check
+finalize refused: 2 token(s) mounted on this node are signed by the old service-account key, which finalize drops (their clients would get 401): <namespace>/<pod> (volume "<volume>/<path>"), <namespace>/<pod> (volume "<volume>/<path>"). Restart this node's kubelet to re-issue them and run finalize again, or pass --skip-token-check
 ```
 
 The check covers one node, and `finalize` on a worker does not check at all,
@@ -1026,8 +1030,8 @@ yourself.
     `--restart-kubelet` restarts the node's kubelet once if it finds old-key
     tokens, then scans again. The command exits `0` when the node is clean. It
     exits `10` when it still finds old-key tokens, and prints one
-    `stale-token <pod-uid> <volume>/<path>` line for each, for example
-    `stale-token 3f2c…9a1e kube-api-access-x7k2p/token`. To name a pod from its
+    `stale-token <pod-uid> "<volume>/<path>"` line for each, for example
+    `stale-token 3f2c…9a1e "kube-api-access-x7k2p/token"`. To name a pod from its
     UID:
 
     ```console

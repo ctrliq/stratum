@@ -344,20 +344,23 @@ A ConfigMap with `binaryData` set is refused too, with
 Whoever can create, update or patch ConfigMaps in `kube-system` chooses a
 command that a cluster upgrade runs as root on the nodes it selects, so a run
 executes only the checks its operator names: `--node-checks <name>,…` on
-`upgrade --cluster`, or `node_checks` on the MCP `upgrade_apply` tool. A real
-run refuses, before it cordons any node, when:
+`upgrade --cluster`, or `node_checks` on the MCP `upgrade_apply` tool. Each name
+can carry the SHA-256 of the check's entry, as `<name>=<sha256>`: the hash of
+the value under that key, which the dry run prints. A real run refuses, before
+it cordons any node, when:
 
 | Error | Cause |
 |---|---|
 | `kube-system/stratum-upgrade-node-checks declares the post-upgrade check(s) <names>, which --node-checks does not name; …` | the ConfigMap declares a check the operator did not name |
 | `--node-checks names <names>, which kube-system/stratum-upgrade-node-checks does not declare` | a named check is not in the ConfigMap, or there is no ConfigMap |
+| `kube-system/stratum-upgrade-node-checks does not hold the entry --node-checks names by SHA-256 for <name> (now <sha256>); …` | the entry changed since the dry run that printed the SHA-256 |
+| `--node-checks "<value>": what follows = must be the SHA-256 of the check's entry, …` | the part after `=` is not 64 hex digits |
 
 The dry run never refuses for this; it prints `this run would refuse: <error>`
-after the check lines. `--node-checks` catches a check created without the
-operator, not a named check whose command someone with update rights changed:
-read the plan's check lines before you confirm, and treat write access to
-this ConfigMap as cluster-admin. `--node-checks` without `--cluster` is
-refused.
+after the check lines. A bare name catches a check created without the operator,
+not a named check whose command someone with update rights changed; only
+`<name>=<sha256>` catches that. Treat write access to this ConfigMap as
+cluster-admin. `--node-checks` without `--cluster` is refused.
 
 ### When the checks run
 
@@ -366,8 +369,10 @@ refused.
   run. With no ConfigMap, there are no checks. If the run cannot read it, it
   stops with `read kube-system/stratum-upgrade-node-checks: <error>` before any
   node is cordoned.
-- The plan, `--dry-run` included, has one line for each check:
-  `after each node's upgrade, before its uncordon: check <name> on nodes matching <selector>: <command>`.
+- The plan, `--dry-run` included, has two lines for each check:
+  `after each node's upgrade, before its uncordon: check <name> on nodes matching <selector>: <command>`
+  and `to accept exactly this entry: --node-checks <name>=<sha256>`. A selector
+  or command with a character that is not printable is shown quoted.
 - For each node, the checks start once the node is Ready and, on a control
   plane, the API server is healthy. The run reads the node's labels then, and
   runs every check whose selector matches, one at a time, in the order of

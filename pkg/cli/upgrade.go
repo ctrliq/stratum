@@ -101,7 +101,7 @@ func newUpgradeCommand() *cobra.Command {
 	fs.StringVar(&from, "from", "", "path to the upgrade binary — the new stratum binary; run from the installed binary, it hands off to it (default: this binary's own embedded payload)")
 	fs.StringVar(&target, "target", "", "target Kubernetes version, bare vMAJOR.MINOR.PATCH (default: one node uses --from binary if set, else this binary; --cluster uses this binary)")
 	fs.BoolVar(&yes, "yes", false, "proceed with a --cluster rollout without the confirmation")
-	fs.StringSliceVar(&nodeChecks, "node-checks", nil, "(--cluster) the post-upgrade checks kube-system/stratum-upgrade-node-checks declares that this run may execute, comma-separated; the run refuses any declared check not named")
+	fs.StringSliceVar(&nodeChecks, "node-checks", nil, "(--cluster) the post-upgrade checks kube-system/stratum-upgrade-node-checks declares that this run may execute, comma-separated, each as name or as name=sha256 with the SHA-256 the dry run prints; the run refuses any declared check not named, and one whose entry has another SHA-256")
 	fs.IntVar(&wmu, "workers-max-unavailable", 1, "(--cluster) upgrade this many workers concurrently (default 1 = serial); control planes are always serial")
 	fs.IntVar(&grace, "drain-grace", 60, "drain grace period in seconds (--cluster)")
 	fs.IntVar(&soak, "soak", 15, "health-gate soak in seconds")

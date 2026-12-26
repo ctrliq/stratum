@@ -243,7 +243,7 @@ type UpgradeApplyIn struct {
 	WorkersMaxUnavailable int      `json:"workers_max_unavailable,omitempty" jsonschema:"how many workers may be upgraded at once; defaults to 1"`
 	SoakSeconds           int      `json:"soak_seconds,omitempty" jsonschema:"seconds to hold each node healthy before moving on; defaults to 15, and 0 means the default rather than no soak"`
 	SkipSnapshot          bool     `json:"skip_snapshot,omitempty" jsonschema:"skip the pre-upgrade etcd snapshot; strongly discouraged"`
-	NodeChecks            []string `json:"node_checks,omitempty" jsonschema:"for scope=cluster only, the post-upgrade checks kube-system/stratum-upgrade-node-checks declares that this run may execute, by name. Each runs a command as root on the nodes it selects, so the run refuses any declared check not named here, and any name the ConfigMap does not declare"`
+	NodeChecks            []string `json:"node_checks,omitempty" jsonschema:"for scope=cluster only, the post-upgrade checks kube-system/stratum-upgrade-node-checks declares that this run may execute, each as name or as name=sha256 with the SHA-256 of its entry, which refuses an entry changed since it was reviewed. Each runs a command as root on the nodes it selects, so the run refuses any declared check not named here, and any name the ConfigMap does not declare"`
 }
 
 // UpgradeApplyHandler performs a real upgrade. A cluster rollout runs on the

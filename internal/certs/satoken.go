@@ -19,14 +19,18 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/keyutil"
 
 	"github.com/ctrliq/stratum/internal/comps"
@@ -154,7 +158,7 @@ func (s staleToken) String() string {
 	if s.Volume == "" {
 		return pod
 	}
-	return pod + " (volume " + s.Volume + ")"
+	return fmt.Sprintf("%s (volume %q)", pod, s.Volume)
 }
 
 func listStaleTokens(st []staleToken) string {
@@ -165,9 +169,122 @@ func listStaleTokens(st []staleToken) string {
 	return strings.Join(s, ", ")
 }
 
-// findStaleTokens reads every projected ServiceAccount token under the kubelet's
-// root and returns those whose kid is oldKid. A token that is gone by the time it
-// is read (its pod was deleted) is not stale.
+// nodeClient is this node's own API credential, which every node has: the
+// kubelet's, which may list the node's pods and read the ConfigMaps and Secrets
+// they use. A var, so a test can answer for the API.
+var nodeClient = func() (kubernetes.Interface, error) {
+	cfg, err := clientcmd.BuildConfigFromFlags("", filepath.Join(version.KubeconfigDir, "kubelet.kubeconfig"))
+	if err != nil {
+		return nil, err
+	}
+	cfg.Timeout = 15 * time.Second
+	return kubernetes.NewForConfig(cfg)
+}
+
+// mountedStaleTokens is findStaleTokens without the files that are not tokens
+// the kubelet mounted. A projected volume also holds ConfigMap, Secret and
+// downward API files, whose content a tenant chooses: one that looks like an
+// old-key token would hold finalize for as long as the pod runs, and no kubelet
+// restart replaces it.
+//
+// What cannot be told stays in the result, so a failure here never reads as
+// clean; undecided says why when the pods could not be read at all.
+func mountedStaleTokens(ctx context.Context, oldKid string) (stale []staleToken, undecided, err error) {
+	found, err := findStaleTokens(ctx, kubeletRoot, oldKid)
+	if err != nil || len(found) == 0 {
+		return found, nil, err
+	}
+	cs, pods, err := nodePods(ctx)
+	if err != nil {
+		return found, fmt.Errorf("cannot read this node's pods to tell mounted tokens from other files, so every match counts: %w", err), nil
+	}
+	for _, s := range found {
+		if pod, ok := pods[s.PodUID]; !ok || isMountedToken(ctx, cs, pod, s.Volume) {
+			stale = append(stale, s)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	return stale, nil, nil
+}
+
+// nodePods is this node's pods by UID, and the client that read them.
+func nodePods(ctx context.Context) (kubernetes.Interface, map[string]*corev1.Pod, error) {
+	node, err := host.NodeName()
+	if err != nil {
+		return nil, nil, err
+	}
+	cs, err := nodeClient()
+	if err != nil {
+		return nil, nil, err
+	}
+	list, err := cs.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{FieldSelector: "spec.nodeName=" + node})
+	if err != nil {
+		return nil, nil, err
+	}
+	pods := make(map[string]*corev1.Pod, len(list.Items))
+	for i := range list.Items {
+		pods[string(list.Items[i].UID)] = &list.Items[i]
+	}
+	return cs, pods, nil
+}
+
+// isMountedToken reports whether file, "<volume>/<path>", is one a
+// service-account token source of pod writes. The kubelet writes a volume's
+// sources in order, so a later one with the same path replaces the token. A
+// ConfigMap or Secret that cannot be read replaces nothing: the token counts.
+func isMountedToken(ctx context.Context, cs kubernetes.Interface, pod *corev1.Pod, file string) bool {
+	name, rel, _ := strings.Cut(file, "/")
+	i := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
+	if i < 0 || pod.Spec.Volumes[i].Projected == nil {
+		return true // not a volume this can judge
+	}
+	token := false
+	for _, src := range pod.Spec.Volumes[i].Projected.Sources {
+		switch {
+		case src.ServiceAccountToken != nil:
+			token = token || path.Clean(src.ServiceAccountToken.Path) == rel
+		case !token:
+			// Only what replaces a token matters below.
+		case src.ConfigMap != nil:
+			token = !writesPath(src.ConfigMap.Items, rel, func() bool {
+				cm, err := cs.CoreV1().ConfigMaps(pod.Namespace).Get(ctx, src.ConfigMap.Name, metav1.GetOptions{})
+				if err != nil {
+					return false
+				}
+				_, text := cm.Data[rel]
+				_, binary := cm.BinaryData[rel]
+				return text || binary
+			})
+		case src.Secret != nil:
+			token = !writesPath(src.Secret.Items, rel, func() bool {
+				sec, err := cs.CoreV1().Secrets(pod.Namespace).Get(ctx, src.Secret.Name, metav1.GetOptions{})
+				if err != nil {
+					return false
+				}
+				_, ok := sec.Data[rel]
+				return ok
+			})
+		case src.DownwardAPI != nil:
+			token = !slices.ContainsFunc(src.DownwardAPI.Items, func(f corev1.DownwardAPIVolumeFile) bool { return path.Clean(f.Path) == rel })
+		}
+	}
+	return token
+}
+
+// writesPath reports whether a ConfigMap or Secret source writes rel: at the
+// paths its items give, or, with no items, at each of its keys.
+func writesPath(items []corev1.KeyToPath, rel string, hasKey func() bool) bool {
+	if len(items) == 0 {
+		return hasKey()
+	}
+	return slices.ContainsFunc(items, func(i corev1.KeyToPath) bool { return path.Clean(i.Path) == rel })
+}
+
+// findStaleTokens reads every file in the projected volumes under the kubelet's
+// root and returns those that hold a token whose kid is oldKid. A token that is
+// gone by the time it is read (its pod was deleted) is not stale.
 //
 // It walks the directories rather than filepath.Glob, which swallows a directory
 // it cannot read: a pod directory that cannot be listed may hold a stale token,
@@ -326,13 +443,16 @@ func readDirIfExists(dir string) ([]string, error) {
 // once if there are any, which re-issues every projected token, and scans again
 // until they are gone or kubeletReissueWait has passed. A cancelled ctx fails the
 // scan: it restarts nothing and never answers clean once it is done (the restart
-// itself, once begun, is not interrupted); findStaleTokens enforces that.
+// itself, once begun, is not interrupted); mountedStaleTokens enforces that.
 func scanNode(ctx context.Context, w io.Writer, oldKid string, restart bool) ([]staleToken, error) {
 	return scanNodeWithFence(ctx, w, oldKid, restart, nil)
 }
 
 func scanNodeWithFence(ctx context.Context, w io.Writer, oldKid string, restart bool, confirm func(string) error) ([]staleToken, error) {
-	stale, err := findStaleTokens(ctx, kubeletRoot, oldKid)
+	stale, undecided, err := mountedStaleTokens(ctx, oldKid)
+	if undecided != nil {
+		fmt.Fprintf(w, "  WARN: %v\n", undecided)
+	}
 	if err != nil || len(stale) == 0 || !restart {
 		return stale, err
 	}
@@ -360,7 +480,7 @@ func scanNodeWithFence(ctx context.Context, w io.Writer, oldKid string, restart 
 	}
 	deadline := time.Now().Add(kubeletReissueWait)
 	for {
-		if stale, err = findStaleTokens(ctx, kubeletRoot, oldKid); err != nil || len(stale) == 0 || time.Now().After(deadline) {
+		if stale, _, err = mountedStaleTokens(ctx, oldKid); err != nil || len(stale) == 0 || time.Now().After(deadline) {
 			return stale, err
 		}
 		if err := sleepCtx(ctx, kubeletReissuePoll); err != nil {
@@ -386,7 +506,7 @@ func ScanTokens(w io.Writer, oldKid string, restart bool) error {
 		return err
 	}
 	for _, s := range stale {
-		fmt.Fprintf(w, "%s %s %s\n", staleLinePrefix, s.PodUID, s.Volume)
+		fmt.Fprintf(w, "%s %s %q\n", staleLinePrefix, s.PodUID, s.Volume)
 	}
 	if len(stale) > 0 {
 		return ErrStaleTokens
@@ -401,9 +521,14 @@ const staleLinePrefix = "stale-token"
 func parseStaleLines(log string) []staleToken {
 	var out []staleToken
 	for _, l := range strings.Split(log, "\n") {
-		// The volume is the rest of the line: a token path may hold a space.
+		// The volume is the rest of the line: a token path may hold a space. It is
+		// quoted, except by a node still on a release that printed it as it is.
 		if f := strings.SplitN(strings.TrimSpace(l), " ", 3); len(f) == 3 && f[0] == staleLinePrefix {
-			out = append(out, staleToken{PodUID: f[1], Volume: f[2]})
+			volume := f[2]
+			if v, err := strconv.Unquote(volume); err == nil {
+				volume = v
+			}
+			out = append(out, staleToken{PodUID: f[1], Volume: volume})
 		}
 	}
 	return out
@@ -633,7 +758,10 @@ func localTokenGate(ctx context.Context, w io.Writer, o CARotateOptions) error {
 	if err != nil {
 		return fmt.Errorf("cannot tell which tokens the old service-account key signed: %w (--skip-token-check finalizes without the check)", err)
 	}
-	stale, err := findStaleTokens(ctx, kubeletRoot, oldKid)
+	stale, undecided, err := mountedStaleTokens(ctx, oldKid)
+	if undecided != nil {
+		fmt.Fprintf(w, "  WARN: %v\n", undecided)
+	}
 	if err != nil {
 		return fmt.Errorf("scan the tokens mounted on this node: %w (--skip-token-check finalizes without the check)", err)
 	}
