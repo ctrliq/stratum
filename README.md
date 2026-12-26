@@ -19,8 +19,8 @@ they are built on.
 |---|---|---|
 | kubernetes 1.35.9 | kubelet and kubectl built from source; control plane from upstream OCI images | kubelet and kubectl on the host; apiserver, controller-manager, scheduler as static pods |
 | containerd 2.2.10 + runc 1.5.2 | built from source | container runtime, cgroup v2 only |
-| etcd 3.6.6 | OCI image; etcdctl and etcdutl built from source | the only datastore, TLS, managed (join/snapshot/restore), runs as a static pod |
-| kube-vip 1.3.1 | OCI image | API server VIP, a static pod on controllers |
+| etcd 3.6.18 | OCI image; etcdctl and etcdutl built from source | the only datastore, TLS, managed (join/snapshot/restore), runs as a static pod |
+| kube-vip 1.3.3 | OCI image | API server VIP, a static pod on controllers |
 | cilium 1.20.3 | OCI images, manifest stack | CNI, network policy, kube-proxy replacement |
 | coredns 1.13.2 | OCI image, manifest stack | cluster DNS |
 | local-path 0.0.37 | OCI images, manifest stack | default StorageClass |
