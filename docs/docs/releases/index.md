@@ -206,6 +206,11 @@ cgroup's programs, such as bpftool 7.4 and earlier on a kernel with tcx. It
 checks the kernel's loaded programs instead, and still reports a Cilium cgroup
 program that stays loaded. See [Uninstall](../installation/index.md#uninstall).
 
+A process in a pod, or one of a local user who is not root, no longer passes
+for Stratum's own because of its name, arguments or binary. Until now one could
+keep `stratum up` from starting, or block `stratum uninstall` or make it leave
+Cilium's rules behind.
+
 `stratum upgrade --from` gives the upgrade binary the installed binary's
 SELinux label before handing off to it, so systemd can execute it wherever it
 was staged; `--dry-run` and `--check` leave the label alone. Stratum also

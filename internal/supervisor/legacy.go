@@ -34,8 +34,9 @@ func refuseLegacySupervisor() error {
 
 // findLegacySupervisor walks procRoot through procid and returns the pid of
 // the top-level `stratum up` process — identity by subcommand plus build
-// information: the candidate must run the up subcommand, and its executable
-// must be built from the Stratum module. self is never reported, nor is a
+// information: the candidate must run the up subcommand as one of the node's
+// own root processes (procid.OnHost), and its executable must be built from
+// the Stratum module. self is never reported, nor is a
 // child of self: a child forked to exec another program reads as self, argv
 // and executable alike, until its exec completes. A candidate
 // that exits mid-scan is skipped; a candidate whose binary cannot be inspected
@@ -45,6 +46,11 @@ func findLegacySupervisor(procRoot string, self int, readInfo func(string) (*bui
 	err := procid.Walk(procRoot, func(p procid.Process) (bool, error) {
 		if p.PID == self || !procid.IsUpCommand(p.Argv) || parentPID(procRoot, p.PID) == self {
 			return true, nil
+		}
+		// Before its binary is opened: a pod's or an unprivileged user's process
+		// must not refuse the start, by a match or by a binary made unreadable.
+		if onHost, err := procid.OnHost(procRoot, p.PID); err != nil || !onHost {
+			return err == nil, err
 		}
 		info, err := readInfo(filepath.Join(procRoot, strconv.Itoa(p.PID), "exe"))
 		if procid.Exited(err) {

@@ -2893,6 +2893,7 @@ func addProc(t *testing.T, h *datapathHost, pid, comm string) {
 		t.Fatal(err)
 	}
 	setProcCgroup(t, h, pid, "0::/system.slice/"+comm+".service")
+	setProcOwner(t, h, pid, "0", pid)
 }
 
 // setProcCgroup writes a process's /proc/<pid>/cgroup.

@@ -257,17 +257,20 @@ func ProcessPIDs(name string) ([]int, error) { return processPIDs("/proc", name,
 
 // processPIDs scans procRoot for name, stopping after max matches when
 // max > 0. The walk and the exited-process policy are procid's; this only
-// applies name's predicate and collects PIDs.
+// applies name's predicate, which reads what a process says of itself, and
+// procid.OnHost, which a pod or an unprivileged user cannot pass, and collects
+// PIDs.
 func processPIDs(procRoot, name string, max int) ([]int, error) {
 	var pids []int
 	err := procid.Walk(procRoot, func(p procid.Process) (bool, error) {
-		if isStratumProcess(name, p) {
-			pids = append(pids, p.PID)
-			if max > 0 && len(pids) >= max {
-				return false, nil
-			}
+		if !isStratumProcess(name, p) {
+			return true, nil
 		}
-		return true, nil
+		if onHost, err := procid.OnHost(procRoot, p.PID); err != nil || !onHost {
+			return err == nil, err
+		}
+		pids = append(pids, p.PID)
+		return max <= 0 || len(pids) < max, nil
 	})
 	if err != nil {
 		return nil, err

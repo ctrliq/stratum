@@ -26,6 +26,7 @@ func TestLegacySupervisorHandoff(t *testing.T) {
 			if err := os.Mkdir(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
+			writeStatus(t, dir, "0", filepath.Base(dir))
 			if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("/renamed/binary\x00up\x00--worker\x00"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -54,6 +55,7 @@ func TestLegacySupervisorInspectionFailures(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	writeStatus(t, dir, "0", filepath.Base(dir))
 	if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("binary\x00up\x00"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +96,7 @@ func TestLegacySupervisorSkipsAProcessExitingMidScan(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	writeStatus(t, dir, "0", filepath.Base(dir))
 	if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("binary\x00up\x00"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +131,7 @@ func TestLegacySupervisorMatchesOnlyUpSubcommand(t *testing.T) {
 			if err := os.Mkdir(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
+			writeStatus(t, dir, "0", filepath.Base(dir))
 			if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(strings.Join(tc.args, "\x00")+"\x00"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -187,6 +191,7 @@ func TestLegacySupervisorAgreesWithUninstallOnUpDetection(t *testing.T) {
 			if err := os.Mkdir(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			writeStatus(t, dir, "0", filepath.Base(dir))
 			if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(strings.Join(tc.args, "\x00")+"\x00"), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -208,6 +213,7 @@ func TestLegacySupervisorSkipsOwnChildren(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	writeStatus(t, dir, "0", filepath.Base(dir))
 	if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("/usr/local/bin/stratum\x00up\x00"), 0600); err != nil {
 		t.Fatal(err)
 	}
