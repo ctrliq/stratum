@@ -952,6 +952,32 @@ would steer the release with its requester's authority.
   a template can name an object after a value.
 - Helm keeps the release's values in its release Secret, as for any value.
 
+### Timeouts and retries
+
+`spec.timeout` bounds each attempt to install or upgrade a `HelmChart`, chart
+download included. It is a duration such as `10m`. The default is `5m` and the
+maximum is `30m`: the operator treats a longer value as `30m` and logs that it
+did.
+
+Deleting a `HelmChart` has no overall limit. `spec.timeout` then bounds only
+each wait for one of the chart's hooks, so an uninstall with several hooks, or
+one whose API request stalls, can take longer.
+
+The operator works on one `HelmChart` at a time, so a slow one delays the rest.
+A repository that accepts the connection and never answers holds up every other
+`HelmChart` for the whole `spec.timeout` on each attempt. Raise the value only
+for a chart that needs it.
+
+When an attempt fails, the operator sets phase `Failed`, puts the reason in
+`status.message`, and waits 60 seconds before it tries the same chart and values
+again. This covers a chart that cannot be downloaded or read (`load chart: ...`)
+and a Helm client that cannot be set up (`action config: ...`), as well as a
+failed install or upgrade. A change to the chart or the merged values is tried
+on the next pass, without the wait.
+
+`status.specHash` identifies the chart and values of the last attempt, even one
+that failed. Check `status.phase` to see whether they are deployed.
+
 ### Requester signing keys and signature rollout
 
 Every operator refreshes the shared `kube-system/stratum-operator-requester-hmac`
@@ -1186,7 +1212,9 @@ A change to the chart or to the merged values can end the hold: it moves the
 `specHash` away from the one the hold records, so the operator clears the
 field when it records the install or upgrade attempt. The attempt can fail;
 the field is still gone, and a later retry may install over leftover objects
-even if the spec is put back as it was.
+even if the spec is put back as it was. A changed chart that fails to load does
+not get that far: the hold stays, and putting the spec back keeps the chart
+held.
 
 The operator retries a failed write of the message and the field recorded
 beside it, and holds the `HelmChart` in its own memory until the write
