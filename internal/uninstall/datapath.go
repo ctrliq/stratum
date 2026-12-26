@@ -1366,10 +1366,12 @@ func foreignRuntimes(fx *hostEffects) (foreign, bystanders []string, err error) 
 
 // canBeRuntime is whether a process with a kubelet's, Cilium agent's or
 // runtime's name can be one that shares the datapath. Any process can take the
-// name. One that is not root's cannot share it, and one in a pod is not what
-// runs the pods: the kubelet or runtime outside it is, and is found by its own
-// name and podEvidence. One in a container that is not a pod's, such as a
-// kubelet or Cilium agent under Docker, can be.
+// name. One that is not root's cannot share it, and a pod's own process is not
+// what runs the pods: the kubelet or runtime outside it is. A pod's cgroup alone
+// does not make a process the pod's: CRI-O puts its conmon there, which runs on
+// the host and can be all that is left to show another's pods. One in a
+// container that is not a pod's, such as a kubelet or Cilium agent under Docker,
+// can share it too.
 func canBeRuntime(fx *hostEffects, pid string) (bool, error) {
 	n, err := strconv.Atoi(pid)
 	if err != nil {
@@ -1377,6 +1379,9 @@ func canBeRuntime(fx *hostEffects, pid string) (bool, error) {
 	}
 	if root, err := procid.RootOwned(fx.procRoot, n); err != nil || !root {
 		return false, err
+	}
+	if onHost, err := procid.OnHost(fx.procRoot, n); err != nil || onHost {
+		return onHost, err
 	}
 	pod, err := procid.PodUID(fx.procRoot, n)
 	return pod == "", err

@@ -69,6 +69,22 @@ func TestForeignRuntimesFindsAKubeletInAContainer(t *testing.T) {
 	}
 }
 
+// CRI-O runs its conmon on the host but in the pod's cgroup. With its kubelet
+// and crio stopped, that is all that shows the pods it left running, whose
+// datapath must stay.
+func TestForeignRuntimesFindsAMonitorInAPodsCgroup(t *testing.T) {
+	for _, comm := range []string{"conmon", "containerd-shim"} {
+		fx := &hostEffects{}
+		h := newDatapathHost(t, fx)
+		addProc(t, h, "900", comm)
+		setProcCgroup(t, h, "900", "0::/kubepods/besteffort/pod0b7e1c3a-5d2f-4a6b-8c9d-0e1f2a3b4c5d/crio-conmon-ab")
+		foreign, _, err := foreignRuntimes(fx)
+		if err != nil || !slices.Contains(foreign, comm+" (pid 900)") {
+			t.Errorf("foreign = %q, err = %v; want %s", foreign, err, comm)
+		}
+	}
+}
+
 // systemd lets a user name cgroups under their own slice, so a kubepods one
 // there is no pod's, and Docker beside it stays a bystander.
 func TestForeignRuntimesTakesNoPodEvidenceFromAUserSlice(t *testing.T) {
