@@ -24,7 +24,9 @@ cat >"$TEST_TMP/bin/pulumi" <<'STUB'
 #!/usr/bin/env bash
 printf 'pulumi %s\n' "$*" >>"$CALLS"
 case "$*" in
-  "stack select --create "*|"config set "*|"up --yes --non-interactive") exit 0 ;;
+  "stack select --create "*|"config set "*) exit 0 ;;
+  # Keep the program `up` ran against, so the test can read what it pinned.
+  "up --yes --non-interactive") cp Pulumi.yaml "$CALLS.program"; exit 0 ;;
   *" stack output --json") cat "$FIX_OUTPUT" ;;
   *) echo "stub pulumi: unexpected invocation: $*" >&2; exit 64 ;;
 esac
@@ -94,6 +96,19 @@ called "gcloud compute machine-types describe t2a-standard-4 --project proj --zo
 called "pulumi config set worker1MachineType t2a-standard-4" || fail "gcp arm64: worker 1 is not on ARCH's machine type"
 called "pulumi config set worker1Image rocky-linux-cloud/rocky-linux-9-optimized-gcp-arm64" || fail "gcp arm64: worker 1 is not on ARCH's image"
 config_before_up gcp
+
+# The program `up` ran against must pin the gcp provider to the manifest's
+# version. Unpinned, Pulumi asks api.github.com for "latest" on every run, which
+# rate-limits shared runner IPs and fails provisioning before a cluster exists.
+# The literal lives in Pulumi.yaml because resource options take nothing else,
+# so this is also what keeps that copy equal to build/versions.mk.
+want_pin=$(sed -n 's/^gcp_provider_version *= *//p' build/versions.mk | tr -d ' ')
+[[ -n $want_pin ]] || fail "build/versions.mk has no gcp_provider_version"
+prog="$CALLS.program"
+grep -qxF '    type: pulumi:providers:gcp' "$prog" || fail "gcp: the program declares no explicit gcp provider"
+grep -qxF '    defaultProvider: true' "$prog" || fail "gcp: the pinned provider is not the default, so gcp:* resources would still resolve latest"
+got_pin=$(sed -n 's/^ *version: *//p' "$prog")
+[[ $got_pin == "$want_pin" ]] || fail "gcp: Pulumi.yaml pins the provider at '${got_pin:-nothing}', build/versions.mk says $want_pin"
 
 BACKEND_URL=gs://state run gcp backend_up GCP_PROJECT=proj ARCH=amd64 OS_IMAGE=rocky-linux-cloud/rocky-linux-10
 called "pulumi config set machineType e2-standard-4" || fail "gcp amd64: wrong machine type"
