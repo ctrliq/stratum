@@ -7,8 +7,9 @@
 
 # Control-plane static pods. The kube-* tags must equal
 # v$(kubernetes_version) in build/versions.mk; etcd's tag is the upstream image
-# build of $(etcd_version) (the -N suffix is registry.k8s.io's image revision,
-# pinned to what kubernetes/kubernetes build/dependencies.yaml declares).
+# build of $(etcd_version) (the -N suffix is registry.k8s.io's image revision).
+# etcd follows kubernetes/kubernetes build/dependencies.yaml unless a security
+# fix is newer; build/versions.mk says which applies.
 # renovate: datasource=docker depName=registry.k8s.io/kube-apiserver
 registry.k8s.io/kube-apiserver:v1.35.12@sha256:7e0d6a98b496500629592528f2a2d575863abb9c3f99a16f511c69fa7f504d74
 # renovate: datasource=docker depName=registry.k8s.io/kube-controller-manager
@@ -16,7 +17,7 @@ registry.k8s.io/kube-controller-manager:v1.35.12@sha256:61e9795524744609e7e7b402
 # renovate: datasource=docker depName=registry.k8s.io/kube-scheduler
 registry.k8s.io/kube-scheduler:v1.35.12@sha256:052fa80b92f4c89a969b400fdc0c2f87f307c9310b7ee3abbcebf5a41c2e62a7
 # renovate: datasource=docker depName=registry.k8s.io/etcd
-registry.k8s.io/etcd:3.6.6-0@sha256:60a30b5d81b2217555e2cfb9537f655b7ba97220b99c39ee2e162a7127225890
+registry.k8s.io/etcd:3.6.18-0@sha256:476376559da943bafe3b507f7066837a7d8e056bac011e81ccea36b1629055e3
 # renovate: datasource=docker depName=ghcr.io/kube-vip/kube-vip
 ghcr.io/kube-vip/kube-vip:v1.3.3@sha256:6ffacb684a7931640c402e41c027e3a45ec687df648eb3ade28943893248312f
 
