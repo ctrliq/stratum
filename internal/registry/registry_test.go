@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -295,8 +296,19 @@ func TestApplyTightensModeWhenCredAdded(t *testing.T) {
 	if fi, _ := os.Stat(hp); fi.Mode().Perm() != 0o644 {
 		t.Fatalf("no-cred hosts.toml mode = %o, want 644", fi.Mode().Perm())
 	}
-	// Re-apply WITH a credential for the same registry: mode must tighten to 0600
-	// even though the file already exists (os.WriteFile alone would leave it 0644).
+	// A reader that opened the 0644 file before the re-apply keeps its
+	// descriptor, so the credential must never be written into that file.
+	before, err := os.ReadFile(hp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(hp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	// Re-apply WITH a credential for the same registry: the file that replaces
+	// the 0644 one must be 0600.
 	withAuth := "mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\nconfigs:\n  \"m:5000\":\n    auth: {username: u, password: p}\n"
 	if err := os.WriteFile(regYaml, []byte(withAuth), 0o600); err != nil {
 		t.Fatal(err)
@@ -305,7 +317,42 @@ func TestApplyTightensModeWhenCredAdded(t *testing.T) {
 		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(hp); fi.Mode().Perm() != 0o600 {
-		t.Errorf("credentialed hosts.toml mode = %o, want 600 (WriteFile does not chmod an existing file)", fi.Mode().Perm())
+		t.Errorf("credentialed hosts.toml mode = %o, want 600", fi.Mode().Perm())
+	}
+	if after, err := os.ReadFile(hp); err != nil || !strings.Contains(string(after), "authorization") {
+		t.Fatalf("re-apply did not write the credential: %v / %s", err, after)
+	}
+	if seen, err := io.ReadAll(held); err != nil || string(seen) != string(before) {
+		t.Errorf("the 0644 file was rewritten in place (%v):\n%s", err, seen)
+	}
+}
+
+// A crash mid-write must not leave containerd a torn drop-in, so the drop-in
+// is replaced, never rewritten in place.
+func TestApplyReplacesTheDropinAtomically(t *testing.T) {
+	_, confd, regYaml := redirect(t)
+	if err := os.WriteFile(regYaml, []byte("mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(confd), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(confd, []byte("# stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(confd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if _, err := Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(confd); err != nil || string(b) != confdDropin() {
+		t.Fatalf("drop-in not updated: %v / %s", err, b)
+	}
+	if seen, err := io.ReadAll(held); err != nil || string(seen) != "# stale\n" {
+		t.Errorf("the drop-in was rewritten in place (%v):\n%s", err, seen)
 	}
 }
 
