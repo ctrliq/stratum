@@ -775,8 +775,9 @@ the cluster's root credentials by design.
 
 Earlier releases issued `admin`, `kube-vip` and `apiserver-kubelet-client` in
 `system:masters`, which bypasses role-based access control (RBAC). A leaf is
-otherwise reissued only when it is missing or lacks a subject alternative name
-(SAN), so an upgrade alone leaves those certificates in place.
+otherwise reissued only when it is missing, lacks a subject alternative name
+(SAN), or has a key that does not match its certificate, so an upgrade alone
+leaves those certificates in place.
 
 The first start of the new release on each control plane reissues them. An
 upgrade makes that start itself. Once its apiserver answers, the controller:

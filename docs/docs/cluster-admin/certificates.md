@@ -70,6 +70,13 @@ damaged CA cannot be reissued this way. A forced rotation whose `certs check` fa
 cannot use the expired-leaf fallback that skips the cluster maintenance lease,
 so it still needs the lease.
 
+A leaf whose `.key` file is damaged or does not match its certificate, for
+example after a crash part way through a reissue, repairs itself: the control
+plane reissues both files the next time Stratum starts there, and logs
+`<leaf>.key does not match <leaf>.crt; reissuing both`. `certs check` reads only
+the certificate, so it does not report this. To repair the leaf at once, run
+`sudo systemctl restart stratum`.
+
 `certs check` also lists the root CAs, which are valid for 10 years. Stratum
 never renews a CA automatically. To replace one, run `rotate-ca`.
 

@@ -112,9 +112,9 @@ func writeKeyPEM(name string, key *rsa.PrivateKey) error {
 // signing key and its public half — as two atomic single-file writes. When
 // the first write reports ErrNotDurable the new file is already in place and
 // only its durability failed; stopping there strands a mismatched or
-// incomplete pair that the next start refuses to repair: EnsureCA refuses a
-// partial CA pair, Issue skips a leaf whose SANs already match, and
-// EnsureSAKeypair skips whenever the key exists. The second half is written
+// incomplete pair: EnsureCA refuses a partial CA pair, Issue repairs a
+// mismatched leaf only when it next runs, and EnsureSAKeypair skips whenever
+// the key exists. The second half is written
 // anyway, from the same in-memory material, so the pair on disk ends up
 // complete and matching, and the durability error still goes out — a power
 // loss can still bring the replaced half's old bytes back.
@@ -278,9 +278,6 @@ func (ca *CA) issueWithWriter(w io.Writer, s CertSpec, force bool) error {
 		if err != nil {
 			return err
 		}
-		if len(missing) == 0 {
-			return nil
-		}
 		// An existing leaf that no longer covers what its spec requires is
 		// reissued. Skip-if-exists alone meant a SAN added to
 		// the spec never reached a node that already had the cert: a cluster
@@ -289,7 +286,18 @@ func (ca *CA) issueWithWriter(w io.Writer, s CertSpec, force bool) error {
 		// kubernetes.default kept failing. The same applies to a joined control
 		// plane that predates the VIP SAN. A superset is left alone, so a SAN
 		// that drops out of the spec never churns certificates.
-		fmt.Fprintf(w, "stratum: %s.crt does not cover %s; reissuing it\n", s.Name, strings.Join(missing, ", "))
+		//
+		// A reissue renames the .crt and then the .key, so a crash between the
+		// two leaves a new certificate beside the old key: SANs that match, and
+		// a component that cannot start. Such a pair is reissued too.
+		switch {
+		case len(missing) > 0:
+			fmt.Fprintf(w, "stratum: %s.crt does not cover %s; reissuing it\n", s.Name, strings.Join(missing, ", "))
+		case !keyMatches(path(s.Name, "crt"), path(s.Name, "key")):
+			fmt.Fprintf(w, "stratum: %s.key does not match %s.crt; reissuing both\n", s.Name, s.Name)
+		default:
+			return nil
+		}
 	}
 	der, key, err := ca.signLeaf(s)
 	if err != nil {
@@ -606,7 +614,8 @@ func GenerateAllWithWriter(w io.Writer, host, nodeIP string, sans *APISANs) erro
 	if err := ensureKubeletClientTrust(); err != nil {
 		return fmt.Errorf("kubelet client-CA bundle: %w", err)
 	}
-	kubeletClientCA, err := kubeletClientSigner(ca)
+	// Reissuer, so that repairing a damaged leaf keeps the CA that signed it.
+	kubeletClientCA, err := kubeletClientReissuer(ca)
 	if err != nil {
 		return err
 	}
@@ -637,7 +646,13 @@ func GenerateAllWithWriter(w io.Writer, host, nodeIP string, sans *APISANs) erro
 		etcdSigner = etcdCA
 	}
 	for _, l := range etcdLeaves {
-		if err := etcdSigner.issueWithWriter(w, l, false); err != nil {
+		signer := etcdSigner
+		// The bundle carries the root until drop-root, so a repair takes a
+		// migrated leaf's signer from the leaf, never back to the root.
+		if ok, _ := leafChainsTo(l.Name, EtcdCAName); ok {
+			signer = etcdCA
+		}
+		if err := signer.issueWithWriter(w, l, false); err != nil {
 			return fmt.Errorf("issue %s: %w", l.Name, err)
 		}
 	}
@@ -1189,7 +1204,9 @@ func removeObsoleteBackups(force bool) error {
 }
 
 // promotePair backs up the live {name}.crt/.key to {name}.pre-carotate.* and
-// atomically renames {name}-new.* into place (same-fs rename is atomic).
+// atomically renames {name}-new.* into place (same-fs rename is atomic). Each
+// backup is written durably first: after the rename it is the only copy of the
+// old file, and a power cut must not leave it empty.
 func promotePair(name string) error {
 	for _, ext := range []string{"crt", "key"} {
 		if b, err := os.ReadFile(path(name, ext)); err == nil {
@@ -1197,7 +1214,7 @@ func promotePair(name string) error {
 			if ext == "key" {
 				mode = 0o600
 			}
-			if err := os.WriteFile(filepath.Join(version.PKIDir, name+".pre-carotate."+ext), b, mode); err != nil {
+			if err := atomicfile.WriteFileWith(filepath.Join(version.PKIDir, name+".pre-carotate."+ext), b, mode, writeSeams); err != nil {
 				return err
 			}
 		}
@@ -1279,7 +1296,7 @@ func PromoteSA() error {
 			if ext == "key" {
 				mode = 0o600
 			}
-			if err := os.WriteFile(filepath.Join(version.PKIDir, "sa.pre-carotate."+ext), b, mode); err != nil {
+			if err := atomicfile.WriteFileWith(filepath.Join(version.PKIDir, "sa.pre-carotate."+ext), b, mode, writeSeams); err != nil {
 				return err
 			}
 		}
@@ -1797,9 +1814,10 @@ type CARotation struct {
 	// two while a rotation has widened trust to old‖new, one at rest.
 	BundleCAs int
 	// Anchor is the basename of the root CA certificate a new pin must be
-	// computed from: the staged root while its certificate is on disk —
-	// finalize renames it over the live ca.crt — and the live root
-	// otherwise.
+	// computed from: the staged root while Staged — sign-new renames it over
+	// the live ca.crt — and the live root otherwise. A staged certificate
+	// without its key is not in the published trust bundle, so it is never
+	// pinned.
 	Anchor string
 	// Err is set when the trust bundle could not be read or parsed. Only
 	// os.ErrNotExist is a benign read (no bundle written yet); every other
@@ -1820,8 +1838,8 @@ func ReadCARotation() CARotation {
 		Promoted: fileExists(filepath.Join(version.PKIDir, "ca.pre-carotate.crt")),
 		Anchor:   "ca",
 	}
-	if fileExists(path("ca-new", "crt")) {
-		rot.Anchor = "ca-new"
+	if rot.Staged {
+		rot.Anchor = StagedRootCAName
 	}
 	rot.BundleCAs, rot.Err = CABundleCertCount("ca")
 	return rot
