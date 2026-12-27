@@ -81,7 +81,7 @@ render --set prometheus.enabled=true --set operator.prometheus.enabled=true --se
 
 # What the manifests pull, as <name>:<tag>@<digest> — the same last-path-component
 # naming tools/mirror-images.sh gives the mirror.
-WANT=$(grep -oE '__STRATUM_REGISTRY__/[^"[:space:]]+' "$OUT.tmp" "$OUT_METRICS.tmp" | sed 's|^__STRATUM_REGISTRY__/||' | sort -u)
+WANT=$(grep -ohE '__STRATUM_REGISTRY__/[^"[:space:]]+' "$OUT.tmp" "$OUT_METRICS.tmp" | sed 's|^__STRATUM_REGISTRY__/||' | sort -u)
 
 if [[ -n $CHECK ]]; then
   STALE=

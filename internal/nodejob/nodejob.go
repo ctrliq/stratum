@@ -231,19 +231,30 @@ const errImageNeverPull = "ErrImageNeverPull"
 // a node whose payload carries another tag: before an upgrade that moved it,
 // the Job that imports the new images is itself such a Job. The replaced Job's
 // container never started, so nothing on the host is interrupted.
-func runPinnedIfMissing(ctx context.Context, cs kubernetes.Interface, s *Spec, j *batchv1.Job) error {
+//
+// It reports whether it replaced the Job. The new one has its whole deadline
+// ahead, so the caller then counts its polls from the start.
+func runPinnedIfMissing(ctx context.Context, cs kubernetes.Interface, s *Spec, j *batchv1.Job) (bool, error) {
 	if s.pullPinned || version.PinnedNsenterImage == "" || !lacksImage(ctx, cs, *s, j) {
-		return nil
+		return false, nil
 	}
 	if err := DeleteExactAndWait(ctx, cs, j); err != nil {
-		if apierrors.IsConflict(err) {
-			return nil // the Job changed since it was read; the next poll looks again
-		}
-		return fmt.Errorf("replace %s Job %s, whose image %s does not hold: %w", s.Kind, s.Name, s.Node, err)
+		// The Job changed since it was read, or the API server is restarting:
+		// the next poll looks again.
+		return false, ctx.Err()
 	}
 	fmt.Fprintf(s.output(), "  %s does not hold %s; running the %s Job from %s\n", s.Node, version.NsenterImage, s.Kind, version.PinnedNsenterImage)
 	s.pullPinned = true
-	return create(ctx, cs, *s)
+	// The Job is gone, so a request the API server drops here must not end the
+	// run, as one in a poll does not.
+	err := create(ctx, cs, *s)
+	for i := 0; err != nil && i < 2; i++ {
+		if werr := wait(ctx, pollInterval); werr != nil {
+			return false, werr
+		}
+		err = create(ctx, cs, *s)
+	}
+	return true, err
 }
 
 // lacksImage reports whether the Job's container waits for an image the node
@@ -347,8 +358,10 @@ func runExitCode(ctx context.Context, cs kubernetes.Interface, s Spec, withLog b
 			}
 			return code, log, nil
 		}
-		if err := runPinnedIfMissing(ctx, cs, &s, j); err != nil {
+		if replaced, err := runPinnedIfMissing(ctx, cs, &s, j); err != nil {
 			return 0, "", err
+		} else if replaced {
+			i = -1
 		}
 		if err := wait(ctx, pollInterval-time.Since(started)); err != nil {
 			return 0, "", err
@@ -461,8 +474,10 @@ func Run(ctx context.Context, cs kubernetes.Interface, s Spec) error {
 			// The failed Job is left in place for inspection; a re-run replaces it.
 			return notPassed{fmt.Errorf("%s Job %s %s (logs: kubectl -n %s logs job/%s)", s.Kind, s.Name, failedWhy(j), s.Namespace, s.Name)}
 		}
-		if err := runPinnedIfMissing(ctx, cs, &s, j); err != nil {
+		if replaced, err := runPinnedIfMissing(ctx, cs, &s, j); err != nil {
 			return err
+		} else if replaced {
+			i = -1
 		}
 		if err := wait(ctx, pollInterval-time.Since(started)); err != nil {
 			return err
