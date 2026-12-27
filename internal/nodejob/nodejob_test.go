@@ -208,47 +208,91 @@ func TestJobPullsOnlyByDigestWhenTheNodeLacksTheImage(t *testing.T) {
 	}
 }
 
-// A dropped request while the Job is replaced does not end the run, and the
-// new Job gets every poll: the two before it count for the old one.
+// While the Job is replaced, a request the API server drops does not end the
+// run, whether or not it landed, and the new Job gets every poll. A delete that
+// is always refused ends the run with its reason.
 func TestJobReplacementSurvivesADroppedRequest(t *testing.T) {
 	restore, pinned := pollInterval, version.PinnedNsenterImage
 	pollInterval, version.PinnedNsenterImage = 0, "registry.example/busybox:9@sha256:abc"
 	t.Cleanup(func() { pollInterval, version.PinnedNsenterImage = restore, pinned })
-	s := testSpec()
-	s.PollAttempts = 2
-	s.Output = io.Discard
-	cs := fake.NewSimpleClientset()
-	creates, deletes := 0, 0
-	cs.PrependReactor("delete", "jobs", func(clienttesting.Action) (bool, runtime.Object, error) {
-		deletes++
-		return deletes == 1, nil, errors.New("connection reset")
-	})
-	cs.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
-		creates++
-		if creates == 2 {
-			return true, nil, errors.New("connection reset")
-		}
-		j := a.(clienttesting.CreateAction).GetObject().(*batchv1.Job)
-		j.UID = types.UID(fmt.Sprintf("job-%d", creates))
-		if creates == 3 {
-			j.Status.Succeeded = 1
-		}
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: string(j.UID), Namespace: j.Namespace, Labels: map[string]string{controllerUIDLabel: string(j.UID)}},
-			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
-				Name: s.Container, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: errImageNeverPull}},
-			}}},
-		}
-		if err := cs.Tracker().Add(pod); err != nil {
-			return true, nil, err
-		}
-		return true, j, cs.Tracker().Create(batchv1.SchemeGroupVersion.WithResource("jobs"), j, j.Namespace)
-	})
-	if err := Run(context.Background(), cs, s); err != nil {
-		t.Errorf("Run = %v, want the replaced Job's success", err)
-	}
-	if creates != 3 {
-		t.Errorf("%d creates, want 3: the first Job, the dropped one and its retry", creates)
+	dropped := errors.New("connection reset")
+	jobsResource := batchv1.SchemeGroupVersion.WithResource("jobs")
+
+	for name, tc := range map[string]struct {
+		landed        bool // the dropped requests took effect
+		deleteRefused bool
+		wantErr       string
+	}{
+		"requests that never landed":       {},
+		"requests whose answers were lost": {landed: true},
+		"a delete that is always refused":  {deleteRefused: true, wantErr: "forbidden by policy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testSpec()
+			s.PollAttempts = 1
+			s.Output = io.Discard
+			cs := fake.NewSimpleClientset()
+			deletes, byDigest := 0, 0
+			cs.PrependReactor("delete", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				deletes++
+				switch {
+				case tc.deleteRefused:
+					return true, nil, errors.New("forbidden by policy")
+				case deletes > 1:
+					return false, nil, nil
+				}
+				if tc.landed {
+					if err := cs.Tracker().Delete(jobsResource, s.Namespace, s.Name); err != nil {
+						t.Error(err)
+					}
+				}
+				return true, nil, dropped
+			})
+			cs.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				j := a.(clienttesting.CreateAction).GetObject().(*batchv1.Job).DeepCopy()
+				if j.Spec.Template.Spec.Containers[0].ImagePullPolicy == corev1.PullNever {
+					j.UID = "by-tag"
+					pod := &corev1.Pod{
+						ObjectMeta: metav1.ObjectMeta{Name: "by-tag", Namespace: j.Namespace, Labels: map[string]string{controllerUIDLabel: "by-tag"}},
+						Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+							Name: s.Container, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: errImageNeverPull}},
+						}}},
+					}
+					if err := cs.Tracker().Add(pod); err != nil {
+						t.Error(err)
+					}
+					return true, j, cs.Tracker().Create(jobsResource, j, j.Namespace)
+				}
+				byDigest++
+				j.UID, j.Status.Succeeded = "by-digest", 1
+				if byDigest == 1 && !tc.landed {
+					return true, nil, dropped
+				}
+				if err := cs.Tracker().Create(jobsResource, j, j.Namespace); err != nil {
+					return true, nil, err
+				}
+				if byDigest == 1 {
+					return true, nil, dropped
+				}
+				return true, j, nil
+			})
+			err := Run(context.Background(), cs, s)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("Run = %v, want the refusal %q", err, tc.wantErr)
+				}
+				if deletes != replaceTries {
+					t.Errorf("%d deletes, want %d", deletes, replaceTries)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("Run = %v, want the replacement's success", err)
+			}
+			if byDigest != 2 {
+				t.Errorf("%d creates of the replacement, want 2: the dropped one and its retry", byDigest)
+			}
+		})
 	}
 }
 

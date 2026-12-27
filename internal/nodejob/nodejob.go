@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	batchtyped "k8s.io/client-go/kubernetes/typed/batch/v1"
@@ -226,6 +227,14 @@ func create(ctx context.Context, cs kubernetes.Interface, s Spec) error {
 // node does not hold and may not pull.
 const errImageNeverPull = "ErrImageNeverPull"
 
+// replaceTries bounds each half of a replacement, the delete and the create,
+// so that a request the API server drops does not end the run and one it always
+// refuses does.
+const replaceTries = 3
+
+// replaceAnnotation names the one create a replacement Job came from.
+const replaceAnnotation = "stratum.ciq.com/replacement"
+
 // runPinnedIfMissing replaces a Job whose node does not hold
 // version.NsenterImage with one that pulls version.PinnedNsenterImage. That is
 // a node whose payload carries another tag: before an upgrade that moved it,
@@ -238,23 +247,53 @@ func runPinnedIfMissing(ctx context.Context, cs kubernetes.Interface, s *Spec, j
 	if s.pullPinned || version.PinnedNsenterImage == "" || !lacksImage(ctx, cs, *s, j) {
 		return false, nil
 	}
-	if err := DeleteExactAndWait(ctx, cs, j); err != nil {
-		// The Job changed since it was read, or the API server is restarting:
-		// the next poll looks again.
-		return false, ctx.Err()
+	jobs := cs.BatchV1().Jobs(s.Namespace)
+	for try := 1; ; try++ {
+		err := DeleteExactAndWait(ctx, cs, j)
+		if err == nil {
+			break
+		}
+		if try == replaceTries || ctx.Err() != nil {
+			return false, fmt.Errorf("replace %s Job %s, whose image %s does not hold: %w", s.Kind, s.Name, s.Node, err)
+		}
+		if err := wait(ctx, pollInterval); err != nil {
+			return false, err
+		}
+		// The delete may have landed, or the Job may have changed since it was read.
+		fresh, err := getJob(ctx, jobs, s.Name)
+		if apierrors.IsNotFound(err) {
+			break
+		}
+		if err == nil {
+			if fresh.UID != j.UID || !lacksImage(ctx, cs, *s, fresh) {
+				return false, nil
+			}
+			j = fresh
+		}
 	}
 	fmt.Fprintf(s.output(), "  %s does not hold %s; running the %s Job from %s\n", s.Node, version.NsenterImage, s.Kind, version.PinnedNsenterImage)
 	s.pullPinned = true
-	// The Job is gone, so a request the API server drops here must not end the
-	// run, as one in a poll does not.
-	err := create(ctx, cs, *s)
-	for i := 0; err != nil && i < 2; i++ {
-		if werr := wait(ctx, pollInterval); werr != nil {
-			return false, werr
+	job := Build(*s)
+	id := string(uuid.NewUUID())
+	metav1.SetMetaDataAnnotation(&job.ObjectMeta, replaceAnnotation, id)
+	for try := 1; ; try++ {
+		_, err := jobs.Create(ctx, job, metav1.CreateOptions{})
+		if err == nil {
+			return true, nil
 		}
-		err = create(ctx, cs, *s)
+		if apierrors.IsAlreadyExists(err) {
+			// Ours when an earlier try landed and only its answer was lost.
+			if got, gerr := getJob(ctx, jobs, s.Name); gerr == nil && got.Annotations[replaceAnnotation] == id {
+				return true, nil
+			}
+		}
+		if try == replaceTries || ctx.Err() != nil {
+			return false, fmt.Errorf("recreate %s Job %s: %w", s.Kind, s.Name, err)
+		}
+		if err := wait(ctx, pollInterval); err != nil {
+			return false, err
+		}
 	}
-	return true, err
 }
 
 // lacksImage reports whether the Job's container waits for an image the node
