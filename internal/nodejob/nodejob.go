@@ -228,9 +228,9 @@ func create(ctx context.Context, cs kubernetes.Interface, s Spec) error {
 const errImageNeverPull = "ErrImageNeverPull"
 
 // replaceTries bounds each half of a replacement, the delete and the create,
-// so that a request the API server drops does not end the run and one it always
+// so that an API server restart does not end the run and a request it always
 // refuses does.
-const replaceTries = 3
+const replaceTries = 6
 
 // replaceAnnotation names the one create a replacement Job came from.
 const replaceAnnotation = "stratum.ciq.com/replacement"
@@ -265,7 +265,10 @@ func runPinnedIfMissing(ctx context.Context, cs kubernetes.Interface, s *Spec, j
 			break
 		}
 		if err == nil {
-			if fresh.UID != j.UID || !lacksImage(ctx, cs, *s, fresh) {
+			if fresh.UID != j.UID {
+				return false, fmt.Errorf("another run replaced %s Job %s on %s", s.Kind, s.Name, s.Node)
+			}
+			if fresh.DeletionTimestamp == nil && !lacksImage(ctx, cs, *s, fresh) {
 				return false, nil
 			}
 			j = fresh

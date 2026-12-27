@@ -220,11 +220,13 @@ func TestJobReplacementSurvivesADroppedRequest(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		landed        bool // the dropped requests took effect
+		terminating   bool // the dropped delete landed, and the Job outlives its Pod
 		deleteRefused bool
 		wantErr       string
 	}{
 		"requests that never landed":       {},
 		"requests whose answers were lost": {landed: true},
+		"a Job still being deleted":        {terminating: true},
 		"a delete that is always refused":  {deleteRefused: true, wantErr: "forbidden by policy"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -243,6 +245,20 @@ func TestJobReplacementSurvivesADroppedRequest(t *testing.T) {
 				}
 				if tc.landed {
 					if err := cs.Tracker().Delete(jobsResource, s.Namespace, s.Name); err != nil {
+						t.Error(err)
+					}
+				}
+				if tc.terminating {
+					o, err := cs.Tracker().Get(jobsResource, s.Namespace, s.Name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					j := o.(*batchv1.Job).DeepCopy()
+					j.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+					if err := cs.Tracker().Update(jobsResource, j, s.Namespace); err != nil {
+						t.Error(err)
+					}
+					if err := cs.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), s.Namespace, "by-tag"); err != nil {
 						t.Error(err)
 					}
 				}
