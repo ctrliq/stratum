@@ -193,6 +193,12 @@ directory under `/opt/local-path-provisioner` on the node that runs the pod.
     For durable or shared storage, install a Container Storage Interface (CSI)
     driver and make its StorageClass the default.
 
+A volume's directory is open to every user, because Stratum does not know which
+user a pod runs as. The directory above it, `/opt/local-path-provisioner`, has
+mode `0700`, so other users of the node cannot reach a volume. Pods are not
+affected. Read a volume from the node as root. Stratum sets the mode when it
+starts and when it creates a volume.
+
 Stratum ships no other storage backend.
 
 `spec.storage.default` in `/etc/stratum/config.yaml` chooses whether the

@@ -25,7 +25,7 @@ page that explains them.
 | Path | Contents |
 |---|---|
 | `/var/lib/stratum/` | all state: PKI, kubeconfigs, binaries, images, node state |
-| `/var/lib/stratum/bin/` | the payload's binaries, including the ones `stratum kubectl` and `stratum etcdctl` run |
+| `/var/lib/stratum/bin/` | the payload's binaries, including the ones `stratum kubectl` and `stratum etcdctl` run; only root can read or run `runc` |
 | `/var/lib/stratum/images/` | the payload's image archives |
 | `/var/lib/stratum/pki/` | certificates and keys, and any secret the node's profile shares between control planes |
 | `/var/lib/stratum/config/node.yaml` | the persisted NodeState |

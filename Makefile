@@ -142,6 +142,9 @@ KUBE_CONTROLLER_MANAGER_IMAGE := $(shell tools/mirror-images.sh --list | grep '/
 KUBE_SCHEDULER_IMAGE := $(shell tools/mirror-images.sh --list | grep '/kube-scheduler:' | sed 's/@.*//')
 KUBE_VIP_IMAGE := $(shell tools/mirror-images.sh --list | grep '/kube-vip:' | sed 's/@.*//')
 NSENTER_IMAGE := $(shell tools/mirror-images.sh --list | grep '/busybox:' | sed 's/@.*//')
+# The same image with its digest, which a node Job pulls by on a node whose
+# payload carries another tag.
+NSENTER_IMAGE_PINNED := $(shell tools/mirror-images.sh --list | grep '/busybox:')
 
 # CoreDNS and local-path stamp bare tags, not refs: their bundled manifests
 # carry the registry and the image name themselves and substitute only the
@@ -177,7 +180,7 @@ CILIUM_VERSION := $(shell tools/mirror-images.sh --list | grep '/cilium:' | sed 
 # them: every image stamp GO_LDFLAGS carries must resolve against
 # build/images.txt, whichever line derives it.
 stamp_vars := SANDBOX_IMAGE ETCD_IMAGE KUBE_APISERVER_IMAGE \
-	KUBE_CONTROLLER_MANAGER_IMAGE KUBE_SCHEDULER_IMAGE KUBE_VIP_IMAGE NSENTER_IMAGE \
+	KUBE_CONTROLLER_MANAGER_IMAGE KUBE_SCHEDULER_IMAGE KUBE_VIP_IMAGE NSENTER_IMAGE NSENTER_IMAGE_PINNED \
 	COREDNS_VERSION LOCAL_PATH_VERSION KUBE_VIP_VERSION CILIUM_VERSION
 empty_stamps := $(foreach v,$(stamp_vars),$(if $(strip $($(v))),,$(v)))
 ifneq ($(strip $(empty_stamps)),)
@@ -206,6 +209,7 @@ ENGINE_LDFLAGS = \
   -X github.com/ctrliq/stratum/internal/version.K8sVersion=v$(kubernetes_version) \
   -X github.com/ctrliq/stratum/internal/version.EtcdVersion=v$(etcd_version) \
   -X github.com/ctrliq/stratum/internal/version.NsenterImage=$(NSENTER_IMAGE) \
+  -X github.com/ctrliq/stratum/internal/version.PinnedNsenterImage=$(NSENTER_IMAGE_PINNED) \
   -X github.com/ctrliq/stratum/internal/version.EtcdImage=$(ETCD_IMAGE) \
   -X github.com/ctrliq/stratum/internal/version.KubeAPIServerImage=$(KUBE_APISERVER_IMAGE) \
   -X github.com/ctrliq/stratum/internal/version.KubeControllerManagerImage=$(KUBE_CONTROLLER_MANAGER_IMAGE) \

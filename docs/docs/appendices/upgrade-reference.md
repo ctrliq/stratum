@@ -113,6 +113,12 @@ check.
 | Node annotation | `stratum.ciq.com/k8s-version=<version>` | the Kubernetes version the node runs |
 | Node annotation | `stratum.ciq.com/version=<version>` | the Stratum build the node runs |
 
+- The Job's image. The Job runs a small image that is part of the payload, and
+  uses the copy the node already holds under the tag of the new release. It
+  never pulls that tag. When a release moves the tag, a node does not hold it
+  yet. The Job then runs from the same image pinned by digest, which the node
+  pulls, so such a node needs a registry or mirror that serves it. Certificate
+  rotation Jobs work the same way.
 - Long node names. When `stratum-upgrade-<node>` would exceed 63 characters
   (a node name over 47), Stratum truncates the Job name and adds a hash suffix.
   When the node name is not a valid label value, for example over 63

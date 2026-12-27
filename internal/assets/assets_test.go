@@ -68,6 +68,7 @@ func TestStage(t *testing.T) {
 		mode os.FileMode
 	}{
 		{filepath.Join("bin", "etcd"), 0o755},
+		{filepath.Join("bin", "runc"), 0o700},
 		{filepath.Join("images", "stratum-images.tar"), 0o644},
 	} {
 		fi, err := os.Stat(filepath.Join(root, tc.rel))
@@ -119,6 +120,31 @@ func TestStageSkipsWhenUpToDate(t *testing.T) {
 }
 
 // A changed executable must re-stage even though the name and size match.
+// A runc that another writer left open to every user is closed by the next
+// staging, even when its content is current.
+func TestStageClosesAnOpenRunc(t *testing.T) {
+	exe := appendZip(t, map[string]string{"bin/runc": "runc", "bin/kubectl": "kubectl"})
+	root := t.TempDir()
+	for range 2 {
+		if _, err := StageFrom(exe, root); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]os.FileMode{"runc": 0o700, "kubectl": 0o755} {
+			p := filepath.Join(root, "bin", name)
+			fi, err := os.Stat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm() != want {
+				t.Errorf("%s has mode %v, want %v", name, fi.Mode().Perm(), want)
+			}
+			if err := os.Chmod(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestStageRewritesOnMtimeChange(t *testing.T) {
 	exe := appendZip(t, map[string]string{"bin/etcd": "aaaa"})
 	root := t.TempDir()

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -128,14 +130,81 @@ func TestBuild(t *testing.T) {
 	if c.Name != "upgrade" || c.Image != version.NsenterImage {
 		t.Errorf("container = %s / image = %s", c.Name, c.Image)
 	}
-	if c.ImagePullPolicy != corev1.PullIfNotPresent {
-		t.Errorf("pull policy = %q, want IfNotPresent (airgap)", c.ImagePullPolicy)
+	if c.ImagePullPolicy != corev1.PullNever {
+		t.Errorf("pull policy = %q, want Never: a registry could serve another image under the tag", c.ImagePullPolicy)
 	}
 	if c.SecurityContext == nil || c.SecurityContext.Privileged == nil || !*c.SecurityContext.Privileged {
 		t.Error("container must be privileged")
 	}
 	if strings.Join(c.Command, " ") != "nsenter -t 1 -- /bin/stratum upgrade" {
 		t.Errorf("command = %v (must be the shell-free argv verbatim)", c.Command)
+	}
+}
+
+// A node whose payload carries another busybox tag does not hold the Job's
+// image. The Job then runs from the image pinned by digest; any other wait
+// leaves it alone.
+func TestJobPullsOnlyByDigestWhenTheNodeLacksTheImage(t *testing.T) {
+	restore, pinned := pollInterval, version.PinnedNsenterImage
+	pollInterval = 0
+	t.Cleanup(func() { pollInterval, version.PinnedNsenterImage = restore, pinned })
+	const byDigest = "registry.example/busybox:9@sha256:abc"
+
+	type attempt struct {
+		image string
+		pull  corev1.PullPolicy
+	}
+	tag := attempt{version.NsenterImage, corev1.PullNever}
+	for name, tc := range map[string]struct {
+		waiting, pinned string
+		want            []attempt
+	}{
+		"the image is missing":            {errImageNeverPull, byDigest, []attempt{tag, {byDigest, corev1.PullIfNotPresent}}},
+		"the container is being created":  {"ContainerCreating", byDigest, []attempt{tag}},
+		"an unstamped build pins nothing": {errImageNeverPull, "", []attempt{tag}},
+	} {
+		for runner, run := range map[string]func(cs *fake.Clientset, s Spec) error{
+			"Run": func(cs *fake.Clientset, s Spec) error { return Run(context.Background(), cs, s) },
+			"RunExitCode": func(cs *fake.Clientset, s Spec) error {
+				_, err := RunExitCode(context.Background(), cs, s)
+				return err
+			},
+		} {
+			t.Run(runner+"/"+name, func(t *testing.T) {
+				version.PinnedNsenterImage = tc.pinned
+				s := testSpec()
+				s.PollAttempts = 4
+				s.Output = io.Discard
+				cs := fake.NewSimpleClientset()
+				var created []attempt
+				cs.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+					j := a.(clienttesting.CreateAction).GetObject().(*batchv1.Job)
+					j.UID = types.UID(fmt.Sprintf("job-%d", len(created)))
+					c := j.Spec.Template.Spec.Containers[0]
+					created = append(created, attempt{c.Image, c.ImagePullPolicy})
+					pod := &corev1.Pod{
+						ObjectMeta: metav1.ObjectMeta{Name: string(j.UID), Namespace: j.Namespace, Labels: map[string]string{controllerUIDLabel: string(j.UID)}},
+						Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+							Name: s.Container, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: tc.waiting}},
+						}}},
+					}
+					if c.ImagePullPolicy != corev1.PullNever {
+						j.Status.Succeeded = 1
+					}
+					if err := cs.Tracker().Add(pod); err != nil {
+						return true, nil, err
+					}
+					return true, j, cs.Tracker().Create(batchv1.SchemeGroupVersion.WithResource("jobs"), j, j.Namespace)
+				})
+				err := run(cs, s)
+				if !slices.Equal(created, tc.want) {
+					t.Errorf("Jobs created = %v, want %v", created, tc.want)
+				}
+				if done := err == nil; done != (len(tc.want) == 2) {
+					t.Errorf("err = %v", err)
+				}
+			})
+		}
 	}
 }
 

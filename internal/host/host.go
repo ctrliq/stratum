@@ -5,6 +5,7 @@ package host
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -608,6 +609,23 @@ func selinuxOptions(o PrereqOptions) selinux.Options {
 	return selinux.Options{RequiresSELinux: o.Profile.RequiresSELinux, Profile: o.Profile.Name, OptOut: o.SELinuxOptOut, Existing: o.Existing}
 }
 
+// closeLocalPathDir lets only root enter the local-path provisioner's volume
+// directory: the volumes in it are open to every user. The provisioner does the
+// same with each new volume; this covers a node whose volumes are older. A host
+// without the directory, or with a link or file there, is left alone.
+func closeLocalPathDir(dir string) {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err == nil && fi.IsDir() && fi.Mode().Perm() != 0o700 {
+		err = os.Chmod(dir, 0o700)
+	}
+	if err != nil {
+		fmt.Printf("  WARN: could not close %s to other users of this node: %v\n", dir, err)
+	}
+}
+
 // Prereqs registers Stratum's SELinux file contexts and relabels its files,
 // loads kernel modules, applies sysctls, gives Stratum's runc the host's
 // AppArmor runc profile, and disables swap. It refuses a new node whose kernel
@@ -625,6 +643,7 @@ func Prereqs(o PrereqOptions) error {
 	if err := selinux.Ensure(selinuxOptions(o)); err != nil {
 		return err
 	}
+	closeLocalPathDir(selinux.LocalPathDir)
 	EnsureBPFFS()
 	EnsureRootShared()
 	for _, m := range []string{"overlay", "br_netfilter"} {

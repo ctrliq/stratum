@@ -950,7 +950,9 @@ func stageAndRename(w io.Writer, dst string, mode os.FileMode, write func(io.Wri
 	return nil
 }
 
-func atomicInstall(w io.Writer, src, dst string) error { return copyFile(w, src, dst, 0o755) }
+func atomicInstall(w io.Writer, src, dst string) error {
+	return copyFile(w, src, dst, assets.BinMode(filepath.Base(dst)))
+}
 
 // backupAndInstall copies the live file at dst to dst.bak-<ts>, then
 // atomically installs src over it. A dst that does not exist yet gets no

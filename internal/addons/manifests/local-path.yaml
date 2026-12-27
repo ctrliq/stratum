@@ -151,6 +151,12 @@ data:
   setup: |-
     #!/bin/sh
     set -eu
+    # A volume is open to every user, because the pod's is not known here. Only
+    # root may enter the directory above it, so that the node's other users
+    # cannot reach the volume; a pod gets it by bind mount.
+    parent=$(dirname "$VOL_DIR")
+    mkdir -p "$parent"
+    chmod 0700 "$parent"
     mkdir -m 0777 -p "$VOL_DIR"
   teardown: |-
     #!/bin/sh
