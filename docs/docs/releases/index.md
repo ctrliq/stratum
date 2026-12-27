@@ -262,13 +262,25 @@ when it next starts. `upgrade --check` reports the same refusal as exit code
 11. See
 [SELinux confinement](../appendices/upgrade-reference.md#selinux-confinement).
 
-The dashboard's node shell is on by default. A cluster whose config leaves out
-`spec.dashboard.enableNodeShell` offers a root shell on its nodes to any
-dashboard user whose RBAC can create privileged pods, the `cluster-admin`
-sign-in token included, from the first restart on this release. Set
-`enableNodeShell: false` on every control plane before upgrading to keep it
-withheld. See
-[The dashboard](../cluster-admin/index.md#the-dashboard).
+**Breaking:** the dashboard's node shell and its stored sign-in tokens are off
+unless the config asks for them. On a cluster whose config leaves out
+`spec.dashboard.tokenSecrets`, the operator deletes the
+`stratum-dashboard-admin` and `stratum-dashboard-viewer` ServiceAccounts, their
+bindings and their token Secrets, and anything that signs in with those tokens
+stops working. Before upgrading, make an account of your own as
+[Connect to the dashboard](../cluster-admin/index.md#connect-to-the-dashboard)
+shows, or set `tokenSecrets: true` on every control plane to keep them. To keep
+the node shell, set `enableNodeShell: true` on every control plane. `stratum
+dash` needs `--enable-node-shell` for it.
+
+Node shells now run in the namespace `stratum-node-shell`, not in `default`. A
+user who is not `cluster-admin` needs their Role for the shell there, with
+`patch` on Jobs added. See
+[Configuration](../cluster-admin/index.md#configuration).
+
+With the node shell off, the dashboard also refuses to create Pods and Jobs that
+run a privileged container or mount a `hostPath` volume, and to add a
+privileged ephemeral container. `kubectl` is not affected.
 
 Cluster certificate commands now stop gracefully on the first SIGHUP, as they
 do on SIGINT and SIGTERM. `stratum certs rotate-ca --cluster` and

@@ -12,26 +12,29 @@ import (
 )
 
 func TestDashboardHint(t *testing.T) {
-	const tokenCmd = "dashboard sign-in token: sudo /usr/local/bin/stratum kubectl -n stratum-dashboard get secret " +
-		"stratum-dashboard-admin-token -o jsonpath='{.data.token}' | base64 -d; echo"
+	const accountCmd = "dashboard admin account, once per cluster: " +
+		"sudo /usr/local/bin/stratum kubectl -n kube-system create serviceaccount dashboard-admin && " +
+		"sudo /usr/local/bin/stratum kubectl create clusterrolebinding dashboard-admin --clusterrole=cluster-admin --serviceaccount=kube-system:dashboard-admin"
+	const tokenCmd = "dashboard sign-in token, valid for 8 hours: " +
+		"sudo /usr/local/bin/stratum kubectl -n kube-system create token dashboard-admin --duration=8h"
 	for _, tc := range []struct {
 		name   string
 		yaml   string
 		nodeIP string
 		want   []string
 	}{
-		{name: "default: this node's address on the NodePort, and the admin token",
+		{name: "default: this node's address on the NodePort, and how to get a token",
 			yaml: "spec: {}\n", nodeIP: "10.0.0.5",
-			want: []string{"dashboard: https://10.0.0.5:30443 (any node's address works)", tokenCmd}},
+			want: []string{"dashboard: https://10.0.0.5:30443 (any node's address works)", accountCmd, tokenCmd}},
 		{name: "IPv6 node address is bracketed",
 			yaml: "spec: {}\n", nodeIP: "fd00::5",
-			want: []string{"dashboard: https://[fd00::5]:30443 (any node's address works)", tokenCmd}},
+			want: []string{"dashboard: https://[fd00::5]:30443 (any node's address works)", accountCmd, tokenCmd}},
 		{name: "a custom node port",
 			yaml: "spec:\n  dashboard:\n    nodePort: 31000\n", nodeIP: "10.0.0.5",
-			want: []string{"dashboard: https://10.0.0.5:31000 (any node's address works)", tokenCmd}},
+			want: []string{"dashboard: https://10.0.0.5:31000 (any node's address works)", accountCmd, tokenCmd}},
 		{name: "publicURL wins",
 			yaml: "spec:\n  dashboard:\n    publicURL: https://dash.example.com\n", nodeIP: "10.0.0.5",
-			want: []string{"dashboard: https://dash.example.com", tokenCmd}},
+			want: []string{"dashboard: https://dash.example.com", accountCmd, tokenCmd}},
 		{name: "disabled: nothing",
 			yaml: "spec:\n  dashboard:\n    enabled: false\n", nodeIP: "10.0.0.5"},
 		{name: "operator off: nothing",
@@ -47,15 +50,17 @@ func TestDashboardHint(t *testing.T) {
 
 func TestDashboardHintClusterIPOnly(t *testing.T) {
 	got := dashboardHint(loadClusterConfig(t, "spec:\n  dashboard:\n    nodePort: 0\n"), "10.0.0.5")
-	if len(got) != 2 || !strings.Contains(got[0], "`sudo /usr/local/bin/stratum kubectl -n stratum-dashboard port-forward svc/stratum-dashboard 8443:443`") || strings.Contains(got[0], "10.0.0.5") {
+	if len(got) != 3 || !strings.Contains(got[0], "`sudo /usr/local/bin/stratum kubectl -n stratum-dashboard port-forward svc/stratum-dashboard 8443:443`") || strings.Contains(got[0], "10.0.0.5") {
 		t.Errorf("dashboardHint = %q, want a sudo port-forward hint and no node address", got)
 	}
 }
 
-func TestDashboardHintWithoutTokenSecrets(t *testing.T) {
-	got := dashboardHint(loadClusterConfig(t, "spec:\n  dashboard:\n    tokenSecrets: false\n"), "10.0.0.5")
-	if len(got) != 2 || strings.Contains(got[1], "stratum-dashboard-admin-token") || !strings.Contains(got[1], "create token") {
-		t.Errorf("dashboardHint = %q, want a create-token hint, not the stored Secret", got)
+func TestDashboardHintWithTokenSecrets(t *testing.T) {
+	const want = "dashboard sign-in token: sudo /usr/local/bin/stratum kubectl -n stratum-dashboard get secret " +
+		"stratum-dashboard-admin-token -o jsonpath='{.data.token}' | base64 -d; echo"
+	got := dashboardHint(loadClusterConfig(t, "spec:\n  dashboard:\n    tokenSecrets: true\n"), "10.0.0.5")
+	if len(got) != 2 || got[1] != want {
+		t.Errorf("dashboardHint = %q, want the stored Secret's command %q", got, want)
 	}
 }
 

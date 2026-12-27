@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ctrliq/stratum/internal/addons"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 )
 
@@ -28,10 +29,11 @@ type spaIdentity struct {
 	where string
 }
 
-// spaIdentities are the engine facts the SPA hand-copies, all owned by
-// internal/k8sutil so a rename there cannot leave the SPA behind: the node
-// label and version annotation the upgrade stamps, the Lease the operator
-// campaigns for, and the API group/version of its HelmChart CRs.
+// spaIdentities are the engine facts the SPA hand-copies, owned by
+// internal/k8sutil and internal/addons so a rename there cannot leave the SPA
+// behind: the node label and version annotation the upgrade stamps, the Lease
+// the operator campaigns for, the API group/version of its HelmChart CRs, and
+// the namespace the dashboard stack makes for node shells.
 //
 // The group and the version are checked as the single URL segment the SPA
 // builds its HelmChart paths from ("stratum.ciq.com/v1"). The version alone
@@ -42,6 +44,7 @@ var spaIdentities = []spaIdentity{
 	{name: "version annotation", constant: "k8sutil.VersionAnnotation", value: k8sutil.VersionAnnotation, where: "dash/src/live.js"},
 	{name: "operator lease name", constant: "k8sutil.OperatorLeaseName", value: k8sutil.OperatorLeaseName, where: "dash/src/live.js"},
 	{name: "helmchart group and version", constant: `k8sutil.HelmChartGroup + "/" + k8sutil.HelmChartVersion`, value: k8sutil.HelmChartGroup + "/" + k8sutil.HelmChartVersion, where: "dash/src/resources.jsx"},
+	{name: "node-shell namespace", constant: "addons.NodeShellNamespace", value: "NODE_SHELL_NS = '" + addons.NodeShellNamespace + "'", where: "dash/src/node-shell.js"},
 }
 
 // TestSPAUsesTheEngineIdentityStrings pins the SPA's hand-copies of the

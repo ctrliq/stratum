@@ -10,8 +10,8 @@ import vm from 'node:vm';
 // has to remember to delete. The create POSTs a Job whose template carries
 // the same privileged hostPID pod, spec.ttlSecondsAfterFinished makes the TTL
 // controller delete the finished Job, and a Job-level
-// spec.activeDeadlineSeconds bounds a Job whose
-// pod never starts. Every close path — drawer close, pagehide, sign-out —
+// spec.activeDeadlineSeconds is a short lease only an open shell moves, so a
+// shell nobody holds any more ends without a delete. Every close path — drawer close, pagehide, sign-out —
 // deletes the JOB as best-effort acceleration of that same teardown, never a
 // pod, and the exec target stays the Job-derived pod: onPod reports its name
 // for the drawer's exec WebSocket.
@@ -40,6 +40,9 @@ let releaseCreate = null; // resolved by the test to let the create POST answer
 let phase = 'Pending';    // what the pod's status reports back
 let deleteOk = true;      // whether the apiserver accepts the DELETE
 let failDeletes = false;  // whether the DELETE fetch itself rejects (the network is gone)
+let patchStatus = 200;    // what the apiserver answers a lease renewal
+let namespaces = { has: true, create: 201 }; // whether the shell namespace exists, and the answer to creating it
+let holdCreate = true;    // whether the create waits for releaseCreate
 
 // node-shell.js registers its unload cleanup on window, so window has to exist
 // — with a recording addEventListener — before the module is imported, the way
@@ -65,10 +68,18 @@ globalThis.fetch = async (url, opts = {}) => {
   calls.push(method + ' ' + u);
   inits.push(opts);
   // The writes go through k8sutil's send(), which reads the body as text.
-  if (method === 'POST' && u.endsWith('/apis/batch/v1/namespaces/default/jobs')) {
+  if (method === 'POST' && u.endsWith('/apis/batch/v1/namespaces/stratum-node-shell/jobs')) {
     lastPostBody = opts.body;
-    await new Promise((r) => { releaseCreate = r; });
+    if (!namespaces.has) return { ok: false, status: 404, text: async () => 'namespaces "stratum-node-shell" not found' };
+    if (holdCreate) await new Promise((r) => { releaseCreate = r; });
     return { ok: true, status: 201, text: async () => JSON.stringify(JOB_OBJECT) };
+  }
+  if (method === 'POST' && u.endsWith('/api/v1/namespaces')) {
+    namespaces.has = namespaces.create === 201 || namespaces.create === 409;
+    return { ok: namespaces.create === 201, status: namespaces.create, text: async () => 'namespace answer' };
+  }
+  if (method === 'PATCH') {
+    return { ok: patchStatus === 200, status: patchStatus, text: async () => (patchStatus === 200 ? '{}' : 'jobs patch is forbidden') };
   }
   if (method === 'DELETE') {
     if (failDeletes) throw new Error('network gone');
@@ -92,13 +103,15 @@ globalThis.fetch = async (url, opts = {}) => {
 };
 console.warn = () => {}; // k8sGet warns on a failed poll
 
-const { startNodeShell } = await import('../src/node-shell.js');
+const { startNodeShell, releaseNodeShells, endNodeShellSession } = await import('../src/node-shell.js');
 const { setCsrfToken } = await import('../src/session.js');
 
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 const deletes = () => calls.filter((c) => c.startsWith('DELETE'));
-function begin(image = IMAGE) {
+function begin(image = IMAGE, setup = () => {}) {
   calls.length = 0; inits.length = 0; lastPostBody = null; releaseCreate = null; phase = 'Pending'; deleteOk = true; failDeletes = false;
+  patchStatus = 200; namespaces = { has: true, create: 201 }; holdCreate = true;
+  setup();
   const seen = [];
   const stop = startNodeShell('w-1', image, {
     onPod: (name) => seen.push('pod:' + name), onReady: () => seen.push('ready'), onError: (m) => seen.push('err:' + m),
@@ -128,7 +141,7 @@ test('closing the drawer mid-create still deletes the Job', async () => {
   releaseCreate();        // ...and only now does the apiserver answer
   await settle();
 
-  assert.deepEqual(deletes(), [`DELETE /k8s/apis/batch/v1/namespaces/default/jobs/${JOB}?gracePeriodSeconds=1&propagationPolicy=Background`],
+  assert.deepEqual(deletes(), [`DELETE /k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs/${JOB}?gracePeriodSeconds=1&propagationPolicy=Background`],
     'a privileged hostPID Job was left on the node with nothing to end it early');
   assert.deepEqual(seen, [], 'a stopped shell reports nothing back to the unmounted component');
 });
@@ -257,8 +270,8 @@ test('the create POSTs a batch/v1 Job whose template keeps the fields the server
   const { stop } = begin();
   await settle();
   const posts = calls.filter((c) => c.startsWith('POST'));
-  assert.deepEqual(posts, ['POST /k8s/apis/batch/v1/namespaces/default/jobs'],
-    'the create is one POST to the default-namespace batch jobs');
+  assert.deepEqual(posts, ['POST /k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs'],
+    'the create is one POST to the batch jobs of the shell namespace, which nothing else shares');
 
   const body = JSON.parse(lastPostBody);
   assert.equal(body.apiVersion, 'batch/v1', 'the shell is a batch/v1 Job');
@@ -300,11 +313,11 @@ test("the Job's life is bounded in the cluster and the TTL controller retires it
   // list forever.
   const ttl = body.spec.ttlSecondsAfterFinished;
   assert.ok(Number.isInteger(ttl) && ttl > 0, 'spec.ttlSecondsAfterFinished is a positive integer the TTL controller acts on');
-  // The Job-level activeDeadlineSeconds bounds the Job itself: a pod that
-  // never starts (an unschedulable node) would otherwise hold the object open
-  // past any session, because the pod's own deadline never begins.
+  // The Job-level activeDeadlineSeconds is the lease: it ends a shell nobody
+  // renews, and a Job whose pod never starts (an unschedulable node), because
+  // the pod's own deadline never begins there.
   const jobDeadline = body.spec.activeDeadlineSeconds;
-  assert.ok(Number.isInteger(jobDeadline) && jobDeadline > 0, 'spec.activeDeadlineSeconds is a positive integer');
+  assert.equal(jobDeadline, 300, 'a shell nobody renews ends within minutes');
   // The template keeps the pod-level deadline: the kubelet bounds active
   // execution from the pod's start time, independently of the tab. It bounds
   // the longest host-shell session wanted, so it is no longer than today's
@@ -314,8 +327,6 @@ test("the Job's life is bounded in the cluster and the TTL controller retires it
   assert.ok(podDeadline <= 3600, 'the pod deadline is no longer than the sleep it replaces');
   assert.deepEqual(body.spec.template.spec.containers[0].command, ['sleep', String(podDeadline)],
     'the container sleeps exactly as long as the deadline bounds the pod');
-  assert.ok(jobDeadline >= podDeadline,
-    'the Job deadline must not be shorter than the pod deadline it sits above');
   // backoffLimit 0 keeps the one-shell-per-create contract the bare pod had:
   // the default (6) would let the Job controller quietly replace a failed
   // shell pod with another privileged hostPID pod the drawer never execs
@@ -340,7 +351,7 @@ test('the Job is deleted with its grace period and the CSRF header', async (t) =
     await settle();
     const sent = calls.map((call, i) => ({ call, init: inits[i] })).filter((r) => r.call.startsWith('DELETE'));
     assert.equal(sent.length, 1, 'closing the shell sends exactly one delete');
-    assert.equal(sent[0].call, `DELETE /k8s/apis/batch/v1/namespaces/default/jobs/${JOB}?gracePeriodSeconds=1&propagationPolicy=Background`,
+    assert.equal(sent[0].call, `DELETE /k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs/${JOB}?gracePeriodSeconds=1&propagationPolicy=Background`,
       'the delete is the Job object, and it carries its one-second grace period');
     assert.equal(sent[0].init.headers['X-Stratum-CSRF'], 'csrf',
       'the delete carries the CSRF header the proxy requires on every write');
@@ -369,7 +380,7 @@ test("closing the tab sends each open shell's Job delete as a keepalive request"
     await firePagehide();
     const sent = calls.map((call, i) => ({ call, init: inits[i] })).filter((r) => r.call.startsWith('DELETE'));
     assert.equal(sent.length, 1, 'one delete for the one open shell');
-    assert.equal(sent[0].call, `DELETE /k8s/apis/batch/v1/namespaces/default/jobs/${JOB}?gracePeriodSeconds=1&propagationPolicy=Background`,
+    assert.equal(sent[0].call, `DELETE /k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs/${JOB}?gracePeriodSeconds=1&propagationPolicy=Background`,
       'the unload delete takes the same form as the drawer-close delete');
     assert.equal(sent[0].init.keepalive, true,
       'the delete rides a keepalive request, the only delivery the browser may still attempt');
@@ -416,4 +427,134 @@ test('a pagehide delete that fails is swallowed, not surfaced', async (t) => {
   } finally {
     setCsrfToken(null);
   }
+});
+
+const patches = () => calls.map((call, i) => ({ call, init: inits[i] })).filter((r) => r.call.startsWith('PATCH'))
+  .map((r) => ({ ...r, deadline: JSON.parse(r.init.body).spec.activeDeadlineSeconds }));
+// Lets a renewal answer and re-arm, one minute at a time.
+const minutes = async (t, n) => { for (let i = 0; i < n; i++) { t.mock.timers.tick(60000); await settle(); } };
+test('an open shell keeps its lease ahead, and never past the hour', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { stop } = begin();
+  phase = 'Running';
+  await settle();
+  releaseCreate();
+  await settle();
+  assert.equal(patches().length, 1, 'the right to renew is tried at once, not a minute into the shell');
+  assert.equal(patches()[0].call, `PATCH /k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs/${JOB}`);
+  assert.equal(patches()[0].init.headers['Content-Type'], 'application/merge-patch+json');
+  assert.equal(patches()[0].deadline, 300);
+
+  await minutes(t, 10);
+  assert.equal(patches().at(-1).deadline, 900, 'ten minutes in, the Job may run five minutes more');
+
+  await minutes(t, 80);
+  const all = patches().map((p) => p.deadline);
+  assert.equal(Math.max(...all), 3600, 'the Job is never allowed past the hour the pod gets');
+  assert.equal(all.filter((d) => d === 3600).length, 1, 'and once it is there, nothing is left to renew');
+  stop();
+  await settle();
+});
+
+test('nothing renews a shell that was closed, or whose session ended', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const closed = begin();
+  await settle();
+  releaseCreate();
+  await settle();
+  deleteOk = false; // the delete is lost: only the lease is left to end the Job
+  closed.stop();
+  await settle();
+  let before = patches().length;
+  await minutes(t, 5);
+  assert.equal(patches().length, before, 'a closed shell moves its own deadline no further');
+  deleteOk = true;
+  releaseNodeShells();
+  await settle();
+
+  const ended = begin();
+  await settle();
+  releaseCreate();
+  await settle();
+  before = patches().length;
+  endNodeShellSession();
+  await minutes(t, 5);
+  assert.equal(patches().length, before, 'the next session never renews the last one\'s shell');
+  ended.stop();
+});
+
+test('a shell that failed is not renewed when its delete is lost', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { stop, seen } = begin();
+  await settle();
+  phase = 'Failed'; deleteOk = false;
+  releaseCreate();
+  await settle();
+  await poll(t);
+  assert.equal(seen.filter((s) => s.startsWith('err:')).length, 1);
+  const before = patches().length;
+  await minutes(t, 5);
+  assert.equal(patches().length, before, 'the error panel can stay open for hours; the Job must not');
+  deleteOk = true;
+  stop();
+  await settle();
+});
+
+test('a user who may not patch Jobs is told so, and the Job is deleted', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { stop, seen } = begin();
+  await settle();
+  patchStatus = 403;
+  releaseCreate();
+  await settle();
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /^err:.*403.*jobs patch is forbidden/);
+  assert.equal(deletes().length, 1, 'a shell that would die in minutes is not left running');
+  stop();
+  await settle();
+  assert.equal(deletes().length, 1);
+});
+
+test('a renewal that fails for a moment is tried again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { stop, seen } = begin();
+  await settle();
+  patchStatus = 503;
+  releaseCreate();
+  await settle();
+  patchStatus = 200;
+  await minutes(t, 1);
+  assert.equal(patches().length, 2);
+  assert.deepEqual(seen.filter((s) => s.startsWith('err:')), []);
+  stop();
+  await settle();
+});
+
+test('a cluster without the shell namespace gets it, and the create is sent again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { stop, seen } = begin(IMAGE, () => { namespaces.has = false; holdCreate = false; });
+  await settle();
+  const posts = calls.map((call, i) => ({ call, init: inits[i] })).filter((r) => r.call.startsWith('POST'));
+  assert.deepEqual(posts.map((p) => p.call), [
+    'POST /k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs',
+    'POST /k8s/api/v1/namespaces',
+    'POST /k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs',
+  ]);
+  const ns = JSON.parse(posts[1].init.body);
+  assert.equal(ns.metadata.name, 'stratum-node-shell');
+  assert.equal(ns.metadata.labels['pod-security.kubernetes.io/enforce'], 'privileged',
+    'a cluster that enforces a stricter default would refuse the shell pod');
+  assert.deepEqual(seen, []);
+  stop();
+  await settle();
+  assert.equal(deletes().length, 1);
+});
+
+test('a user who may not create the shell namespace is told it is missing', async () => {
+  const { stop, seen } = begin(IMAGE, () => { namespaces = { has: false, create: 403 }; });
+  await settle();
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /^err:.*403.*namespace stratum-node-shell is missing/);
+  assert.equal(calls.filter((c) => c.endsWith('/jobs')).length, 1, 'the create is not sent again');
+  stop();
 });

@@ -1,0 +1,9 @@
+---
+# Node shells run here and nowhere else, so a right to exec in a shared
+# namespace does not reach a root shell.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: stratum-node-shell
+  labels:
+    pod-security.kubernetes.io/enforce: privileged

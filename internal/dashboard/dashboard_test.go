@@ -161,7 +161,7 @@ func newHarness(t *testing.T, nodeShell bool) *harness {
 		nodeShellImage: nodeShellImage,
 		version:        "v-test",
 		log:            log,
-		logins:         rate.NewLimiter(rate.Inf, 1),
+		logins:         newLoginLimiter(rate.Inf, 1),
 	}
 	h := &harness{fakeAPIServer: api, srv: srv, dash: httptest.NewServer(srv.routes())}
 	t.Cleanup(h.dash.Close)
@@ -608,40 +608,31 @@ const hostPIDJobApplyYAML = "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name:
 const ordinaryJobApplyYAML = "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: ordinary\n" +
 	"spec:\n  template:\n    spec:\n      containers:\n      - name: c\n        image: alpine:3.20\n"
 
-// TestNodeShellDefaultsToEnabled pins the default the command ships with: the
-// node shell is available unless an operator withholds it.
-func TestNodeShellDefaultsToEnabled(t *testing.T) {
-	// The flag's default is what most deployments will run with, so it is
-	// asserted on the command itself, not only on a hand-built server.
+// The node shell is root on a node, so it is off unless an operator asks for it.
+func TestNodeShellDefaultsToOff(t *testing.T) {
 	f := Command().Flags().Lookup("enable-node-shell")
 	if f == nil {
 		t.Fatal("stratum dash has no --enable-node-shell flag")
 	}
-	if f.DefValue != "true" {
-		t.Fatalf("--enable-node-shell defaults to %q, want true", f.DefValue)
+	if f.DefValue != "false" {
+		t.Fatalf("--enable-node-shell defaults to %q, want false", f.DefValue)
 	}
 }
 
-func TestNodeShellFallsBackOnlyByDefault(t *testing.T) {
-	const unstamped = "ghcr.io/ctrliq/stratum/busybox:unknown"
-	for _, tc := range []struct {
-		name              string
-		enabled, explicit bool
-		image             string
-		want              bool
-	}{
-		{"default on, unstamped build", true, false, unstamped, true},
-		{"default on, no image", true, false, "", true},
-		{"default on, stamped build", true, false, testNodeShellImage, false},
-		{"explicitly on, unstamped build fails closed instead", true, true, unstamped, false},
-		{"explicitly off", false, true, unstamped, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := nodeShellFallsBack(tc.enabled, tc.explicit, tc.image); got != tc.want {
-				t.Errorf("nodeShellFallsBack(%v, %v, %q) = %v, want %v", tc.enabled, tc.explicit, tc.image, got, tc.want)
-			}
-		})
-	}
+// The parts of a pod spec that reach the host, and the bodies around them.
+const (
+	privilegedContainer = `"containers":[{"name":"c","image":"alpine:3.20","securityContext":{"privileged":true}}]`
+	hostPathVolume      = `"volumes":[{"name":"host","hostPath":{"path":"/"}}]`
+	privilegedEphemeral = `"ephemeralContainers":[{"name":"d","image":"alpine:3.20","securityContext":{"privileged":true}}]`
+	ordinaryEphemeral   = `"ephemeralContainers":[{"name":"d","image":"alpine:3.20"}]`
+)
+
+func podWith(spec string) string {
+	return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"innocuous"},"spec":{` + spec + `}}`
+}
+
+func jobWith(templateSpec string) string {
+	return `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"innocuous"},"spec":{"template":{"spec":{` + templateSpec + `}}}}`
 }
 
 func TestNodeShellGateRefusesBeforeForwarding(t *testing.T) {
@@ -695,6 +686,18 @@ func TestNodeShellGateRefusesBeforeForwarding(t *testing.T) {
 		{"merge patch setting the template's hostPID", http.MethodPatch, jobs + "/innocuous", `{"spec":{"template":{"spec":{"hostPID":true}}}}`, mergePatch},
 		{"json patch adding the template's hostPID", http.MethodPatch, jobs + "/innocuous", `[{"op":"add","path":"/spec/template/spec/hostPID","value":true}]`, jsonPatch},
 		{"json patch adding the template's hostPID through an escaped pointer", http.MethodPatch, jobs + "/innocuous", `[{"op":"add","path":"/spec~1template~1spec~1hostPID","value":true}]`, jsonPatch},
+		{"create a privileged pod", http.MethodPost, pods, podWith(privilegedContainer), ""},
+		{"create a pod with a privileged init container", http.MethodPost, pods, podWith(`"initContainers":[{"name":"i","securityContext":{"privileged":true}}]`), ""},
+		{"create a pod with a hostPath volume", http.MethodPost, pods, podWith(hostPathVolume), ""},
+		{"create a privileged pod that mounts the host", http.MethodPost, pods, podWith(privilegedContainer + "," + hostPathVolume), ""},
+		{"server-side apply of a privileged pod", http.MethodPatch, pods + "/innocuous", podWith(privilegedContainer), applyPatch},
+		{"create a Job whose template is privileged", http.MethodPost, jobs, jobWith(privilegedContainer), ""},
+		{"create a Job whose template mounts a hostPath volume", http.MethodPost, jobs, jobWith(hostPathVolume), ""},
+		{"server-side apply of a Job whose template is privileged", http.MethodPatch, jobs + "/innocuous", jobWith(privilegedContainer), applyPatch},
+		{"add a privileged ephemeral container", http.MethodPatch, pods + "/web-0/ephemeralcontainers", podWith(privilegedEphemeral), strategicPatch},
+		{"replace the ephemeral containers with a privileged one", http.MethodPut, pods + "/web-0/ephemeralcontainers", podWith(privilegedEphemeral), "application/json"},
+		{"json patch of the ephemeral containers", http.MethodPatch, pods + "/web-0/ephemeralcontainers", `[{"op":"add","path":"/spec/ephemeralContainers/-","value":{"name":"d","securityContext":{"privileged":true}}}]`, jsonPatch},
+		{"add an ephemeral container to a node-shell pod", http.MethodPatch, pods + "/stratum-node-shell-abc12/ephemeralcontainers", podWith(ordinaryEphemeral), strategicPatch},
 		{"json patch replacing the template's spec", http.MethodPatch, jobs + "/innocuous", `[{"op":"replace","path":"/spec/template/spec","value":{"hostPID":true}}]`, jsonPatch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -759,6 +762,12 @@ func TestNodeShellGateForwardsWhatItDoesNotGuard(t *testing.T) {
 		{name: "a merge patch adding a label, gate off", method: http.MethodPatch, path: pods + "/web-0", body: `{"metadata":{"labels":{"tier":"web"}}}`, ct: mergePatch},
 		{name: "a json patch changing an image, gate off", method: http.MethodPatch, path: pods + "/web-0", body: `[{"op":"replace","path":"/spec/containers/0/image","value":"alpine:3.21"}]`, ct: jsonPatch},
 		{name: "server-side apply of a hostPID pod, gate on", method: http.MethodPatch, path: pods + "/innocuous", body: hostPIDApplyYAML, ct: applyPatch, nodeShell: true},
+		{name: "a pod that says it is not privileged, gate off", method: http.MethodPost, path: pods, body: podWith(`"containers":[{"name":"c","securityContext":{"privileged":false}},{"name":"d","securityContext":null}],"volumes":[{"name":"v","emptyDir":{}},{"name":"w","hostPath":null}]`)},
+		{name: "a privileged pod with a hostPath volume, gate on", method: http.MethodPost, path: pods, body: podWith(privilegedContainer + "," + hostPathVolume), nodeShell: true},
+		{name: "an ordinary ephemeral container, gate off", method: http.MethodPatch, path: pods + "/web-0/ephemeralcontainers", body: podWith(ordinaryEphemeral), ct: strategicPatch},
+		{name: "an ephemeral container beside a privileged one already there, gate off", method: http.MethodPut, path: pods + "/web-0/ephemeralcontainers", body: podWith(privilegedContainer + "," + ordinaryEphemeral), ct: "application/json"},
+		{name: "a privileged ephemeral container, gate on", method: http.MethodPatch, path: pods + "/web-0/ephemeralcontainers", body: podWith(privilegedEphemeral), ct: strategicPatch, nodeShell: true},
+		{name: "a label edit of a privileged pod, gate off", method: http.MethodPut, path: pods + "/cilium-x", body: podWith(privilegedContainer), ct: "application/json"},
 		{name: "server-side apply of an ordinary Job, gate off", method: http.MethodPatch, path: jobs + "/ordinary", body: ordinaryJobApplyYAML, ct: applyPatch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -869,9 +878,9 @@ func TestDashReadmeDocumentsTheNodeShellJobRBACAndTTL(t *testing.T) {
 		t.Fatalf("read the dashboard README: %v", err)
 	}
 	readme := string(src)
-	for _, want := range []string{"jobs create", "jobs delete", "ttlSecondsAfterFinished", "pods get"} {
+	for _, want := range []string{"jobs create", "jobs patch", "jobs delete", "stratum-node-shell", "ttlSecondsAfterFinished", "pods get"} {
 		if !strings.Contains(readme, want) {
-			t.Errorf("dash/README.md never names %q; the node shell needs batch jobs create/delete in the caller's own RBAC, and the TTL controller deletes the finished Job", want)
+			t.Errorf("dash/README.md never names %q; the node shell needs batch jobs create/patch/delete in that namespace in the caller's own RBAC, and the TTL controller deletes the finished Job", want)
 		}
 	}
 	if strings.Contains(readme, "provides no controller") {
@@ -892,7 +901,7 @@ func TestDashReadmeDocumentsTheNodeShellJobRBACAndTTL(t *testing.T) {
 	if strings.Contains(hintText, "pods create/delete") {
 		t.Error("terminal.jsx still tells the operator the node shell needs pods create/delete; the create and the deletes target the Job (jobs create/delete), and only the exec touches pods")
 	}
-	for _, want := range []string{"jobs create", "pods/exec", "pods get/list"} {
+	for _, want := range []string{"jobs create", "jobs patch", "pods/exec", "pods get/list"} {
 		if !strings.Contains(hintText, want) {
 			t.Errorf("terminal.jsx's host-shell hint never names %q; that is what opening a shell needs (the poll reads the Job's pod before the exec)", want)
 		}
@@ -1038,7 +1047,7 @@ func TestSPAServesIndexForClientRoutesButNotForAPIPaths(t *testing.T) {
 
 // ---- origin policy ---------------------------------------------------------
 
-func TestOriginPolicyRejectsForeignWritesAndUpgrades(t *testing.T) {
+func TestOriginPolicyRejectsForeignRequests(t *testing.T) {
 	h := newHarness(t, false)
 	if got := h.login(t, goodToken).StatusCode; got != http.StatusOK {
 		t.Fatalf("login: got %d", got)
@@ -1054,8 +1063,16 @@ func TestOriginPolicyRejectsForeignWritesAndUpgrades(t *testing.T) {
 		{"foreign origin write", http.MethodDelete, map[string]string{"Origin": "http://evil.example"}, http.StatusForbidden},
 		{"cross-site write", http.MethodDelete, map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
 		{"foreign origin upgrade", http.MethodGet, map[string]string{"Origin": "http://evil.example", "Upgrade": "websocket"}, http.StatusForbidden},
+		{"same-site read", http.MethodGet, map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
+		{"cross-site read", http.MethodGet, map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		{"foreign origin read", http.MethodGet, map[string]string{"Origin": "http://evil.example"}, http.StatusForbidden},
+		{"same-site HEAD", http.MethodHead, map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
+		{"same-origin read", http.MethodGet, map[string]string{"Sec-Fetch-Site": "same-origin"}, http.StatusOK},
+		{"read typed into the address bar", http.MethodGet, map[string]string{"Sec-Fetch-Site": "none"}, http.StatusOK},
+		{"read by a client that is not a browser", http.MethodGet, nil, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			before := len(h.seen)
 			req, _ := http.NewRequest(tc.method, h.dash.URL+"/k8s/api/v1/namespaces/default/pods/demo", nil)
 			for _, c := range h.jar {
 				req.AddCookie(c)
@@ -1072,7 +1089,37 @@ func TestOriginPolicyRejectsForeignWritesAndUpgrades(t *testing.T) {
 			if resp.StatusCode != tc.want {
 				t.Fatalf("got %d, want %d (%s)", resp.StatusCode, tc.want, bodyOf(t, resp))
 			}
+			if tc.want == http.StatusForbidden && len(h.seen) != before {
+				t.Fatalf("the refused request reached the apiserver: %+v", h.last(t))
+			}
 		})
+	}
+}
+
+// A GET through services/proxy can make a workload act, so the check covers it
+// whatever the path.
+func TestASameSitePageCannotReachAWorkloadThroughTheProxy(t *testing.T) {
+	h := newHarness(t, false)
+	if got := h.login(t, goodToken).StatusCode; got != http.StatusOK {
+		t.Fatalf("login: got %d", got)
+	}
+	for _, path := range []string{
+		"/k8s/api/v1/namespaces/team-a/services/web:80/proxy/restart",
+		"/k8s/api/v1/namespaces/team-a/pods/web-0/proxy/restart",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, h.dash.URL+path, nil)
+		for _, c := range h.jar {
+			req.AddCookie(c)
+		}
+		req.Header.Set("Sec-Fetch-Site", "same-site")
+		resp, err := h.dash.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || len(h.seen) != 0 {
+			t.Errorf("GET %s from a same-site page: got %d and %d forwarded, want 403 and none", path, resp.StatusCode, len(h.seen))
+		}
 	}
 }
 
@@ -1358,7 +1405,7 @@ func TestMeSurvivesAnApiserverThatCannotAnswer(t *testing.T) {
 // is the one place an anonymous caller can drive load into the control plane.
 func TestLoginIsRateLimited(t *testing.T) {
 	h := newHarness(t, false)
-	h.srv.logins = rate.NewLimiter(0, 1) // one attempt, then nothing refills
+	h.srv.logins = newLoginLimiter(0, 1) // one attempt, then nothing refills
 
 	if got := h.login(t, "wrong-token").StatusCode; got != http.StatusUnauthorized {
 		t.Fatalf("first attempt: got %d, want 401", got)
@@ -1544,7 +1591,7 @@ func TestLoginRefusesACrossSiteOrigin(t *testing.T) {
 // cost an apiserver round trip or a slot in the login rate limiter.
 func TestLoginGuardRunsBeforeTheRateLimiterAndTheApiserver(t *testing.T) {
 	h := newHarness(t, false)
-	h.srv.logins = rate.NewLimiter(0, 1) // exactly one attempt available
+	h.srv.logins = newLoginLimiter(0, 1) // exactly one attempt available
 
 	req, _ := http.NewRequest(http.MethodPost, h.dash.URL+"/api/v1/login", strings.NewReader(`{"token":"`+goodToken+`"}`))
 	req.Header.Set("Content-Type", "application/json")

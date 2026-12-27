@@ -10,8 +10,8 @@
 //   NodeShell     — host shell: creates a batch/v1 Job whose template is the
 //     privileged hostPID pod pinned to the node, then `nsenter -t 1` into the
 //     host (the `kubectl debug node/` pattern), execing into the Job-derived pod.
-//     Tears the Job down on unmount. Needs jobs create/delete (batch, namespace
-//     default) + pods/exec — see the RBAC note below.
+//     Tears the Job down on unmount. Needs jobs create/patch/delete (batch,
+//     namespace stratum-node-shell) + pods/exec — see the RBAC note below.
 //     Rendered as a TAB IN THE DOCKED DRAWER (ui/exec-logs-drawer.jsx), matching the
 //     pods' logs/exec panel — pass `fill` there instead of a fixed `height`.
 //   TerminalModal — modal wrapper for the POD paths only (direct exec + the pod
@@ -21,9 +21,9 @@
 // shared controls; the xterm + WebSocket exec/resize/debug-pod protocol is
 // preserved verbatim.
 //
-// RBAC note: this needs pods/exec, and for the node shell jobs create/delete for
-// the batch group in namespace default plus permission to run a privileged hostPID
-// pod — all under the SIGNED-IN USER's own token, not a dashboard service account.
+// RBAC note: this needs pods/exec, and for the node shell jobs
+// create/patch/delete for the batch group in namespace stratum-node-shell plus
+// permission to run a privileged hostPID pod — all under the SIGNED-IN USER's own token, not a dashboard service account.
 // The node shell is refused by
 // the server itself unless it was started with --enable-node-shell, so both halves
 // of the gate hold even for a caller driving /k8s directly.
@@ -191,7 +191,7 @@ export function NodeShell({ node, height, fill }) {
       <div className="col" style={{ gap: 0, ...(fill ? { flex: 1, minHeight: 0 } : shellFrame) }}>
         <TermHeader status="error" label={`node-shell · ${node}`} />
         <div style={{ color: 'var(--quantic-fg-error, var(--red))', fontSize: 13, padding: '12px 16px' }}>Host shell failed: {err}</div>
-        <div className="dim" style={{ fontSize: 12, padding: '0 16px 12px' }}>Needs <span className="mono">jobs create</span> and <span className="mono">jobs delete</span> (batch group, namespace <span className="mono">default</span>) plus <span className="mono">pods get/list</span> (the readiness poll) and <span className="mono">pods/exec</span> in your own RBAC, privileged hostPID pods, and the server started with <span className="mono">--enable-node-shell</span>.</div>
+        <div className="dim" style={{ fontSize: 12, padding: '0 16px 12px' }}>Needs <span className="mono">jobs create</span>, <span className="mono">jobs patch</span> and <span className="mono">jobs delete</span> (batch group, namespace <span className="mono">{NODE_SHELL_NS}</span>) plus <span className="mono">pods get/list</span> (the readiness poll) and <span className="mono">pods/exec</span> in your own RBAC, privileged hostPID pods, and the server started with <span className="mono">--enable-node-shell</span>.</div>
       </div>
     );
   }

@@ -12,7 +12,7 @@ import { transformWithOxc } from 'vite';
 // and every Kubernetes call the SPA makes rides that same session through
 // the proxy. So the open host shells' DELETEs have to go out BEFORE the
 // logout call — after it they are just 401s and the privileged pods are
-// stranded until activeDeadlineSeconds ends them. The flow's contract:
+// stranded until their lease ends them. The flow's contract:
 //
 //   1. every registered open host shell gets a DELETE before logout,
 //   2. the attempt is bounded — a DELETE that never answers is abandoned
@@ -127,7 +127,7 @@ async function openDash({ cookies = { value: 'initial-session', csrf: 'csrf' }, 
     }
     // The shell create POSTs a batch/v1 Job; the answer carries the Job's
     // name and the selector its pods will carry, as the apiserver's would.
-    if (method === 'POST' && path === '/k8s/apis/batch/v1/namespaces/default/jobs') {
+    if (method === 'POST' && path === '/k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs') {
       const body = JSON.parse(opts.body);
       const node = body.metadata.labels['stratum.ciq.com/node-shell'];
       await createPlan(node);
@@ -135,7 +135,7 @@ async function openDash({ cookies = { value: 'initial-session', csrf: 'csrf' }, 
       created[node] = name;
       return answer(201, JSON.stringify({ metadata: { name }, spec: { selector: { matchLabels: { 'job-name': name } } } }));
     }
-    if (method === 'DELETE' && path.startsWith('/k8s/apis/batch/v1/namespaces/default/jobs/stratum-node-shell-')) {
+    if (method === 'DELETE' && path.startsWith('/k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs/stratum-node-shell-')) {
       const name = decodeURIComponent(path.split('/jobs/')[1].split('?')[0]);
       const how = deletePlan(name);
       if (how === 'hang') return hang(opts);
@@ -143,13 +143,13 @@ async function openDash({ cookies = { value: 'initial-session', csrf: 'csrf' }, 
       if (how === 'fail') return answer(500, 'boom');
       return answer(200, '{}');
     }
-    if (method === 'GET' && path.startsWith('/k8s/apis/batch/v1/namespaces/default/jobs/stratum-node-shell-')) {
+    if (method === 'GET' && path.startsWith('/k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs/stratum-node-shell-')) {
       if (revoked) return answer(401, 'session expired');
       return answer(200, JSON.stringify({ status: { active: 1 } }));
     }
     // The shell's readiness poll reads the pods the Job made, by the selector
     // the create answer carried; the stub keeps the shell pending forever.
-    if (method === 'GET' && path.startsWith('/k8s/api/v1/namespaces/default/pods?labelSelector=')) {
+    if (method === 'GET' && path.startsWith('/k8s/api/v1/namespaces/stratum-node-shell/pods?labelSelector=')) {
       if (revoked) return answer(401, 'session expired');
       return answer(200, JSON.stringify({ items: [] }));
     }
@@ -374,9 +374,9 @@ test('sign-out deletes every open host shell before the logout call', async (t) 
       'sign-out must cascade Job deletion so its privileged pod keeps a cleanup owner');
   }
   const urls = del.map((c) => c.url);
-  assert.ok(urls.some((u) => u.startsWith('/k8s/apis/batch/v1/namespaces/default/jobs/' + d.created['w-1'])),
+  assert.ok(urls.some((u) => u.startsWith('/k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs/' + d.created['w-1'])),
     `w-1's shell Job was not deleted (${urls.join(', ')})`);
-  assert.ok(urls.some((u) => u.startsWith('/k8s/apis/batch/v1/namespaces/default/jobs/' + d.created['w-2'])),
+  assert.ok(urls.some((u) => u.startsWith('/k8s/apis/batch/v1/namespaces/stratum-node-shell/jobs/' + d.created['w-2'])),
     `w-2's shell Job was not deleted (${urls.join(', ')})`);
   assert.equal(out.length, 1, 'the logout POST happened exactly once');
   const logoutAt = d.calls.indexOf(out[0]);
@@ -544,7 +544,7 @@ test('sign-out and pagehide leave a generic prefixed Job alone', async () => {
   // create POST answering into startNodeShell, so only registry-owned names
   // are ever deleted, and nothing else (a name prefix, an existing object)
   // establishes it.
-  const foreign = await d.k8s.k8sPost('/apis/batch/v1/namespaces/default/jobs', {
+  const foreign = await d.k8s.k8sPost('/apis/batch/v1/namespaces/stratum-node-shell/jobs', {
     apiVersion: 'batch/v1', kind: 'Job',
     metadata: { generateName: 'stratum-node-shell-', labels: { app: 'stratum-node-shell', 'stratum.ciq.com/node-shell': 'w-foreign' } },
     spec: { ttlSecondsAfterFinished: 600, activeDeadlineSeconds: 3600, backoffLimit: 0, template: { spec: { hostPID: true } } },
@@ -561,7 +561,7 @@ test('sign-out and pagehide leave a generic prefixed Job alone', async () => {
   assert.equal(d.logouts().length, 1, 'the sign-out flow itself ran to completion');
   assert.equal(d.deletes().length, 0,
     'a name prefix alone does not establish shell ownership — the foreign Job got no DELETE from pagehide or sign-out');
-  const still = await d.k8s.k8sGet('/apis/batch/v1/namespaces/default/jobs/' + name, null);
+  const still = await d.k8s.k8sGet('/apis/batch/v1/namespaces/stratum-node-shell/jobs/' + name, null);
   assert.equal(still && still.status && still.status.active, 1, 'the foreign Job still stands, its TTL window untouched');
 });
 
@@ -1248,7 +1248,7 @@ test('logout without Web Locks recovers cookie CSRF after ordinary expiry erased
   await bootSignedIn(d);
   d.revokeToken();
   d.setDeletePlan(() => 'expired');
-  const expired = await d.k8s.k8sFetch('DELETE', '/apis/batch/v1/namespaces/default/jobs/stratum-node-shell-expired');
+  const expired = await d.k8s.k8sFetch('DELETE', '/apis/batch/v1/namespaces/stratum-node-shell/jobs/stratum-node-shell-expired');
   assert.equal(expired.status, 401);
   assert.equal(d.session.currentIdentity(), null, 'ordinary transport 401 still routes expiry');
   assert.equal(d.session.getCsrfToken(), null);
@@ -1257,6 +1257,26 @@ test('logout without Web Locks recovers cookie CSRF after ordinary expiry erased
   assert.equal(result.ok, true);
   assert.equal(d.logouts()[0].init.headers['X-Stratum-CSRF'], 'csrf');
   assert.equal(d.cookie(), null);
+});
+
+test('a session that ends by a 401 sends each open shell delete before it drops the session', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const d = await openDash();
+  await bootSignedIn(d);
+  d.startShell('w-1'); d.startShell('w-2'); await settle();
+  d.revokeToken();
+  d.setDeletePlan(() => 'expired');
+  const expired = await d.k8s.k8sFetch('GET', '/apis/batch/v1/namespaces/stratum-node-shell/jobs/' + d.created['w-1']);
+  assert.equal(expired.status, 401);
+  await settle();
+  assert.equal(d.deletes().length, 2, 'one delete per open shell: its panel unmounts too late to send one');
+  for (const { init } of d.deletes()) {
+    assert.equal(init.headers['X-Stratum-CSRF'], 'csrf', 'sent while the session still had its token');
+    assert.equal(init.keepalive, true);
+  }
+  assert.equal(d.session.currentIdentity(), null);
+  assert.equal(d.shells.openNodeShells().length, 0);
+  assert.equal(d.renderBoot().type, 'Login');
 });
 
 test('ordinary expiry during bounded shell cleanup still permits explicit logout when no login replaced it', async (t) => {
@@ -1270,7 +1290,7 @@ test('ordinary expiry during bounded shell cleanup still permits explicit logout
     await settle();
     assert.equal(d.deletes().length, 1);
     d.revokeToken();
-    const expired = await d.k8s.k8sFetch('GET', '/apis/batch/v1/namespaces/default/jobs/' + d.created['w-1']);
+    const expired = await d.k8s.k8sFetch('GET', '/apis/batch/v1/namespaces/stratum-node-shell/jobs/' + d.created['w-1']);
     assert.equal(expired.status, 401);
     assert.equal(d.session.currentIdentity(), null);
     assert.equal(d.cookie(), 'initial-session');

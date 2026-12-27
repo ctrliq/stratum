@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -59,6 +60,63 @@ type sessions struct {
 	ttl    time.Duration
 	secure bool
 	now    func() time.Time
+
+	mu sync.Mutex
+	// revoked holds the nonces of signed-out sessions until they expire. It is
+	// in memory: a restart forgets it, and replicas do not share it.
+	revoked map[string]int64
+	// live holds the requests in flight per session, so signing out ends the
+	// watches, log follows and terminals opened with it.
+	live map[string]map[*liveRequest]struct{}
+}
+
+type liveRequest struct{ cancel context.CancelCauseFunc }
+
+// errSessionEnded is the cancellation cause of a request whose session was
+// signed out while it ran.
+var errSessionEnded = errors.New("the session was signed out")
+
+// begin registers a request under its session. It refuses a revoked session;
+// the check and the registration share one lock, so a sign-out either refuses
+// the request or cancels it. The caller must call end.
+func (m *sessions) begin(ctx context.Context, s session) (_ context.Context, end func(), ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, gone := m.revoked[s.Nonce]; gone {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	req := &liveRequest{cancel: cancel}
+	if m.live[s.Nonce] == nil {
+		m.live[s.Nonce] = map[*liveRequest]struct{}{}
+	}
+	m.live[s.Nonce][req] = struct{}{}
+	return ctx, func() {
+		cancel(nil)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(m.live[s.Nonce], req)
+		if len(m.live[s.Nonce]) == 0 {
+			delete(m.live, s.Nonce)
+		}
+	}, true
+}
+
+// revoke refuses s from now on and cancels its requests in flight, the
+// sign-out request that asked for it included.
+func (m *sessions) revoke(s session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now().Unix()
+	for nonce, expires := range m.revoked {
+		if now >= expires {
+			delete(m.revoked, nonce)
+		}
+	}
+	m.revoked[s.Nonce] = s.Expires
+	for req := range m.live[s.Nonce] {
+		req.cancel(errSessionEnded)
+	}
 }
 
 // newSessions derives both the signing key and the sealing key from secret.
@@ -80,7 +138,8 @@ func newSessions(secret []byte, ttl time.Duration, secure bool) (*sessions, erro
 	if err != nil {
 		return nil, err
 	}
-	return &sessions{key: sign, aead: aead, ttl: ttl, secure: secure, now: time.Now}, nil
+	return &sessions{key: sign, aead: aead, ttl: ttl, secure: secure, now: time.Now,
+		revoked: map[string]int64{}, live: map[string]map[*liveRequest]struct{}{}}, nil
 }
 
 func derive(secret []byte, purpose string) []byte {
@@ -288,10 +347,16 @@ func (m *sessions) requireSession(next http.Handler) http.Handler {
 		if err == nil {
 			var token string
 			if token, err = m.open(s.Token); err == nil {
+				ctx, end, ok := m.begin(r.Context(), s)
+				if !ok {
+					writeJSONError(w, http.StatusUnauthorized, "unauthenticated", "login required")
+					return
+				}
+				defer end()
 				if h, ok := r.Context().Value(ctxActor).(*actorHolder); ok {
 					h.subject = s.Subject
 				}
-				ctx := context.WithValue(r.Context(), ctxSession, s)
+				ctx = context.WithValue(ctx, ctxSession, s)
 				ctx = context.WithValue(ctx, ctxToken, token)
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return

@@ -68,7 +68,7 @@ func TestExecUpgradeCarriesTheTokenAndSubprotocol(t *testing.T) {
 	srv := &server{
 		base: cfg, sessions: sess, proxy: newProxy(tgt, false, log),
 		spa: newSPAHandler(fstest.MapFS{"index.html": {Data: []byte("spa")}}),
-		log: log, logins: rate.NewLimiter(rate.Inf, 1),
+		log: log, logins: newLoginLimiter(rate.Inf, 1),
 	}
 	dash := httptest.NewServer(srv.routes())
 	defer dash.Close()
@@ -177,7 +177,7 @@ func TestFollowStreamsBeforeTheUpstreamFinishes(t *testing.T) {
 	srv := &server{
 		base: cfg, sessions: sess, proxy: newProxy(tgt, false, log),
 		spa: newSPAHandler(fstest.MapFS{"index.html": {Data: []byte("spa")}}),
-		log: log, logins: rate.NewLimiter(rate.Inf, 1),
+		log: log, logins: newLoginLimiter(rate.Inf, 1),
 	}
 	dash := httptest.NewServer(srv.routes())
 	defer dash.Close()

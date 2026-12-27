@@ -135,27 +135,21 @@ func (p originPolicy) guard(next http.Handler) http.Handler {
 	})
 }
 
-// csrf requires a valid csrfHeader for the session in the request context on
-// every non-safe method, and applies the Origin / Sec-Fetch-Site rules. It
-// must run inside requireSession.
+// csrf applies the Origin / Sec-Fetch-Site rules to every request, and requires
+// a valid csrfHeader for the session in the request context on every non-safe
+// method. It must run inside requireSession.
 func (m *sessions) csrf(policy originPolicy) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if safeMethod(r.Method) {
-				// Browsers cannot add custom headers to a WebSocket handshake,
-				// so the exec/attach upgrades are gated on Origin and
-				// Sec-Fetch-Site alone.
-				if r.Header.Get("Upgrade") != "" {
-					if reason := policy.checkFetchMetadata(r); reason != "" {
-						writeJSONError(w, http.StatusForbidden, "csrf", reason)
-						return
-					}
-				}
-				next.ServeHTTP(w, r)
-				return
-			}
+			// Before the safe-method shortcut: a GET through the proxy can reach a
+			// workload that acts on it, and a WebSocket handshake cannot carry
+			// csrfHeader, so for both this check is the only one.
 			if reason := policy.checkFetchMetadata(r); reason != "" {
 				writeJSONError(w, http.StatusForbidden, "csrf", reason)
+				return
+			}
+			if safeMethod(r.Method) {
+				next.ServeHTTP(w, r)
 				return
 			}
 			s, ok := sessionFrom(r.Context())

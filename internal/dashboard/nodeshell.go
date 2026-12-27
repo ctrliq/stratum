@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 
 	kjson "sigs.k8s.io/json"
@@ -14,8 +15,8 @@ import (
 
 // nodeShellPrefix is the generateName the SPA's NodeShell uses. It is a
 // hostPID, privileged pod that execs `nsenter -t 1 -m -u -i -n -p -- sh`:
-// a root shell on the node, which is why the server refuses it here when
-// --enable-node-shell=false, not only in the UI.
+// a root shell on the node, which is why the server refuses it here unless
+// --enable-node-shell is passed, not only in the UI.
 const nodeShellPrefix = "stratum-node-shell-"
 
 // checkNodeShell refuses, before anything is forwarded, the requests that
@@ -38,10 +39,15 @@ const nodeShellPrefix = "stratum-node-shell-"
 // A Job's pod inherits the Job's generateName plus a suffix, so exec/attach
 // keep matching both the bare pod and the Job-derived pod by one prefix.
 //
-// The gate covers direct pod and Job creates. Someone whose RBAC lets them
-// create a DaemonSet with hostPID can reach the host that way, flag or no
-// flag — that is their own RBAC's decision to make, and the same is true
-// through kubectl.
+// A body is refused for the node shell's name, and for anything that is host
+// root by itself: hostPID, a privileged container or a hostPath volume. An
+// ephemeral container added to a running pod is judged for the same reason.
+// A PUT to a pod or a Job is not: the apiserver never lets one change these
+// fields on an object that exists, and a PUT does not create one.
+//
+// The gate covers pods and Jobs only. Someone whose RBAC lets them create a
+// DaemonSet with hostPID can reach the host that way, flag or no flag — that is
+// their own RBAC's decision to make, and the same is true through kubectl.
 func (p *proxy) checkNodeShell(w http.ResponseWriter, r *http.Request, path string) bool {
 	if p.nodeShell {
 		return false
@@ -67,6 +73,11 @@ func (p *proxy) checkNodeShell(w http.ResponseWriter, r *http.Request, path stri
 			return true
 		}
 		return false
+	case "ephemeralcontainers":
+		if isJob || (r.Method != http.MethodPatch && r.Method != http.MethodPut) {
+			return false
+		}
+		return p.checkEphemeralContainers(w, r, req.Name)
 	case "":
 		switch {
 		case r.Method == http.MethodPost && req.Name == "":
@@ -103,11 +114,9 @@ func (p *proxy) checkNodeShell(w http.ResponseWriter, r *http.Request, path stri
 			strings.HasPrefix(job.Spec.Template.Metadata.Name, nodeShellPrefix):
 			p.refuse(w, r, "the node shell is disabled; start the dashboard with --enable-node-shell to allow it")
 			return true
-		case job.Spec.Template.Spec.HostPID:
-			// Broader than the node shell by name, deliberately: hostPID is
-			// the property that makes `nsenter -t 1` a host shell, and
-			// renaming the template must not be enough to get one.
-			p.refuse(w, r, "creating a Job whose pod template sets hostPID is disabled; start the dashboard with --enable-node-shell to allow it")
+		}
+		if access := job.Spec.Template.Spec.hostAccess(); access != "" {
+			p.refuse(w, r, "creating a Job whose pod template "+access+" is disabled; start the dashboard with --enable-node-shell to allow it")
 			return true
 		}
 		return false
@@ -121,11 +130,35 @@ func (p *proxy) checkNodeShell(w http.ResponseWriter, r *http.Request, path stri
 	case strings.HasPrefix(pod.Metadata.GenerateName, nodeShellPrefix), strings.HasPrefix(pod.Metadata.Name, nodeShellPrefix):
 		p.refuse(w, r, "the node shell is disabled; start the dashboard with --enable-node-shell to allow it")
 		return true
-	case pod.Spec.HostPID:
-		// Broader than the node shell by name, deliberately: hostPID is the
-		// property that makes `nsenter -t 1` a host shell, and renaming the
-		// pod must not be enough to get one.
-		p.refuse(w, r, "creating a pod with hostPID is disabled; start the dashboard with --enable-node-shell to allow it")
+	}
+	if access := pod.Spec.hostAccess(); access != "" {
+		p.refuse(w, r, "creating a pod that "+access+" is disabled; start the dashboard with --enable-node-shell to allow it")
+		return true
+	}
+	return false
+}
+
+// checkEphemeralContainers judges containers added to a running pod. Volumes and
+// hostPID cannot be added that way, but a privileged container can.
+func (p *proxy) checkEphemeralContainers(w http.ResponseWriter, r *http.Request, pod string) bool {
+	if strings.HasPrefix(pod, nodeShellPrefix) {
+		p.refuse(w, r, "the node shell is disabled; start the dashboard with --enable-node-shell to allow it")
+		return true
+	}
+	body, ok := drainBody(w, r)
+	if !ok {
+		return true
+	}
+	// The pod reader judges a JSON patch by the paths it writes, which would
+	// miss a privileged container in a value here.
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	added, err := gatedPodFrom(r, body)
+	if err != nil || mediaType == "application/json-patch+json" {
+		p.refuse(w, r, "the ephemeral container body cannot be checked against the node-shell gate; send a strategic merge patch")
+		return true
+	}
+	if anyPrivileged(added.Spec.EphemeralContainers) {
+		p.refuse(w, r, "adding a privileged ephemeral container is disabled; start the dashboard with --enable-node-shell to allow it")
 		return true
 	}
 	return false
@@ -140,15 +173,53 @@ func decodeGatedBody(body []byte, v any) error {
 	return kjson.UnmarshalCaseSensitivePreserveInts(body, v)
 }
 
+// gatedPodSpec is the part of a pod spec the gate judges.
+type gatedPodSpec struct {
+	HostPID bool `json:"hostPID"`
+	Volumes []struct {
+		HostPath *struct{} `json:"hostPath"`
+	} `json:"volumes"`
+	InitContainers      []gatedContainer `json:"initContainers"`
+	Containers          []gatedContainer `json:"containers"`
+	EphemeralContainers []gatedContainer `json:"ephemeralContainers"`
+}
+
+type gatedContainer struct {
+	SecurityContext struct {
+		Privileged bool `json:"privileged"`
+	} `json:"securityContext"`
+}
+
+// hostAccess says which part of the spec gives its pod root on the node, or ""
+// when none does. Each is enough alone, so none may depend on another: hostPID
+// is what makes `nsenter -t 1` a host shell, a privileged container can mount
+// the node's disk, and a hostPath volume can be the node's root directory.
+func (s gatedPodSpec) hostAccess() string {
+	if s.HostPID {
+		return "sets hostPID"
+	}
+	if anyPrivileged(s.InitContainers) || anyPrivileged(s.Containers) {
+		return "runs a privileged container"
+	}
+	for _, v := range s.Volumes {
+		if v.HostPath != nil {
+			return "mounts a hostPath volume"
+		}
+	}
+	return ""
+}
+
+func anyPrivileged(cs []gatedContainer) bool {
+	return slices.ContainsFunc(cs, func(c gatedContainer) bool { return c.SecurityContext.Privileged })
+}
+
 // gatedPod is the part of a pod body the gate judges.
 type gatedPod struct {
 	Metadata struct {
 		GenerateName string `json:"generateName"`
 		Name         string `json:"name"`
 	} `json:"metadata"`
-	Spec struct {
-		HostPID bool `json:"hostPID"`
-	} `json:"spec"`
+	Spec gatedPodSpec `json:"spec"`
 }
 
 // gatedPodFrom reads the pod a POST or PATCH body would produce. A PATCH is
@@ -213,9 +284,7 @@ type gatedJob struct {
 				GenerateName string `json:"generateName"`
 				Name         string `json:"name"`
 			} `json:"metadata"`
-			Spec struct {
-				HostPID bool `json:"hostPID"`
-			} `json:"spec"`
+			Spec gatedPodSpec `json:"spec"`
 		} `json:"template"`
 	} `json:"spec"`
 }

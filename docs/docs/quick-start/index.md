@@ -88,13 +88,22 @@ StorageClass follow.
 ## 4. Open the dashboard
 
 The cluster runs a dashboard on port `30443` of every node. Once the node has
-registered, `stratum up` prints the dashboard's address and the command for a
-sign-in token, on lines that begin `stratum: dashboard`. Print the token, then
-open `https://<node address>:30443` and paste it:
+registered, `stratum up` prints the dashboard's address and the commands below,
+on lines that begin `stratum: dashboard`. Make an admin account to sign in with,
+once per cluster:
 
 ```console
-# /usr/local/bin/stratum kubectl -n stratum-dashboard get secret stratum-dashboard-admin-token \
-  -o jsonpath='{.data.token}' | base64 -d; echo
+# /usr/local/bin/stratum kubectl -n kube-system create serviceaccount dashboard-admin
+
+# /usr/local/bin/stratum kubectl create clusterrolebinding dashboard-admin \
+  --clusterrole=cluster-admin --serviceaccount=kube-system:dashboard-admin
+```
+
+Then print a token that is valid for 8 hours, open
+`https://<node address>:30443` and paste it:
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system create token dashboard-admin --duration=8h
 ```
 
 The browser warns about the certificate until you trust the dashboard
