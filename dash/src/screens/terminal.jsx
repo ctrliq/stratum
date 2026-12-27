@@ -79,7 +79,7 @@ function TermHeader({ status, label }) {
   );
 }
 
-export function ExecTerminal({ ns, pod, container, command, height, fill }) {
+export function ExecTerminal({ ns, pod, container, command, height, fill, onClosed }) {
   const elRef = useRef(null);
   const [status, setStatus] = useState('connecting');
   useEffect(() => {
@@ -124,6 +124,7 @@ export function ExecTerminal({ ns, pod, container, command, height, fill }) {
     };
     ws.onclose = (ev) => {
       setStatus('closed');
+      onClosed?.();
       if (!isSessionCurrent(revision)) return;
       term.write('\r\n\x1b[90m[session closed]\x1b[0m\r\n');
       execSessionEnded(ev, { revision });
@@ -180,11 +181,17 @@ export function NodeShell({ node, height, fill }) {
   const [podName, setPodName] = useState(null);
   const [err, setErr] = useState(null);
 
-  useEffect(() => startNodeShell(node, nodeShellImage(), {
-    onPod: (name) => { setPodName(name); setPhase('waiting'); },
-    onReady: () => setPhase('ready'),
-    onError: (message) => { setErr(message); setPhase('error'); },
-  }), [node]);
+  // A closed terminal cannot be reconnected, so its Job goes then, not when the
+  // panel does: until then it would be a root pod nobody is using.
+  const stop = useRef(null);
+  useEffect(() => {
+    stop.current = startNodeShell(node, nodeShellImage(), {
+      onPod: (name) => { setPodName(name); setPhase('waiting'); },
+      onReady: () => setPhase('ready'),
+      onError: (message) => { setErr(message); setPhase('error'); },
+    });
+    return stop.current;
+  }, [node]);
 
   if (phase === 'error') {
     return (
@@ -205,7 +212,7 @@ export function NodeShell({ node, height, fill }) {
       </div>
     );
   }
-  return <ExecTerminal ns={NODE_SHELL_NS} pod={podName} container="shell" command="nsenter -t 1 -m -u -i -n -p -- sh" height={height} fill={fill} />;
+  return <ExecTerminal ns={NODE_SHELL_NS} pod={podName} container="shell" command="nsenter -t 1 -m -u -i -n -p -- sh" height={height} fill={fill} onClosed={() => stop.current?.()} />;
 }
 
 // overlay host — target: {type:"pod",ns,pod,container} | {type:"pod-pick"}

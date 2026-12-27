@@ -215,10 +215,10 @@ people share must not include it. A right to exec in every namespace, which the
 built-in `edit` role gives when it is bound cluster-wide, still does.
 
 A shell's Job may run for five minutes, and the open drawer moves that ahead
-every minute, up to an hour. Closing the drawer or the tab and signing out
-delete the Job at once. A session that ends any other way may leave no working
-credential to delete it with, so the Job controller ends it when the five
-minutes run out.
+every minute, up to an hour. Ending the shell, closing the drawer or the tab and
+signing out delete the Job at once. A session that ends any other way may leave
+no working credential to delete it with, so the Job controller ends it when the
+five minutes run out.
 
 **Gate one — the server, when the shell is off.** The proxy refuses, *before
 forwarding anything to the apiserver*:

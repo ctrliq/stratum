@@ -106,7 +106,7 @@ console.warn = () => {}; // k8sGet warns on a failed poll
 const { startNodeShell, releaseNodeShells, endNodeShellSession } = await import('../src/node-shell.js');
 const { setCsrfToken } = await import('../src/session.js');
 
-const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+const settle = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
 const deletes = () => calls.filter((c) => c.startsWith('DELETE'));
 function begin(image = IMAGE, setup = () => {}) {
   calls.length = 0; inits.length = 0; lastPostBody = null; releaseCreate = null; phase = 'Pending'; deleteOk = true; failDeletes = false;

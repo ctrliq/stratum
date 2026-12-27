@@ -267,7 +267,8 @@ Once the Job finishes — the sleep ends, the pod fails, or a deadline ended
 it — `ttlSecondsAfterFinished` (600) has the TTL controller delete the
 finished Job, its pod with it. That controller is the cleanup: no
 session, tab or sweep is needed to keep finished shell objects off the
-object list. Signing out waits up to three seconds for pending shell
+object list. A terminal that closes, as after `exit`, deletes its Job at once.
+Signing out waits up to three seconds for pending shell
 creates, then attempts to delete each registered Job before logout clears
 the session cookie — best-effort acceleration of that same teardown, not the
 cleanup itself. Each delete has its own three-second bound; a failed or

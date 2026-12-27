@@ -481,7 +481,7 @@ const streamContext = vm.createContext({
   location: { protocol: 'https:', host: 'dash.local' },
 });
 const streamHooks = {
-  useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+  useState: (initial) => [stream.states?.length ? stream.states.shift() : typeof initial === 'function' ? initial() : initial, () => {}],
   useEffect: (fn) => stream.mountEffect?.(fn), useRef: () => ({ current: null }), useCallback: (fn) => fn,
   useMemo: (fn) => fn(), useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
 };
@@ -514,7 +514,7 @@ async function streamModule(relative) {
       ['../ui/shell.jsx', () => stub({ Modal: 'Modal' })],
       ['icons.jsx', () => stub({ Icon: 'Icon' })],
       ['terminal.jsx', () => stub({ ExecTerminal: 'ExecTerminal', NodeShell: 'NodeShell' })],
-      ['node-shell.js', () => stub({ NODE_SHELL_NS: 'stratum-node-shell', startNodeShell: () => () => {} })],
+      ['node-shell.js', () => stub({ NODE_SHELL_NS: 'stratum-node-shell', startNodeShell: () => () => { stream.shellStops = (stream.shellStops || 0) + 1; } })],
       ['cluster-context.js', () => streamModule('cluster-context.js')],
       ['session.js', () => streamModule('session.js')],
       ['data.js', () => streamModule('data.js')],
@@ -864,5 +864,27 @@ test('an exec socket cannot send input or display output after another tab chang
       delete streamContext.WebSocket; delete streamContext.ResizeObserver;
       delete streamContext.window.localStorage;
     }
+  }
+});
+
+test('a host shell whose terminal closes is stopped then, not when its panel is', () => {
+  const sockets = [];
+  streamContext.WebSocket = class { constructor() { sockets.push(this); this.readyState = 1; } send() {} close() {} };
+  streamContext.ResizeObserver = class { observe() {} disconnect() {} };
+  const cleanups = [];
+  stream.mountEffect = (fn) => cleanups.push(fn());
+  stream.states = ['ready', 'stratum-node-shell-abc12-9f2kx', null];
+  stream.shellStops = 0;
+  try {
+    const exec = terminal.NodeShell({ node: 'w-1' });
+    exec.type(exec.props);
+    sockets[0].onopen();
+    assert.equal(stream.shellStops, 0, 'an open terminal keeps its shell');
+    sockets[0].onclose({ wasClean: true });
+    assert.equal(stream.shellStops, 1);
+  } finally {
+    for (const cleanup of cleanups) cleanup?.();
+    stream.mountEffect = null; stream.states = null;
+    delete streamContext.WebSocket; delete streamContext.ResizeObserver;
   }
 });
