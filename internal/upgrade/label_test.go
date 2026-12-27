@@ -159,9 +159,9 @@ func TestInstalledRuncIsClosed(t *testing.T) {
 	src, dst := filepath.Join(dir, "new"), filepath.Join(dir, "runc")
 	writeFile(t, src, "new", 0o755)
 	writeFile(t, dst, "old", 0o755)
-	mode := func() os.FileMode {
+	mode := func(p string) os.FileMode {
 		t.Helper()
-		fi, err := os.Stat(dst)
+		fi, err := os.Stat(p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,13 +171,16 @@ func TestInstalledRuncIsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mode(); got != 0o700 {
+	if got := mode(dst); got != 0o700 {
 		t.Errorf("mode after the swap = %v, want 0700", got)
+	}
+	if got := mode(bak); got != 0o700 {
+		t.Errorf("mode of the backup = %v, want 0700", got)
 	}
 	if err := atomicInstall(io.Discard, bak, dst); err != nil {
 		t.Fatal(err)
 	}
-	if got := mode(); got != 0o700 {
+	if got := mode(dst); got != 0o700 {
 		t.Errorf("mode after the rollback = %v, want 0700", got)
 	}
 }

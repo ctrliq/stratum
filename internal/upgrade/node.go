@@ -983,7 +983,7 @@ func backupAndInstall(w io.Writer, dst, src, ts string) (string, error) {
 		cur, err := os.Open(dst)
 		switch {
 		case err == nil:
-			err = copyOpened(w, cur, bak, 0o755)
+			err = copyOpened(w, cur, bak, assets.BinMode(filepath.Base(dst)))
 			cur.Close()
 			if err != nil {
 				return "", fmt.Errorf("backup %s: %w", filepath.Base(dst), err)

@@ -36,7 +36,6 @@ var baselineConfigKeys = []string{
 	"spec.network.cilium.devices",
 	"spec.network.cilium.ipv4NativeRoutingCIDR",
 	"spec.network.cilium.ipv6NativeRoutingCIDR",
-	"spec.network.cilium.metrics",
 	"spec.network.cilium.mtu",
 	"spec.network.cilium.routingMode",
 	"spec.network.clusterDomain",
@@ -225,6 +224,9 @@ func TestConfigKeysIn(t *testing.T) {
 	block := "spec:\n  vip:\n    address: 10.0.0.20\n    bgp:\n      localASN: 64512\n      peers: [{address: 10.0.0.1, asn: 64500}]\n"
 	if got := keys(load(block)); !slices.Equal(got, []string{"spec.vip.bgp"}) {
 		t.Errorf("a config with a spec.vip.bgp block sets %v, want spec.vip.bgp", got)
+	}
+	if got := keys(load("spec:\n  network:\n    cilium:\n      metrics: true\n")); !slices.Equal(got, []string{"spec.network.cilium.metrics"}) {
+		t.Errorf("a config with the Cilium metrics on sets %v, want spec.network.cilium.metrics", got)
 	}
 	// A key with no Present counts whatever its value: this build loads a
 	// null or bare spec.networkPolicy as no block, and a release that does
