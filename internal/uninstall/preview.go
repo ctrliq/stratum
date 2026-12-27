@@ -5,6 +5,7 @@ import (
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/runtime"
 	"github.com/ctrliq/stratum/internal/selinux"
+	"github.com/ctrliq/stratum/internal/version"
 )
 
 // The layout paths the preview names as fixed items. They are the same paths
@@ -38,7 +39,7 @@ const (
 // preview cannot vouch for is one the run could leave in place, so it is
 // reported, never dropped.
 type PreviewItem struct {
-	Kind    string `json:"kind" jsonschema:"what the effect is: netns, cilium, cgroups, legacy-kubelet, local-path-dir, legacy-containerd-config, firewalld-source, firewalld-interface, selinux-contexts or apparmor-runc-profile"`
+	Kind    string `json:"kind" jsonschema:"what the effect is: netns, cilium, cgroups, legacy-kubelet, local-path-dir, registry-config, cni-config, legacy-containerd-config, firewalld-source, firewalld-interface, selinux-contexts or apparmor-runc-profile"`
 	Path    string `json:"path,omitempty" jsonschema:"the path, CIDR or interface the effect touches; empty for an effect with none, such as the registered SELinux contexts"`
 	Detail  string `json:"detail" jsonschema:"what the effect is and why an uninstall touches it, rendered as-is by both the CLI dry run and this tool"`
 	Unknown string `json:"unknown,omitempty" jsonschema:"the probe error, when the probe that should have answered could not; the effect would be left in place"`
@@ -94,13 +95,15 @@ func Preview() PreviewReport {
 		report.Items = append(report.Items, PreviewItem{Kind: kind, Path: path, Detail: detail, Unknown: unknown})
 	}
 
-	// The five fixed layout items: the datapath teardown always runs, so the
+	// The seven fixed layout items: the datapath teardown always runs, so the
 	// preview always says so.
 	add("netns", netnsDir, "the CNI network namespace mounts under it, detached by the datapath teardown", "")
 	add("cilium", ciliumRunDir, "Cilium's run directory, with its links, iptables chains and BPF pins", "")
 	add("cgroups", cgroupRoot, "the kubepods cgroups under it", "")
 	add("legacy-kubelet", legacyKubeletDir, "the legacy kubelet directory, stripped of Stratum's kubelet's stale sockets and its CA-signed certificate pairs, and removed only once nothing else is left in it; another kubelet's state there is kept", "")
 	add("local-path-dir", selinux.LocalPathDir, localPathPreviewDetail, "")
+	add("registry-config", version.CertsDir, registryPreviewDetail, "")
+	add("cni-config", host.CNIDir, cniPreviewDetail, "")
 
 	// The host-dependent conditionals, exactly as the probes answered.
 	if PreviewProbes.LegacyHostConfig == nil {

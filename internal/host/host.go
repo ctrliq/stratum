@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -230,6 +229,9 @@ var (
 	KubeletDir = "/var/lib/kubelet"
 )
 
+// CiliumCNIConf is the file the Cilium agent writes in CNIDir.
+const CiliumCNIConf = "05-cilium.conflist"
+
 // Footprint returns the paths bring-up writes outside stratum's three roots:
 // the modules-load file, both sysctl files (the CIS one under --cis) and the
 // drop-in of every other registered profile that declares sysctls, the CNI
@@ -238,9 +240,9 @@ var (
 // and modules-load files among them — are named through their variables and
 // the /etc and /var drop-ins through the declarations above, so each path has
 // one home. Uninstall covers every path of this set —
-// the delete targets named from it, except the kubelet dir, which the
-// teardown's removeLegacyKubeletDir removes under its keep-foreign-state
-// contract instead of the plain delete loop — which is why the set is exactly
+// the delete targets named from it, except the kubelet dir, certs.d and the
+// CNI dir, which can hold files that are not Stratum's and lose only its own
+// (removeLegacyKubeletDir, removeSharedConfig) — which is why the set is exactly
 // bring-up's: a missing entry leaves a written path undeclared (and
 // unremoved); an extra one makes uninstall delete a path bring-up does not
 // own. /opt/local-path-provisioner is deliberately absent: SELinux only
@@ -363,15 +365,15 @@ func ensurePrivateDir(d string) error {
 func EnsureBPFFS() {
 	const bpf = "/sys/fs/bpf"
 	if b, err := os.ReadFile("/proc/mounts"); err == nil && strings.Contains(string(b), " "+bpf+" bpf ") {
-		_ = exec.Command("mount", "--make-shared", bpf).Run()
+		_ = hostCmd("mount", "--make-shared", bpf).Run()
 		return
 	}
 	_ = os.MkdirAll(bpf, 0o755)
-	if err := exec.Command("mount", "-t", "bpf", "bpf", bpf).Run(); err != nil {
+	if err := hostCmd("mount", "-t", "bpf", "bpf", bpf).Run(); err != nil {
 		fmt.Printf("  WARN: could not mount bpffs at %s: %v (Cilium needs it)\n", bpf, err)
 		return
 	}
-	_ = exec.Command("mount", "--make-shared", bpf).Run()
+	_ = hostCmd("mount", "--make-shared", bpf).Run()
 }
 
 // procMountinfo is where the kernel describes the mounts and their
@@ -382,7 +384,7 @@ var procMountinfo = "/proc/self/mountinfo"
 // carries mount's own words rather than a bare "exit status 1". A var so a
 // test can stand in for the binary.
 var runMount = func(args ...string) (string, error) {
-	out, err := exec.Command("mount", args...).CombinedOutput()
+	out, err := hostCmd("mount", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -544,7 +546,7 @@ func readSysctlInt(key string) (int, bool) {
 // carries sysctl's own words rather than a bare "exit status 1". A var so a
 // test can stand in for the binary.
 var runSysctl = func(args ...string) (string, error) {
-	out, err := exec.Command("sysctl", args...).CombinedOutput()
+	out, err := hostCmd("sysctl", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -626,7 +628,7 @@ func Prereqs(o PrereqOptions) error {
 	EnsureBPFFS()
 	EnsureRootShared()
 	for _, m := range []string{"overlay", "br_netfilter"} {
-		_ = exec.Command("modprobe", m).Run()
+		_ = runModprobe(m)
 	}
 	// Persist the module list: without it br_netfilter/overlay are gone after a
 	// reboot and pod networking silently breaks. All three writes here are
@@ -663,6 +665,6 @@ func Prereqs(o PrereqOptions) error {
 	if err := apparmor.Ensure(os.Stdout); err != nil {
 		return err
 	}
-	_ = exec.Command("swapoff", "-a").Run()
+	_ = hostCmd("swapoff", "-a").Run()
 	return nil
 }

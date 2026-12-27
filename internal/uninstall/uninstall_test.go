@@ -467,6 +467,7 @@ func TestTargetsOutsideEveryRootAreListed(t *testing.T) {
 		// is tmpfs a reboot clears.
 		version.StartLockPath:           "the node-start exclusion lock; pkg/cli's TestStartLockSurvivesUninstall pins it outside every uninstall target so a live `stratum up` stays excluded during a wipe — a runtime transient, not node state",
 		version.NodeUpgradeLockPath:     "the node-upgrade exclusion lock, derived beside the start lock for the same reason; a runtime transient, not node state",
+		version.CertsDir:                "removeSharedConfig removes the entries stratum generated and keeps the host's own",
 		version.RuntimeHandlersLockPath: "the runtime-handlers lock, derived beside the start lock; a holder waiting on it stays serialised during a wipe — a runtime transient, not node state",
 	}
 	for _, name := range parsed {
@@ -486,14 +487,16 @@ func TestTargetsOutsideEveryRootAreListed(t *testing.T) {
 
 	// footprintKept excuses host.Footprint() paths outside every root that
 	// uninstall deliberately does not target, each carrying the reason it was
-	// decided. The kubelet dir is the one: the datapath teardown's
+	// decided. For the kubelet dir, the datapath teardown's
 	// removeLegacyKubeletDir is the directory's only remover, keeping whatever
 	// is not Stratum's kubelet's (its stale sockets and stratum-CA-signed cert
 	// pairs go), so a co-hosted kubelet's state survives the wipe — a plain
 	// delete target would os.RemoveAll the directory right after that teardown
 	// promised to keep it (mirrored in host_test's footprint coupling).
 	footprintKept := map[string]string{
-		host.KubeletDir: "not a delete target: removeLegacyKubeletDir is the directory's only remover, and it keeps whatever is not Stratum's kubelet's",
+		version.CertsDir: "not a delete target: removeSharedConfig removes the entries stratum generated and keeps the host's own",
+		host.CNIDir:      "not a delete target: removeSharedConfig removes Cilium's file and keeps the host's own",
+		host.KubeletDir:  "not a delete target: removeLegacyKubeletDir is the directory's only remover, and it keeps whatever is not Stratum's kubelet's",
 	}
 	for _, p := range host.Footprint() {
 		if covered(p) {
@@ -1357,8 +1360,6 @@ func TestTargetsKeepEveryPathUninstallRemovesToday(t *testing.T) {
 		"/var/lib/stratum",
 		"/etc/stratum",
 		"/run/stratum",
-		"/etc/cni/net.d",
-		"/etc/containerd/certs.d",
 		"/etc/containerd/conf.d/stratum-registry.toml",
 		"/etc/sysctl.d/99-stratum.conf",
 		"/etc/sysctl.d/99-stratum-cis.conf",
@@ -1387,7 +1388,7 @@ func TestTargetsFollowSetRoots(t *testing.T) {
 	t.Cleanup(func() { version.SetRoots(data, conf, run) })
 	root := t.TempDir()
 	version.SetRoots(filepath.Join(root, "data"), filepath.Join(root, "conf"), filepath.Join(root, "run"))
-	for _, p := range []string{version.DataDir, version.ConfDir, version.RunDir, version.CertsDir, version.ContainerdConfD, version.AuditLogDir} {
+	for _, p := range []string{version.DataDir, version.ConfDir, version.RunDir, version.ContainerdConfD, version.AuditLogDir} {
 		if !slices.Contains(Targets(), p) {
 			t.Errorf("Targets() missing redirected path %q", p)
 		}
@@ -1498,13 +1499,15 @@ func TestPreviewEnumeratesTargetsAndConditionals(t *testing.T) {
 		t.Errorf("Preview.Targets = %q, want Targets() unchanged so both previews delete exactly what the runner deletes", p.Targets)
 	}
 
-	// The four layout items the dry run names today are unconditional: the
+	// The layout items the dry run names are unconditional: the
 	// datapath teardown always runs, so the preview always says so.
 	for _, want := range []struct{ kind, path string }{
 		{"netns", "/run/netns"},
 		{"cilium", "/run/cilium"},
 		{"cgroups", "/sys/fs/cgroup"},
 		{"legacy-kubelet", "/var/lib/kubelet"},
+		{"registry-config", "/etc/containerd/certs.d"},
+		{"cni-config", "/etc/cni/net.d"},
 	} {
 		got := previewItemsByKind(p.Items, want.kind)
 		if len(got) != 1 || got[0].Path != want.path {
@@ -1594,7 +1597,7 @@ func TestPreviewKeepsTheFixedItemsOnAPlainHost(t *testing.T) {
 		kinds = append(kinds, it.Kind)
 	}
 	slices.Sort(kinds)
-	want := []string{"cgroups", "cilium", "legacy-kubelet", "local-path-dir", "netns"}
+	want := []string{"cgroups", "cilium", "cni-config", "legacy-kubelet", "local-path-dir", "netns", "registry-config"}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("Preview() item kinds = %q, want exactly the fixed %q", kinds, want)
 	}
@@ -2011,14 +2014,18 @@ func TestRunOwnsTheProductionHostEffects(t *testing.T) {
 		switch {
 		case key.Name == "localPathDir" && pkg.Name == "selinux" && sel.Sel.Name == "LocalPathDir":
 			wired[key.Name] = true
+		case key.Name == "certsDir" && pkg.Name == "version" && sel.Sel.Name == "CertsDir":
+			wired[key.Name] = true
+		case key.Name == "cniDir" && pkg.Name == "host" && sel.Sel.Name == "CNIDir":
+			wired[key.Name] = true
 		case key.Name == "removeEmptyDir" && pkg.Name == "syscall" && sel.Sel.Name == "Rmdir":
 			wired[key.Name] = true
 		}
 		return true
 	})
-	for _, name := range []string{"localPathDir", "removeEmptyDir"} {
+	for _, name := range []string{"localPathDir", "certsDir", "cniDir", "removeEmptyDir"} {
 		if !wired[name] {
-			t.Errorf("RunWithOptions does not wire %s into its hostEffects value; without the path the run skips the local-path directory, and without syscall.Rmdir it fails as an unset effect", name)
+			t.Errorf("RunWithOptions does not wire %s into its hostEffects value; without a path the run skips that directory, and without syscall.Rmdir it fails as an unset effect", name)
 		}
 	}
 

@@ -133,22 +133,38 @@ func TestChooseCoreDNSUpstream(t *testing.T) {
 		"a loopback resolved file": {"nameserver 127.0.0.1\nnameserver ::1\n", "127.0.0.1 from SYSTEMD: loopback; ::1 from SYSTEMD: loopback"},
 		"an empty-of-servers file": {"search corp.example\n", ""},
 	} {
-		t.Run("a loopback-only node with "+name+" falls back to the public pair", func(t *testing.T) {
+		t.Run("a loopback-only node with "+name+" gets no upstream", func(t *testing.T) {
 			r := choose(t, stub, tc.systemd)
-			if got, _ := readUpstream(t); got != "nameserver 8.8.8.8\nnameserver 1.1.1.1\noptions edns0 trust-ad\nsearch ec2.internal corp.example\n" {
-				t.Errorf("upstream = %q: the public pair, and the node's search and options but not its loopback nameserver", got)
+			if got, ok := readUpstream(t); ok {
+				t.Errorf("upstream = %q, want none: nobody chose a resolver for this node", got)
 			}
 			left := "; left out 127.0.0.53 from HOST: loopback"
 			if tc.left != "" {
 				left += "; " + tc.left
 			}
 			want := sub("  WARN: neither HOST nor SYSTEMD names a nameserver a pod can reach" + left +
-				". CoreDNS forwards names outside the cluster through 8.8.8.8 and 1.1.1.1, which cannot see private or site DNS: give the node a nameserver pods can reach and restart stratum\n")
+				". CoreDNS pods on this node do not resolve names outside the cluster: give the node a nameserver pods can reach, restart stratum and delete those pods\n")
 			if r != want {
 				t.Errorf("report = %q, want %q", r, want)
 			}
 		})
 	}
+
+	t.Run("an earlier release's public pair is removed", func(t *testing.T) {
+		setup(stub, "")
+		if err := os.MkdirAll(version.CoreDNSUpstreamDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(CoreDNSUpstream(), []byte("nameserver 8.8.8.8\nnameserver 1.1.1.1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := chooseCoreDNSUpstream(false, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := readUpstream(t); ok {
+			t.Errorf("upstream = %q survived; CoreDNS would go on forwarding to it", got)
+		}
+	})
 
 	t.Run("an IPv6-only resolver is used only where pods have IPv6", func(t *testing.T) {
 		const v6 = "nameserver 2001:db8::53\nsearch corp.example\n"
@@ -248,7 +264,7 @@ func TestWriteCoreDNSUpstream(t *testing.T) {
 	}
 	out, _ := io.ReadAll(r)
 	if strings.Count(string(out), "WARN:") != 1 || !strings.HasPrefix(string(out), "  WARN: neither "+hostResolvConf) {
-		t.Errorf("a loopback-only node printed %q, want the fallback WARN once", out)
+		t.Errorf("a loopback-only node printed %q, want the WARN once", out)
 	}
 	if _, err := os.Stat(legacy); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the legacy kubelet resolv.conf at %s survived: stat err = %v", legacy, err)

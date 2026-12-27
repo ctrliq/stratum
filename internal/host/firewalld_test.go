@@ -28,6 +28,7 @@ type fakeFirewalld struct {
 	failZoneQuery           string // scope name -> --get-zone-of-source fails there
 	offlineMissing          bool
 	defaultZone             string
+	before20                bool // its zone listing has no ingress-priority
 	calls                   []string
 	reloads                 int
 }
@@ -90,6 +91,8 @@ func (f *fakeFirewalld) run(bin string, args ...string) (string, int) {
 	var zone string
 	for _, a := range args {
 		switch {
+		case a == "--list-all-zones":
+			return f.listZones(ifaceCfg), 0
 		case a == "--reload":
 			f.reloads++
 			return "success", 0
@@ -151,6 +154,29 @@ func (f *fakeFirewalld) run(bin string, args ...string) (string, int) {
 		}
 	}
 	return "unknown", 2
+}
+
+func (f *fakeFirewalld) listZones(ifaces map[string]string) string {
+	names := []string{"public", firewalldZone, f.defaultZone}
+	for _, z := range ifaces {
+		names = append(names, z)
+	}
+	slices.Sort(names)
+	var b strings.Builder
+	for _, name := range slices.Compact(names) {
+		var bound []string
+		for iface, z := range ifaces {
+			if z == name {
+				bound = append(bound, iface)
+			}
+		}
+		block := zoneText(name, "default", strings.Join(bound, " "), "", "", "", "")
+		if !f.before20 {
+			block = strings.Replace(block, "  icmp-block-inversion:", "  ingress-priority: 0\n  egress-priority: 0\n  icmp-block-inversion:", 1)
+		}
+		b.WriteString(block + "\n")
+	}
+	return b.String()
 }
 
 func (f *fakeFirewalld) added() int {

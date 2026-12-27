@@ -61,9 +61,8 @@ assert_contains "the worker joined on the default 10.96.0.10 cluster DNS address
 resolv_conf() { on cp2 "grep '^resolvConf:' $ROOT/config/kubelet.conf" 2>/dev/null || true; }
 upstream() { on cp2 "cat $ROOT/dns/resolv.conf" 2>/dev/null || echo absent; }
 assert_eq "the joined worker's kubelet keeps the node's resolv.conf" "" "$(resolv_conf)"
-assert_contains "docker's 127.0.0.11 is the pod's own loopback: CoreDNS there gets the public fallback" \
-  "nameserver 8.8.8.8" "$(upstream)"
-assert_eq "the join chose once: one fallback warning" 1 \
+assert_eq "docker's 127.0.0.11 is the pod's own loopback: CoreDNS there gets no upstream" "absent" "$(upstream)"
+assert_eq "the join chose once: one warning" 1 \
   "$(on cp2 "grep -c 'WARN: neither /etc/resolv.conf' /tmp/stratum.log" || true)"
 
 # A restart, as a machine reboot or an upgrade would give it.

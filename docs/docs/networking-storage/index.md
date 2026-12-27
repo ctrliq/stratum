@@ -118,11 +118,12 @@ forward through:
 | `/etc/resolv.conf` names only nameservers a pod can reach | the node's `/etc/resolv.conf`, as the kubelet hands it to the pod |
 | `/etc/resolv.conf` names none a pod can reach, and `/run/systemd/resolve/resolv.conf` names only reachable ones (systemd-resolved's `127.0.0.53` stub) | a copy of `/run/systemd/resolve/resolv.conf` |
 | the first of those two files that names a reachable nameserver also names unreachable ones | a copy with only the reachable nameservers |
-| neither file names a nameserver a pod can reach | `8.8.8.8` and `1.1.1.1` |
+| neither file names a nameserver a pod can reach | nothing: names outside the cluster do not resolve there, and names inside it still do |
 
-For every row but the first, Stratum writes the copy to
+For the two rows in the middle, Stratum writes the copy to
 `/var/lib/stratum/dns/resolv.conf`, which the CoreDNS pod mounts. For the first
-row, it removes that file. A CoreDNS pod on a node that has not written the
+and the last row, it removes that file. Stratum never picks a public resolver.
+To use one, name it in the node's `/etc/resolv.conf`. A CoreDNS pod on a node that has not written the
 file, such as a node not yet upgraded in a rolling upgrade, makes the same
 choice itself when it starts, by the same rows.
 

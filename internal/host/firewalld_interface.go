@@ -14,8 +14,8 @@ import (
 // Cilium names the host end of each pod veth lxcXXXXXX. firewalld accepts a
 // trailing + as an interface-prefix wildcard on both nftables and iptables.
 // Unlike a pod-CIDR source binding, this cannot admit traffic from a physical
-// NIC merely because its source address was spoofed. The more-specific LXC
-// bridge prefix must be pinned outside trusted before this binding is added.
+// NIC merely because its source address was spoofed. The LXC bridge prefix
+// must be bound outside trusted before this binding is added.
 const (
 	ciliumPodInterface = "lxc+"
 	lxcBridgeInterface = "lxcbr+"
@@ -101,12 +101,14 @@ func trustCiliumInterface() {
 		return
 	}
 	// Checked on every start, so LXC installed after the cluster is caught at
-	// the next one. The standard lxcbr prefix is handled by the more-specific
-	// firewalld zone binding; other bridge and physical interfaces fail closed.
+	// the next one. An lxcbr bridge has a zone binding of its own, which must
+	// win; other bridge and physical interfaces fail closed.
 	odd, err := lxcLookalikes()
-	var unsafe []string
+	var bridges, unsafe []string
 	for _, name := range odd {
-		if !strings.HasPrefix(name, "lxcbr") {
+		if strings.HasPrefix(name, "lxcbr") {
+			bridges = append(bridges, name)
+		} else {
 			unsafe = append(unsafe, name)
 		}
 	}
@@ -122,6 +124,12 @@ func trustCiliumInterface() {
 		return
 	}
 	if !excludeLXCBridge() {
+		revokeOwnedPodWildcard(r)
+		return
+	}
+	if err := bridgesStayUntrusted(bridges); err != nil {
+		fmt.Printf("  WARN: firewalld: %v; did not add pod trust, so pods may not reach this node.\n"+
+			"  Remove the LXC bridge, or use firewalld 2.0 or later with a default zone whose name sorts before %q.\n", err, firewalldZone)
 		revokeOwnedPodWildcard(r)
 		return
 	}
@@ -166,9 +174,40 @@ func trustCiliumInterface() {
 	}
 }
 
-// Firewalld orders longer interface prefixes before shorter ones. Pin the
-// standard LXC bridge prefix to the host's existing default zone so lxcbr0
-// cannot inherit the lxc+ trusted binding. A failure prevents pod trust.
+// bridgesStayUntrusted reports an error unless firewalld keeps every LXC
+// bridge on this host out of the trusted zone once lxc+ is bound to it. The
+// longer lxcbr+ prefix does not win by itself: which binding applies follows
+// from zonesOfInterface, and before firewalld 2.0 it cannot be told.
+func bridgesStayUntrusted(bridges []string) error {
+	if len(bridges) == 0 {
+		return nil
+	}
+	for _, s := range scopes {
+		out, code := firewallCmd(s.args("--list-all-zones")...)
+		if code != 0 {
+			return fmt.Errorf("cannot check which zone %s would get (%s): %s (exit %d)", strings.Join(bridges, ", "), s.name, out, code)
+		}
+		zones, err := parseFirewalldZones(out)
+		if err != nil {
+			return fmt.Errorf("cannot check which zone %s would get (%s): %w", strings.Join(bridges, ", "), s.name, err)
+		}
+		i := slices.IndexFunc(zones, func(z zoneBlock) bool { return z.name == firewalldZone })
+		if i < 0 {
+			return fmt.Errorf("firewalld lists no zone %q (%s)", firewalldZone, s.name)
+		}
+		zones[i].interfaces = append(zones[i].interfaces, ciliumPodInterface)
+		for _, bridge := range bridges {
+			if got := zonesOfInterface(zones, bridge); len(got) != 1 || got[0].name == firewalldZone {
+				return fmt.Errorf("%s would also put the LXC bridge %s in the %s zone (%s)", ciliumPodInterface, bridge, firewalldZone, s.name)
+			}
+		}
+	}
+	return nil
+}
+
+// Bind the standard LXC bridge prefix to the host's default zone, so that
+// lxcbr0 has a zone of its own beside the lxc+ trusted binding. A failure
+// prevents pod trust; bridgesStayUntrusted checks that the binding wins.
 func excludeLXCBridge() bool {
 	defaultZone, code := firewallCmd("--get-default-zone")
 	if code != 0 || defaultZone == "" || defaultZone == firewalldZone {

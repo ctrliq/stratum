@@ -45,7 +45,7 @@ wait_for "CoreDNS available" 180 sh -c \
 
 UPSTREAM=$ROOT/dns/resolv.conf
 corefile=$($K -n kube-system get cm coredns -o jsonpath='{.data.Corefile}')
-assert_contains "Corefile forwards through the init container's copy" "forward . /etc/coredns-upstream/resolv.conf" "$corefile"
+assert_contains "Corefile imports the init container's forward block" "import /etc/coredns-upstream/*.conf" "$corefile"
 no_resolv_conf() { assert_eq "$1: kubelet.conf names no resolvConf" "" "$(grep '^resolvConf:' "$ROOT/config/kubelet.conf" || true)"; }
 no_resolv_conf "a node with reachable nameservers"
 assert_eq "…and writes no CoreDNS upstream" "absent" "$([[ -e $UPSTREAM ]] && echo present || echo absent)"
@@ -72,7 +72,7 @@ recreate_coredns() {
 coredns_upstream() {
   local p f out=""
   for p in $(pgrep coredns || true); do
-    f=/proc/$p/root/etc/coredns-upstream/resolv.conf
+    f=/proc/$p/root/etc/coredns-upstream/nameservers
     if [[ -r $f ]]; then out=$(cat "$f"); fi
   done
   if [[ -z $out ]]; then
@@ -84,14 +84,34 @@ coredns_upstream() {
 stop_cluster
 printf 'search site.stratum.test\nnameserver 127.0.0.53\noptions edns0\n' >/etc/resolv.conf
 start_cluster
-FALLBACK=$(printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\nsearch site.stratum.test\noptions edns0')
-assert_eq "a loopback-only node's CoreDNS upstream is the public pair, with the node's search and options" \
-  "$FALLBACK" "$(cat "$UPSTREAM" 2>/dev/null || true)"
+assert_eq "a loopback-only node gets no CoreDNS upstream" "absent" "$([[ -e $UPSTREAM ]] && echo present || echo absent)"
 no_resolv_conf "a loopback-only node"
-assert_eq "the fallback is warned about once, naming what was left out" 1 \
+assert_eq "it is warned about once, naming what was left out" 1 \
   "$(grep -c "WARN: neither /etc/resolv.conf nor /run/systemd/resolve/resolv.conf names a nameserver a pod can reach; left out 127.0.0.53 from /etc/resolv.conf: loopback" /tmp/stratum.log || true)"
 recreate_coredns
-assert_eq "a recreated CoreDNS pod forwards through the fallback" "$FALLBACK" "$(coredns_upstream)"
+coredns_files() {
+  local p pids
+  pids=$(pgrep coredns) || return 1
+  for p in $pids; do ls "/proc/$p/root/etc/coredns-upstream"; done
+}
+if files=$(coredns_files); then
+  assert_eq "a recreated CoreDNS pod runs with nothing to forward through" "" "$files"
+else
+  fail "no coredns process to read the upstream of"
+fi
+out=$(probe_site probe-site-none)
+assert_contains "…cluster names still resolve" "CLUSTER-OK" "$out"
+assert_eq "…and $SITE_NAME does not" "" "$(grep -F "$SITE_ADDR" <<<"$out" || true)"
+# What an earlier release wrote on such a node.
+mkdir -p "$(dirname "$UPSTREAM")"
+printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\nsearch site.stratum.test\n' >"$UPSTREAM"
+recreate_coredns
+if files=$(coredns_files); then
+  assert_eq "an earlier release's public pair is not forwarded through" "" "$files"
+else
+  fail "no coredns process to read the upstream of"
+fi
+rm -f "$UPSTREAM"
 # Every pod but CoreDNS keeps the node's resolvers, loopback included.
 $K run probe-hostnet --image="$BB" --restart=Never \
   --overrides='{"apiVersion":"v1","spec":{"hostNetwork":true,"dnsPolicy":"Default"}}' \
@@ -99,7 +119,7 @@ $K run probe-hostnet --image="$BB" --restart=Never \
 wait_for "probe-hostnet completed" 120 sh -c "$K get pod probe-hostnet -o jsonpath='{.status.phase}' | grep -qx Succeeded"
 hostnet=$($K logs probe-hostnet)
 assert_contains "a host-network pod with dnsPolicy Default keeps the node's loopback resolver" "nameserver 127.0.0.53" "$hostnet"
-assert_eq "…and is handed no public fallback" "" "$(grep -E '8\.8\.8\.8|1\.1\.1\.1' <<<"$hostnet" || true)"
+assert_eq "…and is handed no public resolver" "" "$(grep -E '8\.8\.8\.8|1\.1\.1\.1' <<<"$hostnet" || true)"
 
 stop_cluster
 printf 'nameserver 127.0.0.53\nnameserver %s\nsearch site.stratum.test\n' "$NODE_ADDR" >/etc/resolv.conf
