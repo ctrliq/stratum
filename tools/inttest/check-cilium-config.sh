@@ -2,7 +2,8 @@
 #
 # spec.network.cilium end to end on a single node: the settings reach the
 # applied cilium-config and the running agent, a change to them restarts the
-# agents, turning on the BGP control plane installs its CRDs, and the settings
+# agents, turning on the BGP control plane installs its CRDs, the metrics ports
+# are closed until the metrics setting opens them, and the settings
 # come back after a hand edit is overwritten by the operator's re-apply and
 # across a `stratum up` restart.
 #
@@ -68,8 +69,8 @@ else
   pass "the agent left out the interface the device list does not name"
 fi
 
-# The agent serves its metrics on the node IP, where an external collector
-# scrapes them.
+# Metrics have no authentication, so nothing serves them until the metrics
+# setting asks for them, on the node IP, where an external collector scrapes them.
 node_ip=$($K get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
 agent_metrics() {
   python3 -c 'import sys, urllib.request
@@ -78,11 +79,17 @@ sys.stdout.write(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())
 # grep reads the whole response: -q would close the pipe on the first match and,
 # under pipefail, turn the writer's broken pipe into a failure.
 serves_agent_metrics() { agent_metrics 2>/dev/null | grep '^cilium_' >/dev/null; }
-if wait_for "the agent serves metrics on the node IP" 120 serves_agent_metrics; then
-  pass "the agent serves cilium_ metrics on $node_ip:9962"
-else
-  fail "no cilium_ metric from http://$node_ip:9962/metrics: $(agent_metrics 2>&1 | tail -n 3)"
-fi
+port_open() { (exec 3<>"/dev/tcp/$node_ip/$1") 2>/dev/null; }
+envoy_ready() {
+  [[ $($K -n kube-system get ds cilium-envoy -o jsonpath='{.status.numberReady}' 2>/dev/null) == 1 ]]
+}
+wait_for "cilium-envoy Ready" 300 envoy_ready
+wait_for "the cilium-operator Available" 300 sh -c "$K -n kube-system wait deploy/cilium-operator --for=condition=Available --timeout=5s"
+for port in 9962 9963 9964; do
+  if port_open "$port"; then fail "$port/tcp is open on $node_ip with metrics off"
+  else pass "$port/tcp is closed on $node_ip with metrics off"
+  fi
+done
 
 # A hand edit is overwritten: the operator applies the rendered manifest
 # again, and a restarted operator re-applies everything at once.
@@ -94,10 +101,11 @@ else
   fail "cilium-config mtu is $(cm_key mtu) after the operator's re-apply, not 1400"
 fi
 
-# Turning on the BGP control plane changes the settings: the agents roll
-# onto it and the operator installs the BGP CRDs.
+# Turning on the BGP control plane and the metrics changes the settings: the
+# agents roll onto them and the operator installs the BGP CRDs.
 before=$(agent_uid)
 write_config "      bgpControlPlane: true
+      metrics: true
 "
 stop_cluster
 start_cluster --config "$CFG"
@@ -117,6 +125,16 @@ if wait_for "the agent can read BGP peer auth Secrets" 120 agent_reads_secrets y
 else
   fail "the cilium ServiceAccount cannot get Secrets in kube-system with bgpControlPlane: true"
 fi
+if wait_for "the agent serves metrics on the node IP" 120 serves_agent_metrics; then
+  pass "the agent serves cilium_ metrics on $node_ip:9962"
+else
+  fail "no cilium_ metric from http://$node_ip:9962/metrics: $(agent_metrics 2>&1 | tail -n 3)"
+fi
+for port in 9963 9964; do
+  if wait_for "$port/tcp to open" 300 port_open "$port"; then pass "$port/tcp is open on $node_ip with metrics on"
+  else fail "$port/tcp is closed on $node_ip with metrics on"
+  fi
+done
 assert_eq "BGP secrets namespace" "kube-system" "$(cm_key bgp-secrets-namespace)"
 assert_eq "MTU kept across the restart" "1400" "$(cm_key mtu)"
 assert_eq "devices kept across the restart" "eth0" "$(cm_key devices)"

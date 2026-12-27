@@ -13,7 +13,7 @@ import (
 
 // CiliumSettings are the cluster's Cilium options from spec.network.cilium.
 // The zero value is the shipped configuration: VXLAN tunnel, auto-detected
-// devices, Cilium's own MTU, no BGP control plane.
+// devices, Cilium's own MTU, no BGP control plane, no metrics listeners.
 type CiliumSettings struct {
 	MTU                   int      `json:"mtu,omitempty"`
 	Devices               []string `json:"devices,omitempty"`
@@ -22,12 +22,13 @@ type CiliumSettings struct {
 	IPv4NativeRoutingCIDR string   `json:"ipv4NativeRoutingCIDR,omitempty"`
 	IPv6NativeRoutingCIDR string   `json:"ipv6NativeRoutingCIDR,omitempty"`
 	AutoDirectNodeRoutes  bool     `json:"autoDirectNodeRoutes,omitempty"`
+	Metrics               bool     `json:"metrics,omitempty"`
 }
 
 // IsDefault reports whether s is the shipped configuration.
 func (s CiliumSettings) IsDefault() bool {
 	return s.MTU == 0 && len(s.Devices) == 0 && !s.BGPControlPlane && !s.NativeRouting &&
-		s.IPv4NativeRoutingCIDR == "" && s.IPv6NativeRoutingCIDR == "" && !s.AutoDirectNodeRoutes
+		s.IPv4NativeRoutingCIDR == "" && s.IPv6NativeRoutingCIDR == "" && !s.AutoDirectNodeRoutes && !s.Metrics
 }
 
 // Encode is s in the one form two control planes compare: they agree on the
@@ -147,7 +148,8 @@ func appendCiliumBGPSecretsRBAC(m []byte, bgp bool) []byte {
 	return append(bytes.TrimRight(m, "\n"), []byte("\n"+ciliumBGPSecretsRBAC(rules))...)
 }
 
-// applyCiliumSettings writes s into the cilium-config ConfigMap. The shipped
+// applyCiliumSettings writes s into the cilium-config ConfigMap, apart from
+// Metrics, which picks the manifest (RenderCilium). The shipped
 // configuration leaves the manifest untouched. Anything else also replaces the
 // configmap checksum on the agent and operator pod templates, so a change to
 // the settings rolls both: each reads cilium-config only when it starts.

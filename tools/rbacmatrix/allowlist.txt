@@ -5,6 +5,7 @@
 # one. Its message prints the new entry: update it only after checking each change against the page.
 # Format: <path> <count> <fingerprint> <reason>
 internal/addons/cilium_settings.go 2 6193e119ceac the BGP Role and RoleBinding, rendered with RenderCilium
+internal/addons/manifests/cilium-kpr-true-metrics.yaml 27 de333fc45cf6 the same RBAC, rendered with RenderCilium when metrics are on
 internal/addons/manifests/cilium-kpr-true.yaml 27 de333fc45cf6 Cilium's RBAC, rendered with RenderCilium
 internal/addons/manifests/coredns.yaml 5 56745ed1b18f CoreDNS's RBAC, rendered with RenderCoreDNS
 internal/addons/manifests/dashboard-tokens.yaml 8 e6e4883e2e1f the dashboard token accounts, rendered with RenderDashboard

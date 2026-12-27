@@ -230,20 +230,22 @@ These listeners answer on every interface that no firewall filters:
 | 6443/tcp | kube-apiserver | control planes |
 | 10250/tcp | kubelet | all |
 | 9448/tcp | Stratum operator admission webhook | control planes |
-| 9962/tcp | Cilium agent metrics | all |
-| 9963/tcp | cilium-operator metrics | wherever the operator pod runs (any node) |
-| 9964/tcp | cilium-envoy metrics | all |
+| 9962/tcp | Cilium agent metrics | all, with `spec.network.cilium.metrics: true` |
+| 9963/tcp | cilium-operator metrics | wherever the operator pod runs (any node), with the same setting |
+| 9964/tcp | cilium-envoy metrics | all, with the same setting |
 | 8472/udp | Cilium VXLAN | all |
 | 30443/tcp | the dashboard's NodePort (`spec.dashboard.nodePort`). Cilium answers it before netfilter, so firewalld does not filter it | all, while the dashboard is on |
 
 etcd listens on `127.0.0.1` and the node IP only, so it is reachable wherever
 the node IP is.
 
-The three Cilium metrics ports serve Prometheus metrics over plain HTTP, with no
-authentication. Nothing in Stratum connects to them, so they are not in
+The three Cilium metrics ports are closed by default. With `metrics: true` in
+[Cilium settings](../networking-storage/index.md#cilium-settings), they serve
+Prometheus metrics over plain HTTP, with no authentication, on every address of
+the node. Nothing in Stratum connects to them, so they are not in
 [Ports between nodes](#ports-between-nodes) and the firewalld check does not
 look for them. Only a metrics collector has to reach them, on the IP of each
-node it scrapes. If you run one, open `9962/tcp`, `9963/tcp` and `9964/tcp` to
+node it scrapes. If you run one, turn the metrics on and open `9962/tcp`, `9963/tcp` and `9964/tcp` to
 the collector and to nothing else.
 
 To admit each of these from only the networks that need it, see
@@ -552,11 +554,12 @@ Each listener, and who has to reach it:
 | 2379-2380/tcp | etcd, on control planes | the other control planes | `stratum` |
 | 9448/tcp | Stratum operator admission webhook, on control planes | the API server of any control plane | `stratum` |
 | 8472/udp, 4240/tcp, ICMP echo | Cilium VXLAN and health checks, on every node | every node | `stratum` |
-| 9962/tcp, 9963/tcp, 9964/tcp | Cilium agent, operator and Envoy metrics | a metrics collector outside the cluster, if you run one | `stratum-mgmt` |
+| 9962/tcp, 9963/tcp, 9964/tcp | Cilium agent, operator and Envoy metrics, when `spec.network.cilium.metrics` is on | a metrics collector outside the cluster, if you run one | `stratum-mgmt` |
 
 The first five rows are the [ports between nodes](#ports-between-nodes), and
 the `stratum` zone of the tested configuration admits them from the node
-subnet. Nothing in Stratum connects to the Cilium metrics ports. They serve
+subnet. Nothing in Stratum connects to the Cilium metrics ports, and they are
+closed unless you set `spec.network.cilium.metrics: true`. They then serve
 Prometheus metrics over plain HTTP with no authentication, to any address
 that can reach them: `9962/tcp` and `9964/tcp` on every node, and `9963/tcp`
 on the node that runs the cilium-operator pod. A collector that runs as a pod
@@ -593,8 +596,8 @@ has no API server, so leave `6443/tcp` out of step 2 there.
     # firewall-cmd --permanent --zone=stratum-mgmt --add-service=ssh
     ```
 
-    Leave the `9962-9964/tcp` line out when no collector on that network
-    scrapes Cilium. As with the `stratum` zone, a connection from the
+    Leave the `9962-9964/tcp` line out when Cilium's metrics are off, as they
+    are by default, or no collector on that network scrapes them. As with the `stratum` zone, a connection from the
     management network is matched against this zone only. Add any other port
     you use from that network: a collector that also scrapes the kubelet
     needs `10250/tcp`. Leave `ssh` out if you do not log in from it.
@@ -677,7 +680,8 @@ has no API server, so leave `6443/tcp` out of step 2 there.
 
 5. Check the result. From a machine on the management network, the API server
    answers on a control plane's node IP and on the VIP. `401 Unauthorized` is
-   an answer: the port is open. So does a metrics port you opened.
+   an answer: the port is open. So does a metrics port, if you turned the
+   metrics on and opened it.
 
     ```console
     $ curl -k https://<control-plane-ip>:6443/healthz

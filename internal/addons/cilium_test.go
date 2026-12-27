@@ -3,6 +3,7 @@ package addons
 import (
 	"bytes"
 	"io"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -36,7 +37,8 @@ func TestCiliumManifestsValid(t *testing.T) {
 	// Only the kube-proxy-replacement rendering exists: Stratum
 	// ships one service dataplane.
 	for name, data := range map[string][]byte{
-		"kpr-true": ciliumKPRTrueYAML,
+		"kpr-true":         ciliumKPRTrueYAML,
+		"kpr-true-metrics": ciliumMetricsYAML,
 	} {
 		t.Run(name, func(t *testing.T) {
 			objs := decodeAll(t, data)
@@ -209,7 +211,8 @@ func TestCiliumSentinelSubstitution(t *testing.T) {
 // TestCiliumOperatorFitsASingleNode guards single-node installs: the rendered cilium-operator
 // Deployment must not ask for more replicas than one node can hold.
 //
-// The operator pod is hostNetwork with fixed hostPorts (9234/9963) and carries a
+// The operator pod is hostNetwork with a fixed hostPort (9234, and 9963 with
+// metrics on) and carries a
 // *required* podAntiAffinity on kubernetes.io/hostname, so at most one replica
 // can ever land on a given node — the scheduler's NodePorts filter and the
 // affinity rule each rule the second one out on their own. stratum bootstraps as
@@ -331,20 +334,22 @@ func assertRolloutCanTakeThePodDownFirst(t *testing.T, dep *unstructured.Unstruc
 // unrelated object, and a regeneration that renames one would have it quietly
 // rewrite nothing.
 func TestCiliumRenderAnchorsAreUnique(t *testing.T) {
-	for _, anchor := range []string{
-		"\n  replicas: 2\n",
-		"maxUnavailable: 50%",
-		`enable-ipv6: "false"`,
-		ciliumRoutingModeAnchor,
-		ciliumDevicesAnchor,
-		ciliumDirectRoutesAnchor,
-	} {
-		if got := bytes.Count(ciliumKPRTrueYAML, []byte(anchor)); got != 1 {
-			t.Errorf("anchor %q occurs %d times in the asset, want exactly 1", anchor, got)
+	for name, m := range map[string][]byte{"default": ciliumKPRTrueYAML, "metrics": ciliumMetricsYAML} {
+		for _, anchor := range []string{
+			"\n  replicas: 2\n",
+			"maxUnavailable: 50%",
+			`enable-ipv6: "false"`,
+			ciliumRoutingModeAnchor,
+			ciliumDevicesAnchor,
+			ciliumDirectRoutesAnchor,
+		} {
+			if got := bytes.Count(m, []byte(anchor)); got != 1 {
+				t.Errorf("%s: anchor %q occurs %d times in the asset, want exactly 1", name, anchor, got)
+			}
 		}
-	}
-	if got := bytes.Count(ciliumKPRTrueYAML, []byte(ciliumChecksumPrefix)); got != 2 {
-		t.Errorf("the configmap checksum line occurs %d times in the asset, want 2: the agent's and the operator's", got)
+		if got := bytes.Count(m, []byte(ciliumChecksumPrefix)); got != 2 {
+			t.Errorf("%s: the configmap checksum line occurs %d times in the asset, want 2: the agent's and the operator's", name, got)
+		}
 	}
 }
 
@@ -389,17 +394,73 @@ func TestCiliumNodePortsAnswerOnEveryAddress(t *testing.T) {
 	}
 }
 
-// The installation docs list 9962/tcp as the agent's metrics port on every
-// node, and a collector is pointed at it. The render must keep serving there:
-// the address in cilium-config, and the hostPort the agent pod declares.
-func TestCiliumAgentServesMetricsOn9962(t *testing.T) {
-	m := RenderCilium(false, CiliumSettings{})
-	for _, want := range []string{
-		`prometheus-serve-addr: ":9962"`,
-		"        - name: prometheus\n          containerPort: 9962\n          hostPort: 9962\n",
+// ciliumMetricsListeners are the lines that make the agent, the operator and
+// Envoy serve metrics on every address of their node, and the ports they
+// declare. The metrics ports have no authentication.
+var ciliumMetricsListeners = []string{
+	`  prometheus-serve-addr: ":9962"`,
+	`  operator-prometheus-serve-addr: ":9963"`,
+	`  enable-metrics: "true"`,
+	`"address":"0.0.0.0","portValue":9964`,
+	"          hostPort: 9962\n",
+	"          hostPort: 9963\n",
+	"          hostPort: 9964\n",
+}
+
+func TestCiliumServesMetricsOnlyWhenAsked(t *testing.T) {
+	off, on := RenderCilium(false, CiliumSettings{}), RenderCilium(false, CiliumSettings{Metrics: true})
+	for _, line := range ciliumMetricsListeners {
+		if bytes.Contains(off, []byte(line)) {
+			t.Errorf("the default render has %q, so a port without authentication is open on the node", line)
+		}
+		if !bytes.Contains(on, []byte(line)) {
+			t.Errorf("the render with metrics on lacks %q", line)
+		}
+	}
+	if bytes.Contains(off, []byte("prometheus.io/scrape")) {
+		t.Error("the default render asks a collector to scrape a port nothing serves")
+	}
+}
+
+// TestCiliumMetricsChangeNothingElse: outside the workloads, their two
+// ConfigMaps and Envoy's metrics Service, the two manifests hold the same
+// objects, RBAC included.
+func TestCiliumMetricsChangeNothingElse(t *testing.T) {
+	others := func(m []byte) map[string]map[string]any {
+		out := map[string]map[string]any{}
+		for _, o := range decodeAll(t, m) {
+			switch key := o.GetKind() + " " + o.GetNamespace() + "/" + o.GetName(); key {
+			case "DaemonSet kube-system/cilium", "DaemonSet kube-system/cilium-envoy", "Deployment kube-system/cilium-operator",
+				"ConfigMap kube-system/cilium-config", "ConfigMap kube-system/cilium-envoy-config", "Service kube-system/cilium-envoy":
+			default:
+				out[key] = o.Object
+			}
+		}
+		return out
+	}
+	off, on := others(ciliumKPRTrueYAML), others(ciliumMetricsYAML)
+	if len(off) == 0 || !reflect.DeepEqual(off, on) {
+		t.Errorf("the manifests differ beyond the metrics: %d objects without them, %d with", len(off), len(on))
+	}
+}
+
+// TestCiliumMetricsSettingRollsEveryServer: the agent, the operator and Envoy
+// read their listeners when they start, so the setting changes all three pod
+// templates.
+func TestCiliumMetricsSettingRollsEveryServer(t *testing.T) {
+	off, on := decodeAll(t, RenderCilium(false, CiliumSettings{})), decodeAll(t, RenderCilium(false, CiliumSettings{Metrics: true}))
+	for _, w := range []struct{ kind, name string }{
+		{"DaemonSet", "cilium"}, {"DaemonSet", "cilium-envoy"}, {"Deployment", "cilium-operator"},
 	} {
-		if !bytes.Contains(m, []byte(want)) {
-			t.Errorf("the rendered Cilium manifest lacks %q", want)
+		tmpl := func(objs []*unstructured.Unstructured) map[string]any {
+			m, found, err := unstructured.NestedMap(findObject(t, objs, w.kind, w.name).Object, "spec", "template")
+			if err != nil || !found {
+				t.Fatalf("%s %s pod template: found=%v err=%v", w.kind, w.name, found, err)
+			}
+			return m
+		}
+		if reflect.DeepEqual(tmpl(off), tmpl(on)) {
+			t.Errorf("the metrics setting leaves the %s %s pod template as it was, so its pods keep running with the old listeners", w.kind, w.name)
 		}
 	}
 }

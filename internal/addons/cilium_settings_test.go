@@ -95,8 +95,9 @@ func TestCiliumSettingsRollTheAgentsAndTheOperator(t *testing.T) {
 	shipped := RenderCilium(false, CiliumSettings{})
 	mtu := RenderCilium(false, CiliumSettings{MTU: 9000})
 	bgp := RenderCilium(false, CiliumSettings{BGPControlPlane: true})
+	metrics := RenderCilium(false, CiliumSettings{Metrics: true})
 	base := podChecksum(t, shipped, "DaemonSet", "cilium")
-	for name, m := range map[string][]byte{"mtu": mtu, "bgp": bgp} {
+	for name, m := range map[string][]byte{"mtu": mtu, "bgp": bgp, "metrics": metrics} {
 		agent, operator := podChecksum(t, m, "DaemonSet", "cilium"), podChecksum(t, m, "Deployment", "cilium-operator")
 		if agent == base || len(agent) != 64 {
 			t.Errorf("%s: agent checksum %q, want a new sha256 hex", name, agent)

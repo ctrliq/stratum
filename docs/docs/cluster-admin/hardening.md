@@ -24,8 +24,10 @@ The engine keeps the profile mechanism: `--profile <name>` and `spec.profile`
 select a profile the binary registers. A node that names a profile its binary
 does not carry refuses to start.
 
-Without a profile, the apiserver writes no audit log, and etcd stores Secrets
-unencrypted. Both come with the CIS profile.
+Without a profile, the apiserver writes no audit log, etcd stores Secrets
+unencrypted, and no Pod Security level applies to the whole cluster. All three
+come with the CIS profile. To limit pods without it, label each namespace with
+`pod-security.kubernetes.io/enforce` and a level, such as `baseline`.
 [etcd's trust domain](#etcds-trust-domain) keeps etcd's keyspace from every
 certificate except etcd's and the apiserver's. Anyone who can read etcd's data
 directory or a snapshot on a control plane can still read every Secret, so

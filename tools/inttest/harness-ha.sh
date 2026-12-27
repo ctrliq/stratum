@@ -20,7 +20,8 @@
 # every control plane then announces the VIP with; bgp_peer_up starts the
 # router those sessions go to. And it may set HA_SPEC: further lines under
 # spec, indented as such, which every control plane's config takes, for a
-# setting each control plane must carry.
+# setting each control plane must carry. HA_NETWORK is the same for lines under
+# spec.network.
 set -euo pipefail
 
 : "${HA_PREFIX:?run through tools/inttest-run.sh}" "${HA_NODES:?}" "${HA_VIP:?}"
@@ -48,6 +49,7 @@ node_up() {
     if [[ $n == cp1 && -n ${HA_POD_CIDR:-} ]]; then
       net=$'\n    podCIDR: '"$HA_POD_CIDR"$'\n    serviceCIDR: '"${HA_SERVICE_CIDR:-}"
     fi
+    if [[ -n ${HA_NETWORK:-} ]]; then net+=$'\n'"$HA_NETWORK"; fi
     extra=${HA_SPEC:-}
   fi
   on "$n" "mkdir -p /etc/stratum && cat > /etc/stratum/config.yaml" <<EOF

@@ -39,6 +39,12 @@ var localPathYAML []byte
 //go:embed manifests/cilium-kpr-true.yaml
 var ciliumKPRTrueYAML []byte
 
+// The same render with the agent's, the operator's and Envoy's metrics
+// listeners on, which spec.network.cilium.metrics picks.
+//
+//go:embed manifests/cilium-kpr-true-metrics.yaml
+var ciliumMetricsYAML []byte
+
 // envoyImageTag matches the tag of the cilium-envoy image in the Cilium manifest.
 var envoyImageTag = regexp.MustCompile(`/cilium-envoy:([^@"\s]+)`)
 
@@ -198,7 +204,11 @@ const (
 // deployer to fill at apply time. The dualStack argument only decides what a
 // direct RenderCilium caller's bytes say.
 func RenderCilium(dualStack bool, s CiliumSettings) []byte {
-	m := bytes.ReplaceAll(ciliumKPRTrueYAML, []byte(registrySentinel), []byte(ImageRegistry))
+	base := ciliumKPRTrueYAML
+	if s.Metrics {
+		base = ciliumMetricsYAML
+	}
+	m := bytes.ReplaceAll(base, []byte(registrySentinel), []byte(ImageRegistry))
 	m = pinCiliumOperatorToOneReplica(m)
 	if dualStack {
 		// Pod IPv6 rides the existing vxlan tunnel over the IPv4 underlay.
@@ -222,7 +232,7 @@ func RenderCiliumStaged(s CiliumSettings) []byte {
 // replica.
 //
 // The chart default is 2, and the pod spec it renders admits at most one of them
-// per node twice over: the pod is hostNetwork with fixed hostPorts (9234, 9963),
+// per node twice over: the pod is hostNetwork with a fixed hostPort (9234, and 9963 with metrics on),
 // and it carries a *required* podAntiAffinity on kubernetes.io/hostname. So on a
 // single node — the topology stratum bootstraps with, and a supported end state
 // — the second replica is Pending forever. Relaxing the anti-affinity alone

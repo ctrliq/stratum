@@ -36,6 +36,7 @@ var baselineConfigKeys = []string{
 	"spec.network.cilium.devices",
 	"spec.network.cilium.ipv4NativeRoutingCIDR",
 	"spec.network.cilium.ipv6NativeRoutingCIDR",
+	"spec.network.cilium.metrics",
 	"spec.network.cilium.mtu",
 	"spec.network.cilium.routingMode",
 	"spec.network.clusterDomain",

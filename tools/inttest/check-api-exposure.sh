@@ -35,6 +35,11 @@ NODE_IP=$(ip_of cp1)
 NODE_SUBNET=$HA_SUBNET.0/24
 POD_RANGE=10.245.0.0/16
 
+# Cilium serves its metrics only when told to.
+# shellcheck disable=SC2034  # read by harness-ha.sh's node_up
+HA_NETWORK="    cilium:
+      metrics: true"
+
 skip() { echo "  skip  $*"; echo "PASS: $(basename "$0") (skipped)"; exit 0; }
 
 firewalld_running() { [[ $(on cp1 "firewall-cmd --state" 2>/dev/null) == running ]]; }

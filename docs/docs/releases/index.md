@@ -53,6 +53,46 @@ refuses rather than letting you find out afterwards.
 
 ### Changes awaiting release
 
+**Breaking:** Cilium no longer serves metrics by default. The agent, the
+operator and Envoy served them on `9962/tcp`, `9963/tcp` and `9964/tcp` of
+every address of a node, with no authentication. To keep them, limit who can
+reach the ports, then set `spec.network.cilium.metrics: true` on every control
+plane. An earlier release refuses a cluster config that carries the key, so add
+it after the upgrade and restart `stratum up` on each control plane; a
+collector gets no metrics in between. For the same reason, `stratum rollback`
+refuses to roll a control plane back onto an earlier release while its config
+has the key. See
+[Cilium settings](../networking-storage/index.md#cilium-settings).
+
+**Breaking:** CoreDNS no longer forwards to `8.8.8.8` and `1.1.1.1` on a node
+that names no nameserver a pod can reach. Names outside the cluster then do not
+resolve there, and names inside it still do. If you relied on those resolvers,
+name them in the node's `/etc/resolv.conf` before you upgrade. See
+[Where pods' upstream DNS comes from](../networking-storage/index.md#where-pods-upstream-dns-comes-from).
+
+`stratum up` does not install its systemd unit when a user other than root can
+change the `stratum` binary, a directory above it, or a link on the way to it,
+because the unit runs that binary as root at every boot. A unit that is already
+installed stays. See
+[The systemd unit](../installation/configuration.md#the-systemd-unit).
+
+On a host with an LXC bridge, `stratum up` no longer binds `lxc+` to
+firewalld's `trusted` zone when that would put the bridge in it, which happens
+with firewalld older than 2.0. Pods on such a host cannot reach the node until
+you follow the steps the warning names. See
+[firewalld](../installation/index.md#firewalld).
+
+Only root can now run or read the bundled `runc`, and only root can enter
+`/opt/local-path-provisioner`, whose volumes are open to every user. Pods are
+not affected. A host tool that reads volumes there without root loses access
+once the node restarts on this release. See
+[local-path is the default StorageClass](../networking-storage/index.md#local-path-is-the-default-storageclass).
+
+The Jobs that upgrade a node or rotate its certificates no longer pull their
+image by tag. They use the copy the node holds, or pull the same image pinned
+by digest. See
+[What a cluster upgrade creates](../appendices/upgrade-reference.md#what-a-cluster-upgrade-creates).
+
 A worker that is reinstalled and joins again while its old Node is still
 registered is now held. Its certificate request already waited for you to
 approve it; when you do, the operator adds
@@ -200,6 +240,11 @@ whether another kubelet or container runtime shares what it would remove.
 `--assume-no-foreign-runtimes` overrides that once you have checked the host.
 It also keeps `/etc/cni/net.d` when another kubelet or runtime is running. See
 [Uninstall](../installation/index.md#uninstall).
+
+`stratum uninstall` no longer deletes `/etc/containerd/certs.d` and
+`/etc/cni/net.d` whole. It removes the `hosts.toml` files Stratum generated and
+Cilium's `05-cilium.conflist`, then each directory if it is empty, and names
+what it leaves. See [Uninstall](../installation/index.md#uninstall).
 
 `stratum uninstall` no longer fails on hosts whose bpftool can't list the root
 cgroup's programs, such as bpftool 7.4 and earlier on a kernel with tcx. It
