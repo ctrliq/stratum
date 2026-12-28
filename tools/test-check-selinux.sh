@@ -278,13 +278,26 @@ eval "$(sed -n '/^redact() {/,/^}/p' tools/ostests/check-selinux.sh)"
 k='I1222 19:01:04.073204   95578 server.go:42]'
 c='time="2026-12-22T19:01:04.073254000-05:00" level=error'
 for start in '  token: |' '- client-key-data: >-' '  client-certificate-data: |2- # pem' $'\t    client-key-data: |' \
-  'Dec 22 10:00:00 n1 stratum[1]:   token: |' "$k \"    client-key-data: >-\" file=\"admin.conf\"" "$c msg=\"    token: |\""; do
+  'Dec 22 10:00:00 n1 stratum[1]:   token: |' "$k \"    client-key-data: >-\" file=\"admin.conf\"" "$c msg=\"    token: |\"" \
+  '  token : |' '  client-certificate-data : >' $'  token: |\r' $'  client-key-data: >- \r'; do
   out=$(printf '%s\n' before "$start" unrelated '      s3cr3t-value' after | redact | redact)
   [[ $out == before$'\n'*$'\n'"$marker" && $(grep -c '' <<<"$out") == 3 ]] || fail "after '$start': $out"
 done
+# A double-quoted value that does not close on its line drops the rest too, and
+# keeps none of its first line.
+for start in '  token: "s3cr3t-first' $'  token : "s3cr3t-first \\' $'  client-key-data: "s3cr3t-first\r' \
+  '  client-certificate-data: "' "$k token: \"s3cr3t first half" '  "token": "s3cr3t-a\"s3cr3t-b'; do
+  out=$(printf '%s\n' before "$start" '      s3cr3t-value"' after | redact | redact)
+  [[ $out == before$'\n'*REDACTED$'\n'"$marker" && $(grep -c '' <<<"$out") == 3 && $out != *s3cr3t* ]] || fail "after '$start': $out"
+done
+# One that does close drops nothing.
+for closed in '  token: "s3cr3t-v"' $'  token : "s3cr3t-v"\r' '  token: "s3cr3t\"v" # note' '{"token": "s3cr3t-v", "a": "b"}'; do
+  out=$(printf '%s\n' "$closed" after | redact | redact)
+  [[ $out == *$'\n'after ]] || fail "closed value '$closed' dropped the rest: $out"
+done
 # Escaped onto one line, the value is all in its record, which alone goes.
 for record in "$k \"bad token: |\\n  s3cr3t-msg\"" "$c msg=\"x\" error=\"    token: >-\\n      s3cr3t-field\" id=abc" \
-  "$c msg=\"users:\\n    client-key-data: |\\n      s3cr3t-conf\"" "$c msg=\"{\\\"token\\\": |\\n  s3cr3t-json\\n}\""; do
+  "$c msg=\"users:\\n    client-key-data: |\\n      s3cr3t-conf\"" "$c msg=\"    token : |\\n  s3cr3t-spaced\"" "$c msg=\"{\\\"token\\\": |\\n  s3cr3t-json\\n}\""; do
   out=$(printf '%s\n' "$record" after | redact | redact)
   [[ $out == "[REDACTED RECORD: a credential block in escaped text]"$'\n'after ]] || fail "record '$record': $out"
 done

@@ -84,23 +84,30 @@ done <"$OUT/nodes"
 # can also be a YAML block (token: | or >) over several lines. Components
 # prefix and interleave their lines, so where such a value ends cannot be told:
 # the awk stage drops everything after the line that starts it, and says so in
-# the last line, which the node's tail keeps. Escaped into one line (\n in a
-# quoted klog msg or any containerd field), the value is all in that record,
-# which alone goes. It also runs on the node (see
+# the last line, which the node's tail keeps. A double-quoted value with no
+# closing quote on its line goes the same way, and what there is of it on that
+# line is replaced. Escaped into one line (\n in a quoted klog msg or any
+# containerd field), the value is all in that record, which alone goes. It also
+# runs on the node (see
 # last_lines), so it may use nothing but awk and sed. LC_ALL=C: a byte that is
 # not valid in the session's locale must not get a line past the rules.
 redact() {
   LC_ALL=C awk '
     dropping { next }
-    /(client-key-data|client-certificate-data|token)[\\"]*:[ \t]*[|>][-+0-9]*[ \t]*(#[^\\]*)?\\+[rn]/ {
+    /(client-key-data|client-certificate-data|token)[\\"]*[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*(#[^\\]*)?\\+[rn]/ {
       print "[REDACTED RECORD: a credential block in escaped text]"; next
     }
-    /(client-key-data|client-certificate-data|token)[\\"]*:[ \t]*[|>][-+0-9]*[ \t]*(#.*)?("( .*)?)?$/ {
-      print
-      print "[REDACTED: the rest of this log was dropped at a multi-line credential value]"
-      dropping = 1; next
+    /(client-key-data|client-certificate-data|token)[\\"]*[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*(#.*)?("( .*)?)?\r?$/ {
+      starts = 1
+    }
+    /(client-key-data|client-certificate-data|token)[\\"]*[ \t]*:[ \t]*"(\\.|[^"\\])*\\?\r?$/ {
+      sub(/"(\\.|[^"\\])*\\?\r?$/, "REDACTED"); starts = 1
     }
     { print }
+    starts {
+      print "[REDACTED: the rest of this log was dropped at a multi-line credential value]"
+      dropping = 1
+    }
   ' | LC_ALL=C sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
          -e 's/--certificate-key[ =][^ ]*/--certificate-key REDACTED/g' \
          -e 's/(client-key-data|client-certificate-data|token)"?: *"?[^ ",]+/\1: REDACTED/g' \
