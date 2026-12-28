@@ -32,6 +32,7 @@ CTRD_EXIT = re.compile(
 RECORD = re.compile(r"@@record (single|cp[123]) (\d+)")
 RUNNING = re.compile(r"@@running (single|cp[123]) ([0-9a-f]{64})")
 UNTERMINATED = re.compile(r"@@unterminated (single|cp[123]) ([0-9a-f]{64})\.(\d+)")
+ROTATED = re.compile(r"@@rotated (single|cp[123]) ([0-9a-f]{64})")
 # Logged at error level by every clean stop, so it is tolerated only with a confirmed exit status 0.
 SHUTDOWN_ERROR = "setting up serving from embedded etcd failed."
 # The start of a record that was cut off, when it still shows a crash.
@@ -104,7 +105,7 @@ def describe(text, known):
 class Evidence:
     def __init__(self):
         self.checks, self.logs, self.dumped, self.cut, self.unterminated = {}, {}, set(), set(), set()
-        self.records, self.seen_records, self.running = {}, set(), set()
+        self.records, self.seen_records, self.running, self.rotated = {}, set(), set(), set()
 
     def read(self, path):
         if not path.is_file():
@@ -135,6 +136,8 @@ class Evidence:
                 counted[m[1]] = 0
             elif m := UNTERMINATED.fullmatch(line):
                 self.unterminated.add(m.group(1, 2, 3))
+            elif m := ROTATED.fullmatch(line):
+                self.rotated.add((m[1], m[2]))
             elif m := RUNNING.fullmatch(line):
                 self.running.add((m[1], m[2]))
             elif m := CHECK.fullmatch(line):
@@ -244,6 +247,10 @@ def node_report(node, evidence, old, new, known, problems):
         problem(MISSING, f"{unread} containerd records about etcd could not be read")
     if any(k[0] == node and k not in evidence.logs for k in evidence.cut):
         problem(MISSING, "a captured log was cut off")
+    # A second file for one container is a rotation too; a segment between the two may be gone.
+    files = Counter(c for n, c, _ in evidence.logs if n == node)
+    for cid in sorted({c for c, k in files.items() if k > 1} | {c for n, c in evidence.rotated if n == node}):
+        problem(MISSING, f"the etcd log of container {cid[:12]} was rotated")
     listed = {c["cid"] for c in containers}
     for cid in sorted({c for n, c, _ in evidence.logs if n == node} - listed):
         problem(MISSING, f"a captured etcd log, container {cid[:12]}, is not in containerd's record")

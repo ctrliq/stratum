@@ -185,6 +185,15 @@ class Publication(unittest.TestCase):
                           containers=[good()[0], Container(1, NEW, None), good()[2]])
         self.assert_fails("evidence missing: the test recorded no exit status", rc=None)
 
+    def test_a_missing_middle_segment(self):
+        body = dump("single", good())
+        cid = good()[1].cid
+        last = f"single {cid}.999"  # the first and last files of one log; the one between was never linked
+        body[-1:-1] = [f"@@log {last}", "@@| " + etcd(19, "info", "later"), f"@@endlog {last} 1"]
+        printed = self.assert_fails(f"evidence missing: single: the etcd log of container {cid[:12]} was rotated",
+                                    body=body)
+        self.assertIn("etcd crash or restart: 0", printed)
+
     def test_restarts_and_exits(self):
         self.assert_fails("etcd crash or restart: single: original: exit status 137",
                           containers=[Container(0, OLD, 137), *good()[1:]])
@@ -288,8 +297,9 @@ class Publication(unittest.TestCase):
                                                   f"echo '{containers[0].cid} 4 STOPPED'\n")
                 (root / "bin" / "ctr").chmod(0o755)
                 spoil(root, kept)
+                env = {**os.environ, "SKE_ROOT": str(root), "ETCD_KEPT": str(kept), "ETCD_LOGS": str(pathlib.Path(tmp) / "logs")}
                 done = subprocess.run(["bash", str(HERE / "node-evidence.sh"), "dump", "single"], capture_output=True,
-                                      text=True, timeout=60, env={**os.environ, "SKE_ROOT": str(root), "ETCD_KEPT": str(kept)})
+                                      text=True, timeout=60, env=env)
                 return done.stdout.split("\n")
 
         rc, printed, _ = self.run_publish(body=run_dump())
@@ -309,11 +319,34 @@ class Publication(unittest.TestCase):
             log.write_text(log.read_text() + cri(25, "panic: tocomm"))  # no newline
         self.assert_fails("a log record is cut off", "crash or inconsistency lines", body=run_dump(cut_last_line))
 
+        def live_log(sibling=False, replaced=False):
+            """The running container's log where kubelet keeps it, linked as watch links it."""
+            def spoil(root, kept):
+                cid = good()[2].cid
+                pod, logs = kept.parent / "pod", kept.parent / "logs"
+                pod.mkdir()
+                logs.mkdir()
+                (kept / f"{cid}.7.log").rename(pod / "0.log")
+                os.link(pod / "0.log", kept / f"{cid}.{(pod / '0.log').stat().st_ino}.log")
+                (logs / f"etcd-n_kube-system_etcd-{cid}.log").symlink_to(pod / "0.log")
+                if sibling:
+                    (pod / "0.log.20260101-000000.gz").write_text("x")
+                if replaced:  # rotated, and the rotated file already gone
+                    text = (pod / "0.log").read_text()
+                    (pod / "0.log").unlink()
+                    (pod / "0.log").write_text(text)
+            return spoil
+
+        rc, printed, _ = self.run_publish(body=run_dump(live_log()))
+        self.assertEqual(rc, 0, printed)
+        self.assert_fails("was rotated", body=run_dump(live_log(sibling=True)))
+        self.assert_fails("was rotated", body=run_dump(live_log(replaced=True)))
+
 
 class JobLog(unittest.TestCase):
     """Nothing the test or docker writes may reach the job log, traced or not."""
 
-    def run_step(self, test_seconds, **env):
+    def run_step(self, test_seconds, slow_docker=0, **env):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             job, repo, bin_ = tmp / "job", tmp / "checkout", tmp / "bin"
@@ -321,10 +354,12 @@ class JobLog(unittest.TestCase):
                 d.mkdir(parents=True)
             for name in ("step.sh", "run-etcd-upgrade.sh", "etcd-data.sh", "node-evidence.sh", "check-zz-etcd-upgrade.sh"):
                 shutil.copy(HERE / name, job / name)
-            stubs = {bin_ / "docker": '#!/bin/sh\necho MARKER-docker-stderr >&2\necho "MARKER-docker-$1"\n',
+            stubs = {bin_ / "docker": f'#!/bin/sh\n[ "$1" != ps ] || sleep {slow_docker}\n'
+                                      'echo MARKER-docker-stderr >&2\necho "MARKER-docker-$1"\n',
                      repo / "tools" / "inttest-run.sh":
                          f"#!/bin/sh\necho MARKER-test-stdout\necho MARKER-test-stderr >&2\n"
-                         f"echo MARKER-summary >>\"${{GITHUB_STEP_SUMMARY:-/dev/null}}\"\nsleep {test_seconds}\n"}
+                         f"echo MARKER-summary >>\"${{GITHUB_STEP_SUMMARY:-/dev/null}}\"\nsleep {test_seconds}\n"
+                         "echo MARKER-test-finished\n"}
             for path, text in stubs.items():
                 path.write_text(text)
                 path.chmod(0o755)
@@ -334,6 +369,9 @@ class JobLog(unittest.TestCase):
             done = subprocess.run(["bash", "-x", str(job / "step.sh"), str(repo), "single", "v1", str(tmp / "out")],
                                   capture_output=True, text=True, timeout=120, env=env)
             summary = (tmp / "summary").read_text() if (tmp / "summary").exists() else ""
+            raw = tmp / "out" / "raw"
+            self.hang = (raw / "hang").read_text() if (raw / "hang").exists() else ""
+            self.test_output = (raw / "check.log").read_text()
             return done.returncode, done.stdout + done.stderr + summary, (tmp / "out" / "wrapper.log").read_text()
 
     def test_output_stays_in_the_private_file(self):
@@ -350,6 +388,14 @@ class JobLog(unittest.TestCase):
         self.assertEqual(rc, 124, private)
         self.assertNotIn("MARKER", printed)
         self.assertIn("MARKER-docker-stderr", private)
+
+    def test_a_test_that_finishes_just_past_the_deadline_is_a_timeout(self):
+        # the test ends, with status 0, while the slow docker holds up both the sampling and the snapshot
+        rc, printed, private = self.run_step(3, slow_docker=2, TEST_TIMEOUT="2")
+        self.assertIn("MARKER-test-finished", self.test_output)
+        self.assertEqual(rc, 124, private)
+        self.assertIn("test step exit status 124", printed)
+        self.assertTrue(self.hang.startswith("elapsed 2"), self.hang)
 
     def test_the_workflow_runs_the_step(self):
         workflow = HERE.parents[1] / ".github" / "workflows" / "etcd-amd64-upgrade-test.yml"

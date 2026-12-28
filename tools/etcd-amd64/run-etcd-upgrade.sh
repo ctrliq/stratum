@@ -22,8 +22,12 @@ limit=${TEST_TIMEOUT:-2700}
 
 tests=$repo/tools/inttest
 installed=("$tests/etcd-data.sh" "$tests/node-evidence.sh" "$tests/$name.sh")
-test_pid=
-cleanup() { [[ -z $test_pid ]] || kill -KILL -- "-$test_pid" 2>/dev/null || true; rm -f "${installed[@]}"; }
+test_pid='' timer_pid=''
+cleanup() {
+  local p
+  for p in $timer_pid $test_pid; do kill -KILL -- "-$p" 2>/dev/null || true; done
+  rm -f "${installed[@]}"
+}
 trap cleanup EXIT
 cp "$here/etcd-data.sh" "$here/node-evidence.sh" "$tests/"
 sed "s/previous=unset/previous=$tag/" "$here/$name.sh" >"$tests/$name.sh"
@@ -50,25 +54,29 @@ snapshot() {
 }
 
 echo "starting: $name, previous $tag"
-# Its own process group, so the whole test can be killed, after the snapshot and not before.
+# Each in its own process group, so either can be killed whole.
 set -m
 PREVIOUS=$PREVIOUS "$repo/tools/inttest-run.sh" "tools/inttest/$name.sh" >"$raw/check.log" 2>&1 </dev/null &
 test_pid=$!
+# The deadline has a timer of its own, which nothing the loop below is doing can delay. Once it
+# has fired the run is a timeout, whatever the test then returns, and the snapshot is taken before
+# anything is cleaned up.
+(
+  set +m
+  sleep "$limit"
+  : >"$raw/timed-out"
+  echo "no result after ${limit}s: taking a snapshot and stopping the test"
+  snapshot "$limit"
+  kill -TERM -- "-$test_pid" 2>/dev/null || true
+  sleep 10
+  kill -KILL -- "-$test_pid" 2>/dev/null || true
+  # A container outlives its killed docker client.
+  { timeout 20 docker ps -aq --filter "name=ske-inttest-"; containers; } |
+    xargs -r timeout 120 docker rm -f >/dev/null 2>&1 || true
+) </dev/null &
+timer_pid=$!
 set +m
-start=$SECONDS rc=
 while kill -0 "$test_pid" 2>/dev/null; do
-  if (( SECONDS - start >= limit )); then
-    echo "no result after $((SECONDS - start))s: taking a snapshot and stopping the test"
-    snapshot $((SECONDS - start))
-    kill -TERM -- "-$test_pid" 2>/dev/null || true
-    sleep 10
-    kill -KILL -- "-$test_pid" 2>/dev/null || true
-    rc=124
-    # A container outlives its killed docker client.
-    { timeout 20 docker ps -aq --filter "name=ske-inttest-"; containers; } |
-      xargs -r timeout 120 docker rm -f >/dev/null 2>&1 || true
-    break
-  fi
   # memory available, disk used and free (KiB) on the docker host
   for c in $(containers); do
     sample=$(timeout 20 docker exec "$c" sh -c 'echo "$(awk "/^MemAvailable/{print \$2}" /proc/meminfo) $(df -Pk /var/lib/stratum | awk "NR==2{print \$3, \$4}")"' 2>/dev/null) &&
@@ -76,10 +84,14 @@ while kill -0 "$test_pid" 2>/dev/null; do
   done
   sleep 3
 done
-if [[ -z $rc ]]; then
-  rc=0; wait "$test_pid" || rc=$?
+rc=0; wait "$test_pid" || rc=$?
+if [[ -e $raw/timed-out ]]; then
+  wait "$timer_pid" || true
+  rc=124
+else
+  kill -KILL -- "-$timer_pid" 2>/dev/null || true
 fi
-test_pid=
+test_pid='' timer_pid=''
 echo "$rc" >"$raw/rc"
 echo "test exit status $rc"
 exit "$rc"

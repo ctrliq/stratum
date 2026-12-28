@@ -2,6 +2,9 @@
 # Temporary, runs on a node. kubelet deletes a replaced static pod's logs, so:
 #   watch      hard-links every etcd container's log as it appears (the link keeps all later writes),
 #              and containerd's log, so that dump can tell it is still the same file
+# kubelet rotates a log that grows too large, and a segment rotated away between two looks is never
+# linked. There is no larger log budget to set, since the binary under test writes kubelet.conf
+# itself, so any rotation is noted and fails the run.
 #   dump NODE  prints for publish.py: each etcd log, containerd's record of the etcd containers it
 #              created and of every exit, and what is running now
 # containerd's log is the record, not its event stream: an upgrade restarts containerd several times,
@@ -13,23 +16,35 @@ RECORD=$ROOT/log/containerd.log
 # Beside the log: /var/lib/stratum is its own filesystem, so the link cannot live in $KEPT.
 FOLLOWED=$RECORD.followed
 CTR=$ROOT/bin/ctr
+LOGS=${ETCD_LOGS:-/var/log/containers}
+# Links every etcd log there is now, and notes one that has a rotated file beside it.
+look() {
+  local link file id inode
+  for link in "$LOGS"/etcd-*_kube-system_etcd-*.log; do
+    file=$(readlink -f "$link") && [[ -f $file ]] || continue
+    id=${link%.log}
+    id=${id##*-}
+    compgen -G "$file.*" >/dev/null && : >"$KEPT/$id.rotated"
+    read -r inode _ < <(ls -i "$file") && [[ ! -e $KEPT/$id.$inode.log ]] && ln "$file" "$KEPT/$id.$inode.log"
+  done
+}
 case ${1:-} in
   watch)
     mkdir -p "$KEPT"
     ln -f "$RECORD" "$FOLLOWED" && head -n 1 "$RECORD" >"$KEPT/record.first"
     while :; do
-      for link in /var/log/containers/etcd-*_kube-system_etcd-*.log; do
-        file=$(readlink -f "$link") && [[ -f $file ]] || continue
-        id=${link%.log}
-        id=${id##*-}
-        inode=$(stat -c %i "$file") && [[ ! -e $KEPT/$id.$inode.log ]] && ln "$file" "$KEPT/$id.$inode.log"
-      done
+      look
       sleep 0.2
     done
     ;;
   dump)
     node=$2
     copy=$(mktemp)
+    look
+    for file in "$KEPT"/*.rotated; do
+      name=${file##*/}
+      [[ ! -f $file ]] || echo "@@rotated $node ${name%.rotated}"
+    done
     for file in "$KEPT"/*.log; do
       [[ -f $file ]] || continue
       name=${file##*/}
