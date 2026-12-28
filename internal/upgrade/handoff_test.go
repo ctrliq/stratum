@@ -281,6 +281,9 @@ func TestHandOffRefusesAnOlderUpgradeBinary(t *testing.T) {
 		{"newer minor", components("1.38.0"), ""},
 		{"no kubernetes row", "#!/bin/sh\necho 'v9.9.9 linux/amd64'\n", "cannot tell which Kubernetes version"},
 		{"cannot run", "#!/bin/sh\nexit 1\n", "cannot tell which Kubernetes version"},
+		{"fails after an older row", components("1.37.8") + "exit 1\n", "downgrade not allowed"},
+		{"fails after a newer row", components("1.37.10") + "exit 1\n", ""},
+		{"fails before the row", "#!/bin/sh\necho 'v9.9.9 linux/amd64'\nexit 1\n", "cannot tell which Kubernetes version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

@@ -141,13 +141,15 @@ func stagedKubernetesVersion(path string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path, "version", "--components").Output()
-	if err != nil {
-		return "", fmt.Errorf("%s version --components: %w", path, err)
-	}
+	// The row first: it is printed before the runtime and supervisor probes, so
+	// a probe that stalls or fails after it has still answered.
 	for line := range strings.Lines(string(out)) {
 		if f := strings.Fields(line); len(f) == 2 && f[0] == "kubernetes" {
 			return "v" + f[1], nil
 		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s version --components: %w", path, err)
 	}
 	return "", fmt.Errorf("%s version --components names no kubernetes version", path)
 }

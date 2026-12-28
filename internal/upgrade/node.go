@@ -1898,7 +1898,7 @@ func refuseDowngrade(target, current string) error {
 		return nil
 	}
 	if reason := downgradeReason(t, cur, "this node"); reason != "" {
-		return fmt.Errorf("stratum upgrade: %s; nothing was changed. `stratum rollback` undoes the last upgrade", reason)
+		return fmt.Errorf("stratum upgrade: %s; nothing was upgraded. `stratum rollback` undoes the last upgrade", reason)
 	}
 	return nil
 }
