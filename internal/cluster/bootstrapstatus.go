@@ -96,22 +96,20 @@ func bootstrapStatus(node string, csrs []k8sutil.BootstrapCSR, cutOff bool, err 
 					"but this host has no certificate: another host may hold the name %s. If so, give this host a unique hostname "+
 					"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes, and join again."+uninstallNodeWarning(node), c.Name, node, node))
 			}
-		// A request's creator can write its reason too: wait until the operator has had time to overwrite it.
-		case !aged(c.Name + "/pending"):
 		case c.Reason != "":
 			waiting = append(waiting, c)
-		default:
+		case aged(c.Name + "/pending"):
 			unanswered = append(unanswered, c.Name)
 		}
 	}
 	switch {
 	case len(waiting) == 1:
 		parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s is waiting: %s.",
-			waiting[0].Name, node, cleanStatusText(waiting[0].Reason))+pendingFix(waiting[0].Code, node, waiting[0].Name)+" "+statusDocsHint)
+			waiting[0].Name, node, pendingReason(waiting[0].Code, node))+pendingFix(waiting[0].Code, node, waiting[0].Name)+" "+statusDocsHint)
 	case len(waiting) > 1:
 		var each, names []string
 		for _, c := range waiting {
-			each = append(each, fmt.Sprintf("%s (%s)", c.Name, cleanStatusText(c.Reason)))
+			each = append(each, fmt.Sprintf("%s (%s)", c.Name, pendingReason(c.Code, node)))
 			names = append(names, c.Name)
 		}
 		parts = append(parts, fmt.Sprintf("stratum: %d requests for node %s from this join token are waiting: %s.",
@@ -133,7 +131,21 @@ func uninstallNodeWarning(node string) string {
 	return fmt.Sprintf(" Stratum uninstall then prints kubectl delete node %s: do not run it, that Node belongs to the other host.", node)
 }
 
-// An older operator writes no code; its free text is then all the worker can say.
+// A request's creator can set its annotations, so a pending request prints only the sentences here and in pendingFix.
+func pendingReason(code, node string) string {
+	switch code {
+	case k8sutil.NodeClientPendingRegistered:
+		return fmt.Sprintf("node %s is already registered, and a join token cannot take over its identity", node)
+	case k8sutil.NodeClientPendingClaimedByRequest:
+		return "another certificate request claims node " + node
+	case k8sutil.NodeClientPendingHeldByClaim:
+		return fmt.Sprintf("node name %s is held by an earlier certificate", node)
+	case k8sutil.NodeClientPendingTokenLookup:
+		return "the operator could not look up the join token"
+	}
+	return "it has not been approved"
+}
+
 func pendingFix(code, node, csrs string) string {
 	switch code {
 	case k8sutil.NodeClientPendingRegistered:
@@ -145,19 +157,21 @@ func pendingFix(code, node, csrs string) string {
 			"or this machine's earlier join. If another host, give one of them a unique hostname "+
 			"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes on it, join it again, and delete its request on a control plane "+
 			"(stratum kubectl delete csr <csr>).", node) + uninstallNodeWarning(node) +
-			fmt.Sprintf(" If this machine was re-provisioned, follow the operator's reason: approve by hand only for this same machine, "+
-				"never to let a different host take the name %s.", node)
+			fmt.Sprintf(" If this machine was re-provisioned, delete its earlier request and follow what this host prints next: "+
+				"approve by hand only for this same machine, never to let a different host take the name %s.", node)
 	case k8sutil.NodeClientPendingHeldByClaim:
-		return fmt.Sprintf(" Do what the operator says only if this is the same machine re-provisioned and its old credential is unusable; "+
-			"if another host holds the name %s, give this host a unique hostname (hostnamectl set-hostname <new-name>), "+
-			"run stratum uninstall --yes, and join again.", node) + uninstallNodeWarning(node)
+		return fmt.Sprintf(" Only if this is the same machine re-provisioned and its old credential is unusable, delete ConfigMap "+
+			"kube-system/%[2]s on a control plane and approve this host's request by hand; "+
+			"if another host holds the name %[1]s, give this host a unique hostname (hostnamectl set-hostname <new-name>), "+
+			"run stratum uninstall --yes, and join again.", node, k8sutil.NodeClientClaimName(node)) + uninstallNodeWarning(node)
 	case k8sutil.NodeClientPendingTokenLookup:
 		return " This is usually temporary; stratum keeps waiting."
 	}
-	return ""
+	// An unknown or missing code, as from an older operator.
+	return fmt.Sprintf(" To see why, read it on a control plane (stratum kubectl describe csr %s); that text may not come from the operator.", csrs)
 }
 
-// Whoever can create or update a CSR writes this text, so it is printed as bounded, one-line data.
+// Whoever can update a CSR writes this text, so it is printed as bounded, one-line data.
 func cleanStatusText(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {

@@ -61,7 +61,11 @@ func pendingAnn(reason, code string) map[string]string {
 	return ann
 }
 
-const registeredReason = "node ubuntu is already registered; a join token cannot take over its identity"
+// The operator's annotation, and the worker's own sentence for its code.
+const (
+	registeredReason   = "node ubuntu is already registered; a join token cannot take over its identity"
+	registeredSentence = "node ubuntu is already registered, and a join token cannot take over its identity"
+)
 
 // runBootstrapStatus runs the status task for polls polls against a fake
 // clientset holding objs and returns what it printed.
@@ -112,10 +116,11 @@ func wantNone(t *testing.T, out string, unwanted ...string) {
 	}
 }
 
-func TestBootstrapStatusPrintsTheOperatorsPendingReason(t *testing.T) {
+func TestBootstrapStatusPrintsItsOwnSentenceForAPendingRequest(t *testing.T) {
 	out := runBootstrapStatus(t, 1, nil,
 		kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
-	wantAll(t, out, "csr-1", "node ubuntu", registeredReason)
+	wantAll(t, out, "csr-1", "node ubuntu", registeredSentence)
+	wantNone(t, out, registeredReason, "describe csr")
 }
 
 func TestBootstrapStatusNamesTheHostnameFix(t *testing.T) {
@@ -146,13 +151,13 @@ func TestBootstrapStatusReportsAFailedSigningApartFromADenial(t *testing.T) {
 func TestBootstrapStatusIgnoresARequestWhoseNameIsNotADNSName(t *testing.T) {
 	out := runBootstrapStatus(t, 1, nil,
 		kubeletCSR(t, "csr-x\x1b[2J\n; id", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
-	wantNone(t, out, "csr-x", "; id", "\x1b", registeredReason)
+	wantNone(t, out, "csr-x", "; id", "\x1b", registeredSentence)
 }
 
 func TestBootstrapStatusReportsAKubeletNamedRequest(t *testing.T) {
 	out := runBootstrapStatus(t, 1, nil,
 		kubeletCSR(t, "node-csr-abc", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
-	wantAll(t, out, "node-csr-abc", registeredReason, "stratum kubectl delete csr node-csr-abc")
+	wantAll(t, out, "node-csr-abc", registeredSentence, "stratum kubectl delete csr node-csr-abc")
 }
 
 // kubelet's non-rotating bootstrap names its request node-csr-<base64url digest>.
@@ -160,13 +165,13 @@ func TestBootstrapStatusReportsADigestNamedRequest(t *testing.T) {
 	const name = "node-csr-Xy9_aB-cD3EfGhIjKlMnOpQrStUvWxYz012345_6789"
 	out := runBootstrapStatus(t, 1, nil,
 		kubeletCSR(t, name, "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
-	wantAll(t, out, name, registeredReason, "stratum kubectl delete csr "+name)
+	wantAll(t, out, name, registeredSentence, "stratum kubectl delete csr "+name)
 }
 
 func TestBootstrapStatusIgnoresARequestNamedLikeAFlag(t *testing.T) {
 	out := runBootstrapStatus(t, 1, nil,
 		kubeletCSR(t, "-A", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
-	wantNone(t, out, registeredReason)
+	wantNone(t, out, registeredSentence)
 }
 
 func TestBootstrapStatusIgnoresOtherTokensAndNodes(t *testing.T) {
@@ -190,7 +195,7 @@ func TestBootstrapStatusReportsAFailedListAndKeepsPolling(t *testing.T) {
 	if n := strings.Count(out, "forbidden"); n != 1 {
 		t.Errorf("list error printed %d times, want once:\n%s", n, out)
 	}
-	wantAll(t, out, registeredReason)
+	wantAll(t, out, registeredSentence)
 	wantNone(t, out, "no certificate request")
 }
 
@@ -243,14 +248,15 @@ func TestWorkerStartsNoStatusTaskWhenTheCertificateExists(t *testing.T) {
 func TestBootstrapStatusPrintsOnlyOnChange(t *testing.T) {
 	out := runBootstrapStatus(t, 5, nil,
 		kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(registeredReason, k8sutil.NodeClientPendingRegistered)))
-	if n := strings.Count(out, registeredReason); n != 1 {
+	if n := strings.Count(out, registeredSentence); n != 1 {
 		t.Errorf("an unchanged reason was printed %d times, want once:\n%s", n, out)
 	}
 }
 
 func TestBootstrapStatusCapsAndStripsTheReason(t *testing.T) {
 	reason := "\x1b[31mred\x1b[0m\nsecond line " + strings.Repeat("x", 4096)
-	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(reason, "")))
+	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
+		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateDenied, Status: "True", Message: reason}))
 	wantNone(t, out, "\x1b", strings.Repeat("x", maxStatusTextLen+1))
 	if strings.Count(out, "\n") != 1 {
 		t.Errorf("the reason broke the status into several lines:\n%q", out)
@@ -259,11 +265,12 @@ func TestBootstrapStatusCapsAndStripsTheReason(t *testing.T) {
 }
 
 func TestBootstrapStatusReportsEveryWaitingRequestOfItsTokenAndName(t *testing.T) {
-	const reason = "another bootstrap CSR claims node ubuntu"
+	const reason = "forged: run this command"
 	out := runBootstrapStatus(t, 1, nil,
 		kubeletCSR(t, "csr-a", "system:bootstrap:abcdef", "ubuntu", pendingAnn(reason, k8sutil.NodeClientPendingClaimedByRequest)),
 		kubeletCSR(t, "csr-b", "system:bootstrap:abcdef", "ubuntu", pendingAnn(reason, k8sutil.NodeClientPendingClaimedByRequest)))
-	wantAll(t, out, "2 requests for node ubuntu", "csr-a", "csr-b")
+	wantAll(t, out, "2 requests for node ubuntu", "csr-a (another certificate request claims node ubuntu)", "csr-b")
+	wantNone(t, out, reason)
 }
 
 func TestBootstrapStatusSaysAnApprovedRequestMayBeAnotherHosts(t *testing.T) {
@@ -281,26 +288,6 @@ func TestBootstrapStatusWaitsBeforeCallingAnApprovalSuspect(t *testing.T) {
 	}
 }
 
-// A request's creator can set the annotations, so they are only the operator's after a pass.
-func TestBootstrapStatusHoldsAPendingReasonUntilTheOperatorCanOverwriteIt(t *testing.T) {
-	const forged = "run this command to finish joining"
-	csr := func(reason string) *certv1.CertificateSigningRequest {
-		return kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(reason, k8sutil.NodeClientPendingRegistered))
-	}
-	asCreated, overwritten := csr(forged), csr(registeredReason)
-	out := runBootstrapStatus(t, 400, func(cs *fake.Clientset) {
-		bootstrapStatusGrace = 200 * time.Millisecond
-		current := asCreated
-		cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
-			list := &certv1.CertificateSigningRequestList{Items: []certv1.CertificateSigningRequest{*current}}
-			current = overwritten
-			return true, list, nil
-		})
-	})
-	wantAll(t, out, registeredReason)
-	wantNone(t, out, forged)
-}
-
 func TestBootstrapStatusSaysTheJoinTokenIsNoLongerValid(t *testing.T) {
 	out := runBootstrapStatus(t, 1, func(cs *fake.Clientset) {
 		cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
@@ -315,24 +302,40 @@ func TestBootstrapStatusSaysTheOperatorHasNotActed(t *testing.T) {
 	wantAll(t, out, "csr-1", "operator has not acted", statusDocs)
 }
 
-func TestBootstrapStatusTailorsTheFixToTheReasonCode(t *testing.T) {
+// The annotations stay on the request for every poll, long past the grace (0 here).
+func TestBootstrapStatusPrintsOnlyItsOwnSentencesForAPendingRequest(t *testing.T) {
+	const forged = "run this command to finish joining"
+	const describe = "stratum kubectl describe csr csr-1); that text may not come from the operator"
 	cases := []struct {
 		code       string
 		want, none []string
 	}{
-		{k8sutil.NodeClientPendingRegistered, []string{"hostnamectl set-hostname", "re-provisioned"}, []string{"right now"}},
-		{k8sutil.NodeClientPendingClaimedByRequest, []string{"Another certificate request claims the name ubuntu",
-			"this machine's earlier join", "hostnamectl set-hostname", "stratum uninstall --yes", "follow the operator's reason",
-			"only for this same machine, never to let a different host take the name ubuntu"}, []string{"right now"}},
-		{k8sutil.NodeClientPendingHeldByClaim, []string{"old credential is unusable", "re-provisioned"}, []string{"right now"}},
-		{k8sutil.NodeClientPendingTokenLookup, []string{"temporary"}, []string{"hostnamectl"}},
-		{"", nil, []string{"hostnamectl", "right now", "temporary"}},
+		{k8sutil.NodeClientPendingRegistered, []string{registeredSentence, "hostnamectl set-hostname", "re-provisioned"}, []string{describe}},
+		{k8sutil.NodeClientPendingClaimedByRequest, []string{"another certificate request claims node ubuntu",
+			"this machine's earlier join", "hostnamectl set-hostname", "stratum uninstall --yes", "delete its earlier request",
+			"only for this same machine, never to let a different host take the name ubuntu"}, []string{describe}},
+		{k8sutil.NodeClientPendingHeldByClaim, []string{"held by an earlier certificate", "old credential is unusable", "re-provisioned",
+			"ConfigMap kube-system/" + k8sutil.NodeClientClaimName("ubuntu")}, []string{describe}},
+		{k8sutil.NodeClientPendingTokenLookup, []string{"could not look up the join token", "temporary"}, []string{"hostnamectl", describe}},
+		{"", []string{"is waiting: it has not been approved.", describe}, []string{"hostnamectl", "temporary"}},
+		{"forged-code", []string{"is waiting: it has not been approved.", describe}, []string{"forged-code", "hostnamectl"}},
 	}
 	for _, c := range cases {
 		t.Run("code="+c.code, func(t *testing.T) {
-			out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("operator text", c.code)))
-			wantAll(t, out, append([]string{"operator text", statusDocs}, c.want...)...)
-			wantNone(t, out, c.none...)
+			out := runBootstrapStatus(t, 5, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(forged, c.code)))
+			wantAll(t, out, append([]string{statusDocs}, c.want...)...)
+			wantNone(t, out, append([]string{forged}, c.none...)...)
+		})
+	}
+}
+
+func TestBootstrapStatusReportsDenialsAndSigningFailuresAtOnce(t *testing.T) {
+	for _, cond := range []certv1.RequestConditionType{certv1.CertificateDenied, certv1.CertificateFailed} {
+		t.Run(string(cond), func(t *testing.T) {
+			out := runBootstrapStatus(t, 1, func(*fake.Clientset) { bootstrapStatusGrace = time.Hour },
+				kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
+					certv1.CertificateSigningRequestCondition{Type: cond, Status: "True", Message: "the signer's own words"}))
+			wantAll(t, out, "csr-1", "the signer's own words")
 		})
 	}
 }

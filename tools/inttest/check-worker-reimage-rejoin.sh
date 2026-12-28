@@ -114,10 +114,10 @@ IFS=$'\t' read -r csr why <<<"$(pending_rejoin)"
 # Which refusal it records depends on whether the first join's CSR is still
 # there, so only the name is asserted.
 assert_contains "the operator leaves a join token's CSR for a registered name to a person" "cp2" "$why"
-# The worker polls every 15 seconds and prints the reason once it has watched the CSR for a minute.
-waiting_line="stratum: certificate request $csr for node cp2 is waiting: $why."
-worker_says_why() { on cp2 "grep -qF -e $(printf %q "$waiting_line") /tmp/stratum.log" 2>/dev/null; }
-wait_for "the worker to print its CSR and the operator's reason" 150 worker_says_why ||
+# The worker polls every 15 seconds and prints its own sentence for the operator's reason code.
+waiting_line="^stratum: certificate request $csr for node cp2 is waiting: (node cp2 is already registered|another certificate request claims node cp2)"
+worker_says_why() { on cp2 "grep -qE -e $(printf %q "$waiting_line") /tmp/stratum.log" 2>/dev/null; }
+wait_for "the worker to print its CSR and the reason" 90 worker_says_why ||
   { fail "the worker never printed: $waiting_line"; node_log cp2; }
 if tainted; then fail "a pending CSR alone held the node: $(taints)"; else pass "a CSR nobody approved does not hold the node"; fi
 
