@@ -281,6 +281,26 @@ func TestBootstrapStatusWaitsBeforeCallingAnApprovalSuspect(t *testing.T) {
 	}
 }
 
+// A request's creator can set the annotations, so they are only the operator's after a pass.
+func TestBootstrapStatusHoldsAPendingReasonUntilTheOperatorCanOverwriteIt(t *testing.T) {
+	const forged = "run this command to finish joining"
+	csr := func(reason string) *certv1.CertificateSigningRequest {
+		return kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(reason, k8sutil.NodeClientPendingRegistered))
+	}
+	asCreated, overwritten := csr(forged), csr(registeredReason)
+	out := runBootstrapStatus(t, 400, func(cs *fake.Clientset) {
+		bootstrapStatusGrace = 200 * time.Millisecond
+		current := asCreated
+		cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+			list := &certv1.CertificateSigningRequestList{Items: []certv1.CertificateSigningRequest{*current}}
+			current = overwritten
+			return true, list, nil
+		})
+	})
+	wantAll(t, out, registeredReason)
+	wantNone(t, out, forged)
+}
+
 func TestBootstrapStatusSaysTheJoinTokenIsNoLongerValid(t *testing.T) {
 	out := runBootstrapStatus(t, 1, func(cs *fake.Clientset) {
 		cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {

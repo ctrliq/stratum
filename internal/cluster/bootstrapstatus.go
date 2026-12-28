@@ -96,9 +96,11 @@ func bootstrapStatus(node string, csrs []k8sutil.BootstrapCSR, cutOff bool, err 
 					"but this host has no certificate: another host may hold the name %s. If so, give this host a unique hostname "+
 					"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes, and join again."+uninstallNodeWarning(node), c.Name, node, node))
 			}
+		// A request's creator can write its reason too: wait until the operator has had time to overwrite it.
+		case !aged(c.Name + "/pending"):
 		case c.Reason != "":
 			waiting = append(waiting, c)
-		case aged(c.Name + "/pending"):
+		default:
 			unanswered = append(unanswered, c.Name)
 		}
 	}
@@ -155,7 +157,7 @@ func pendingFix(code, node, csrs string) string {
 	return ""
 }
 
-// Whoever can update a CSR writes this text, so it is printed as bounded, one-line data.
+// Whoever can create or update a CSR writes this text, so it is printed as bounded, one-line data.
 func cleanStatusText(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
