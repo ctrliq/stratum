@@ -64,7 +64,7 @@ upgrades anything. `--dry-run` and `--check` make them too. Each refusal exits
 |---|---|
 | `--target <t> does not match the upgrade binary <path>, which installs Kubernetes <v> — wrong artifact staged?` | the binary does not install the `--target` version |
 | `downgrade not allowed (target <t> < this node <v>); nothing was upgraded. …` | the upgrade binary installs an older Kubernetes version than the node's kubelet, patch versions included |
-| `cannot tell which Kubernetes version the upgrade binary <path> installs: …; nothing was upgraded` | the installed `stratum` ran `<path> version --components` before handing off, and got no Kubernetes version |
+| `cannot tell which Kubernetes version the upgrade binary <path> installs: …; nothing was upgraded` | the installed `stratum` ran `<path> version --components` before handing off, and got no `MAJOR.MINOR.PATCH` Kubernetes version |
 
 The downgrade check has these limits:
 

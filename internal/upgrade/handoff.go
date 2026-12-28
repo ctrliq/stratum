@@ -6,10 +6,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/ctrliq/stratum/internal/k8sver"
 	"github.com/ctrliq/stratum/internal/selinux"
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -77,6 +79,11 @@ func HandOff(w io.Writer, from string, args []string, readOnly bool) error {
 	if from == "" {
 		return nil
 	}
+	// The version probe's exec.Command looks a bare name up in PATH; Stat and
+	// Exec take it from the current directory. Name it so all three open one file.
+	if filepath.Base(from) == from {
+		from = "./" + from
+	}
 	fi, err := os.Stat(from)
 	if err != nil {
 		return fmt.Errorf("upgrade binary %s: %w", from, err)
@@ -136,7 +143,8 @@ func HandOff(w io.Writer, from string, args []string, readOnly bool) error {
 // stagedKubernetesVersion is the Kubernetes version the upgrade binary at path
 // installs: the `kubernetes` row of `version --components`, which every release
 // stamps from its own pin. The top line is not used: an embedding build
-// replaces it with its product version.
+// replaces it with its product version. A build without the stamps says
+// "unknown", which refuseDowngrade would let through, so it is an error here.
 func stagedKubernetesVersion(path string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -145,6 +153,9 @@ func stagedKubernetesVersion(path string) (string, error) {
 	// a probe that stalls or fails after it has still answered.
 	for line := range strings.Lines(string(out)) {
 		if f := strings.Fields(line); len(f) == 2 && f[0] == "kubernetes" {
+			if _, ok := k8sver.ParseTarget("v" + f[1]); !ok {
+				return "", fmt.Errorf("%s version --components reports kubernetes version %q", path, f[1])
+			}
 			return "v" + f[1], nil
 		}
 	}
