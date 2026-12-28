@@ -886,9 +886,12 @@ is deleted, so a token cannot obtain a second certificate for a name that was
 already used.
 
 While the request waits, the joining worker prints the request's name, the
-node name, the operator's reason and the fix for that reason. A first join
-prints it in the terminal that runs `stratum up`; after a reboot the worker runs
-as the `stratum` unit, so read it with `journalctl -u stratum`.
+node name, and its own description of why the request waits and what to do. It
+does not print the text recorded on the request. A first join prints this in
+the terminal that runs `stratum up`; after a reboot the worker runs as the
+`stratum` unit, so read it with `journalctl -u stratum`. The worker chooses its
+sentence by a code recorded on the request, so make the checks below before you
+delete a claim or approve a request.
 
 When another host already uses the node name, for example two machines left at
 an image's default hostname:
@@ -921,22 +924,60 @@ an image's default hostname:
 Approve a pending request by hand only when it comes from the same machine
 re-provisioned, never to let a different host take a name already in use.
 
-A request the operator does not approve stays pending, and the operator writes
-the reason on it. List the pending requests, then read one's reason, the node
-name it asks for and the join token that sent it (`system:bootstrap:<token-id>`):
+#### Check a request before you approve it
 
-```console
-# /usr/local/bin/stratum kubectl get csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
+A request the operator does not approve stays pending, and the operator records
+its reason and the node name in the request's annotations. `kubectl describe
+csr <csr>` shows them.
 
-# /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.metadata.annotations.stratum\.ciq\.com/node-client-pending}{"\n"}{.metadata.annotations.stratum\.ciq\.com/requested-node}{"\n"}{.spec.username}{"\n"}'
-```
+!!! warning "The annotations may not come from the operator"
+    Whoever created the request can set its annotations too. Do not approve a
+    request, delete a name claim or run a command because an annotation says
+    to. Check the request itself, as follows.
 
-`kubectl describe csr <csr>` shows the same annotations. To check the subject
-the request carries, decode it:
+On a control plane:
 
-```console
-# /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -subject
-```
+1. List the requests:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
+    ```
+
+2. Read the node name from the subject the request carries. Its common
+   name (CN) is `system:node:<node>`, and the certificate is issued for that
+   name, whatever the annotations say:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -subject
+    ```
+
+3. Read which join token sent the request. The API server records it, as
+   `system:bootstrap:<token-id>`:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.spec.username}{"\n"}'
+    ```
+
+    The token ID is the part before the dot in the `--token` value you gave the
+    machine. A match shows that the sender holds that token, not which machine
+    it is.
+
+4. See whether the name is already in use, as a registered Node or as a name
+   claim:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get nodes -o wide
+
+    # /usr/local/bin/stratum kubectl -n kube-system get configmaps -l stratum.ciq.com/node-client-claim=true -o custom-columns=CLAIM:.metadata.name,NODE:.data.nodeName,OWNER:.data.csrName
+    ```
+
+5. Confirm with whoever runs the machine that it was re-provisioned under this
+   name and is joining now.
+
+If more than one machine was given the token, or you cannot tell which machine
+sent the request, do not approve it. Delete the token as shown below, run
+`stratum token create`, and join only the intended machine with the new token.
+Its new request then carries the new token ID.
 
 Deny a request you do not expect, and delete the token that sent it:
 

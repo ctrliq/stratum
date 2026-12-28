@@ -500,10 +500,12 @@ The Stratum operator approves a worker's client certificate signing request
 its Node or CSR is deleted. A machine rebuilt under a name that was used before
 therefore waits for you, even after `stratum uninstall` removed its old Node.
 [If a worker's certificate request stays pending](index.md#if-a-workers-certificate-request-stays-pending)
-shows how to list and inspect the request.
+shows how to list the request and what to check before you approve it.
 
 Give the rebuilt machine a new name when you can. To reuse the name, first make
-sure the old node's credential can no longer authenticate. Then list the name
+sure the old node's credential can no longer authenticate, and
+[check the request](index.md#check-a-request-before-you-approve-it): its
+annotations may not come from the operator. Then list the name
 claims, delete the claim for that name and approve the request by hand:
 
 ```console
@@ -519,8 +521,9 @@ holds the node until you release it; see
 [A reinstalled worker is held when it rejoins](#a-reinstalled-worker-is-held-when-it-rejoins).
 
 When every control plane runs with `spec.operator: false`, nothing approves
-these requests. Check each request and its node name, then approve it by hand
-with `stratum kubectl certificate approve <csr>`.
+these requests.
+[Check each request](index.md#check-a-request-before-you-approve-it), then
+approve it by hand with `stratum kubectl certificate approve <csr>`.
 
 ## Network ranges and cluster domain
 
