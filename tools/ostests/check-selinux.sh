@@ -16,7 +16,7 @@
 # upstream directory is container_ro_file_t; Stratum's containerd binary is
 # labelled container_runtime_exec_t; containerd's config sets
 # enable_selinux = true; every process a containerd shim started runs as
-# container_t or spc_t, except a runc or runc:[2:INIT] in container_runtime_t
+# container_t or spc_t, except a runc or runc init stage in container_runtime_t
 # that is gone, or confined, 5s later. Cluster-wide: every CoreDNS process runs
 # as container_t with its own categories, a local-path PVC binds on a
 # container_file_t volume, and a container that re-opens /dev/stderr runs to
@@ -125,7 +125,10 @@ for i in "${!HANDLES[@]}"; do
     sleep 5
     second=$(unconfined "$handle")
     bad=$(awk '
-      function helper() { return ($2 == "runc" || $2 == "runc:[2:INIT]") && $3 ~ /:container_runtime_t:/ }
+      function helper() {
+        return ($2 == "runc" || $2 == "runc:[0:PARENT]" || $2 == "runc:[1:CHILD]" || $2 == "runc:[2:INIT]") &&
+          $3 ~ /:container_runtime_t:/
+      }
       NR == FNR { seen[$1]; if (!helper()) print; next }
       NF && ($1 in seen || !helper())' <(echo "$first") <(echo "$second") | sort -u)
     [[ -z $bad ]] || fail "$handle: container processes run unconfined: ${bad//$'\n'/; }"

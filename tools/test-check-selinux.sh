@@ -73,9 +73,10 @@ flagged() { # flagged <case> <snapshot 1> <snapshot 2> <processes the failure li
   grep -qxF "check-selinux: FAIL node1: container processes run unconfined: $4" <<<"$out" || fail "$1: want '$4': $out"
 }
 
-# a runc gone by the second snapshot, and a runc init that has since exec'd the
-# entrypoint under the same PID, pass
-out=$(shim_run short "200 100 $rt runc"$'\n'"300 100 $rt runc:[2:INIT]" \
+# a runc and earlier init stages gone by the second snapshot, and a runc init
+# that has since exec'd the entrypoint under the same PID, pass
+out=$(shim_run short "200 100 $rt runc"$'\n'"300 100 $rt runc:[2:INIT]"$'\n'\
+"500 100 $rt runc:[0:PARENT]"$'\n'"600 100 $rt runc:[1:CHILD]" \
   "201 100 $rt runc"$'\n'"300 100 $ct pause") || fail "short-lived runtime processes failed the check: $out"
 
 flagged stuck-runc "200 100 $rt runc" "200 100 $rt runc" "200 runc $rt"
@@ -83,5 +84,6 @@ flagged renamed "300 100 $rt runc:[2:INIT]" "300 100 $rt nginx" "300 nginx $rt"
 flagged restarted "410 100 $rt nginx" "411 100 $rt nginx" "410 nginx $rt; 411 nginx $rt"
 flagged second-only "200 100 $rt runc" "400 100 $rt nginx" "400 nginx $rt"
 flagged other-domain "200 100 system_u:system_r:unconfined_t:s0 runc" "" "200 runc system_u:system_r:unconfined_t:s0"
+flagged lookalike "200 100 $rt runc:[3:OTHER]" "" "200 runc:[3:OTHER] $rt"
 flagged stays "400 100 $rt nginx" "400 100 $rt nginx" "400 nginx $rt"
 echo "test-check-selinux: ok"
