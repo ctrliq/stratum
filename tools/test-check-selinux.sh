@@ -313,14 +313,14 @@ k='I1222 19:01:04.073204   95578 server.go:42]'
 c='time="2026-12-22T19:01:04.073254000-05:00" level=error'
 for start in '  token: |' '- client-key-data: >-' '  client-certificate-data: |2- # pem' $'\t    client-key-data: |' \
   'Dec 22 10:00:00 n1 stratum[1]:   token: |' "$k \"    client-key-data: >-\" file=\"admin.conf\"" "$c msg=\"    token: |\"" \
-  '  token : |' '  client-certificate-data : >' $'  token: |\r' $'  client-key-data: >- \r'; do
+  '  token : |' '  client-certificate-data : >' $'  token: |\r' $'  client-key-data: >- \r' "  'token': |"; do
   out=$(printf '%s\n' before "$start" unrelated '      s3cr3t-value' after | redact | redact)
   [[ $out == before$'\n'*$'\n'"$marker" && $(grep -c '' <<<"$out") == 3 ]] || fail "after '$start': $out"
 done
 # A double-quoted value that does not close on its line drops the rest too, and
 # keeps none of its first line.
 for start in '  token: "s3cr3t-first' $'  token : "s3cr3t-first \\' $'  client-key-data: "s3cr3t-first\r' \
-  '  client-certificate-data: "' "$k token: \"s3cr3t first half" '  "token": "s3cr3t-a\"s3cr3t-b'; do
+  '  client-certificate-data: "' "$k token: \"s3cr3t first half" '  "token": "s3cr3t-a\"s3cr3t-b' "  'token': \"s3cr3t-first"; do
   out=$(printf '%s\n' before "$start" '      s3cr3t-value"' after | redact | redact)
   [[ $out == before$'\n'*REDACTED$'\n'"$marker" && $(grep -c '' <<<"$out") == 3 && $out != *s3cr3t* ]] || fail "after '$start': $out"
 done
@@ -329,6 +329,38 @@ for closed in '  token: "s3cr3t-v"' $'  token : "s3cr3t-v"\r' '  token: "s3cr3t\
   out=$(printf '%s\n' "$closed" after | redact | redact)
   [[ $out == *$'\n'after ]] || fail "closed value '$closed' dropped the rest: $out"
 done
+# After a credential key and its colon nothing of the line is left, however the
+# key is quoted and whatever the value holds; the next line is.
+for line in 'token: "s3cr3t-a s3cr3t-b"' 'token: "s3cr3t-a,s3cr3t-b"' 'token: "s3cr3t-a\"s3cr3t-b"' \
+  "token: 's3cr3t-a s3cr3t-b'" 'token: s3cr3t-a,s3cr3t-b s3cr3t-c' $'token:\t"s3cr3t-a s3cr3t-b"' \
+  'token : s3cr3t-a' '"token" : "s3cr3t-a s3cr3t-b"' "'token': 's3cr3t-a s3cr3t-b'" \
+  "$c msg=\"{\\\"token\\\": \\\"s3cr3t-a s3cr3t-b\\\"}\"" '{\\\"token\\\" : \\\"s3cr3t-a,s3cr3t-b\\\"}' \
+  'client-key-data : s3cr3t-a s3cr3t-b' '"client-certificate-data": "s3cr3t-a s3cr3t-b"'; do
+  out=$(printf '%s\n' "$line" after | redact | redact)
+  [[ $out == *": REDACTED"$'\n'after && $out != *s3cr3t* ]] || fail "line '$line': $out"
+done
+# Ordinary lines, with no credential key and colon, come through unchanged.
+plain=$(printf '%s\n' "$k \"SyncLoop ADD\" source=\"api\" pods=[\"kube-system/coredns-x\"]" \
+  "$c msg=\"failed to pull image \\\"pause:3.10\\\": not found\" error=\"connection refused\"" \
+  'msg="failed to fetch anonymous token, status 401"' '    TokenExpirationSeconds:  3607' \
+  'tokens: 2' 'type=AVC msg=audit(1.1:1): avc: denied { read } for pid=1' '-----BEGIN CERTIFICATE-----')
+out=$(redact <<<"$plain" | redact)
+[[ $out == "$plain" ]] || fail "ordinary lines were changed: $out"
+# Two private keys interleaved: the first END does not end the redaction while
+# the other block is open, on separate lines or on one.
+b='-----BEGIN RSA PRIVATE KEY-----' e='-----END RSA PRIVATE KEY-----'
+for keys in "$b|s3cr3t-1|$b|s3cr3t-2|$e|s3cr3t-3|$e" "$b|s3cr3t-1|$b s3cr3t-2 $e|s3cr3t-3|$e" \
+  "$b|s3cr3t-1|$e $b|s3cr3t-2|$e" "$b $b s3cr3t-1 $e|s3cr3t-2|$e" "$e $b|s3cr3t-1|$e" \
+  "client-key-data: $b|s3cr3t-1|$e"; do
+  out=$(tr '|' '\n' <<<"before|$keys|after" | redact | redact)
+  [[ $out == before$'\n''[REDACTED PRIVATE KEY]'$'\n'after ]] || fail "keys '$keys': $out"
+done
+# One that never closes still drops the rest, and a block value that starts
+# inside a key block still drops the rest after it.
+out=$(tr '|' '\n' <<<"before|$b|s3cr3t-1|$b|s3cr3t-2|$e|s3cr3t-3|after" | redact | redact)
+[[ $out == before$'\n''[REDACTED PRIVATE KEY]' ]] || fail "an outer key that never closed: $out"
+out=$(tr '|' '\n' <<<"before|$b|  token: >|$e|  s3cr3t-value|after" | redact | redact)
+[[ $out == before$'\n''[REDACTED PRIVATE KEY]'$'\n'"$marker" ]] || fail "a block value inside a key block: $out"
 # Escaped onto one line, the value is all in its record, which alone goes.
 for record in "$k \"bad token: |\\n  s3cr3t-msg\"" "$c msg=\"x\" error=\"    token: >-\\n      s3cr3t-field\" id=abc" \
   "$c msg=\"users:\\n    client-key-data: |\\n      s3cr3t-conf\"" "$c msg=\"    token : |\\n  s3cr3t-spaced\"" "$c msg=\"{\\\"token\\\": |\\n  s3cr3t-json\\n}\""; do

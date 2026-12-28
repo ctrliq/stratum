@@ -77,47 +77,55 @@ done <"$OUT/nodes"
 # `stratum up`'s argv, or a kubeconfig, service-account token, Authorization
 # header or private key from a describe or a log line. Same two layers as
 # provision.sh's token dump: flag- and key-keyed rules, then the secrets' own
-# shapes (bootstrap token, 64-hex key, JWT, PEM block). Plain -E and basic
-# commands only, so GNU and BSD sed read it alike. A PEM block is several lines:
-# the range keeps the BEGIN line, as a marker, and drops the rest, so a block
-# with no END line drops everything after it, which fails closed. A keyed value
-# can also be a YAML block (token: | or >) over several lines. Components
-# prefix and interleave their lines, so where such a value ends cannot be told:
-# the awk stage drops everything after the line that starts it, and says so in
-# the last line, which the node's tail keeps. A double-quoted value with no
-# closing quote on its line goes the same way, and what there is of it on that
-# line is replaced. Escaped into one line (\n in a quoted klog msg or any
-# containerd field), the value is all in that record, which alone goes. It also
-# runs on the node (see
+# shapes (bootstrap token, 64-hex key, JWT, PEM block). Plain awk and sed -E
+# only, so GNU and BSD read them alike. After a credential key and its colon the
+# rest of the line goes, whatever it holds: a value's quoting cannot be relied
+# on. A PEM block is several lines, and logs can interleave two: the awk stage
+# counts the open ones, leaves a marker where the first began and drops every
+# line until the last has ended, so one with no END line drops everything after
+# it, which fails closed. A keyed value can also be a YAML block (token: | or >)
+# over several lines. Components prefix and interleave their lines, so where
+# such a value ends cannot be told: the awk stage drops everything after the line
+# that starts it, and says so in the last line, which the node's tail keeps. A
+# double-quoted value with no closing quote on its line goes the same way.
+# Escaped into one line (\n in a quoted klog msg or any containerd field), the
+# value is all in that record, which alone goes. It also runs on the node (see
 # last_lines), so it may use nothing but awk and sed. LC_ALL=C: a byte that is
 # not valid in the session's locale must not get a line past the rules.
 redact() {
   LC_ALL=C awk '
     dropping { next }
-    /(client-key-data|client-certificate-data|token)[\\"]*[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*(#[^\\]*)?\\+[rn]/ {
-      print "[REDACTED RECORD: a credential block in escaped text]"; next
+    {
+      was = depth + 0; begun = 0; rest = $0
+      while (match(rest, /-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/)) {
+        if (substr(rest, RSTART + 5, 1) == "B") { depth++; begun = 1 } else if (depth) depth--
+        rest = substr(rest, RSTART + RLENGTH)
+      }
     }
-    /(client-key-data|client-certificate-data|token)[\\"]*[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*(#.*)?("( .*)?)?\r?$/ {
+    /(client-key-data|client-certificate-data|token)[\\"\047]*[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*(#[^\\]*)?\\+[rn]/ {
+      if (!was) print "[REDACTED RECORD: a credential block in escaped text]"
+      next
+    }
+    /(client-key-data|client-certificate-data|token)[\\"\047]*[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*(#.*)?("( .*)?)?\r?$/ {
       starts = 1
     }
-    /(client-key-data|client-certificate-data|token)[\\"]*[ \t]*:[ \t]*"(\\.|[^"\\])*\\?\r?$/ {
-      sub(/"(\\.|[^"\\])*\\?\r?$/, "REDACTED"); starts = 1
+    /(client-key-data|client-certificate-data|token)[\\"\047]*[ \t]*:[ \t]*"(\\.|[^"\\])*\\?\r?$/ {
+      starts = 1
     }
-    { print }
+    begun && !was {
+      if (depth) $0 = "[REDACTED PRIVATE KEY]"
+      else sub(/-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/, "[REDACTED PRIVATE KEY]")
+    }
+    !was { print }
     starts {
       print "[REDACTED: the rest of this log was dropped at a multi-line credential value]"
       dropping = 1
     }
   ' | LC_ALL=C sed -E -e 's/--token[ =][^ ]*/--token REDACTED/g' \
          -e 's/--certificate-key[ =][^ ]*/--certificate-key REDACTED/g' \
-         -e 's/(client-key-data|client-certificate-data|token)"?: *"?[^ ",]+/\1: REDACTED/g' \
+         -e 's/(client-key-data|client-certificate-data|token)[\\"'"'"']*[[:space:]]*:.*/\1: REDACTED/' \
          -e 's/[Bb][Ee][Aa][Rr][Ee][Rr] +[^ "'"'"',]+/Bearer REDACTED/g' \
          -e 's/eyJ[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]*)*/REDACTED/g' \
-         -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/[REDACTED PRIVATE KEY]/' \
-         -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/{' \
-         -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/!d' \
-         -e 's/.*/[REDACTED PRIVATE KEY]/' \
-         -e '}' \
          -e 's/[a-z0-9]{6}\.[a-z0-9]{16}/REDACTED/g' \
          -e 's/[0-9a-f]{64}/REDACTED/g'
 }
