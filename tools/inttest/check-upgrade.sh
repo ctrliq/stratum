@@ -34,8 +34,15 @@ cp /dist/stratum "$STRATUM"
 # --- build the upgrade binary (before the cluster eats the CPU) --------------
 OLD_K8S=$(/dist/stratum version --components | awk '$1=="kubernetes"{print $2}')
 [[ -n $OLD_K8S ]] || { echo "FAIL: could not read the payload kubernetes version" >&2; exit 1; }
-# Same-length patch bump so every in-place byte replacement stays aligned.
-case $OLD_K8S in *9) NEW_K8S=${OLD_K8S%?}8 ;; *) NEW_K8S=${OLD_K8S%?}9 ;; esac
+# Higher, or the upgrade is refused as a downgrade, and the same length, so every
+# in-place byte replacement stays aligned: the next patch, or the next minor where
+# the patch would gain a digit.
+IFS=. read -r major minor patch <<<"$OLD_K8S"
+next=$((patch + 1))
+if ((${#next} > ${#patch})); then
+  minor=$((minor + 1)) next=$((${#patch} > 1 ? 10 ** (${#patch} - 1) : 0))
+fi
+NEW_K8S=$major.$minor.$next
 
 NEXT=$ROOT/upgrade/stratum-next
 mkdir -p "$ROOT/upgrade"
@@ -556,6 +563,7 @@ pass "(f) a new build of the same Kubernetes release was installed"
 # --- (h) no downgrade ----------------------------------------------------------
 # /dist/stratum installs OLD_K8S, older than the node now. Refused by the
 # installed binary before it hands off, and by the upgrade binary run directly.
+H_SUM=$(manifests_sum)
 for from in "$STRATUM" /dist/stratum; do
   if out=$("$from" upgrade --from /dist/stratum --soak 5 2>&1); then
     fail "$from upgraded the node to the older kubernetes $OLD_K8S"
@@ -564,6 +572,7 @@ for from in "$STRATUM" /dist/stratum; do
   fi
 done
 assert_eq "the refused downgrade left the installed stratum" "$(sha "$NEXT2")" "$(sha "$STRATUM")"
+assert_eq "the refused downgrade left the manifests" "$H_SUM" "$(manifests_sum)"
 assert_eq "the refused downgrade left the kubelet" "$KUBELET_BEFORE" "$("$ROOT/bin/kubelet" --version)"
 pass "(h) a downgrade is refused and the node is unchanged"
 
