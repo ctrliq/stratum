@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Temporary: runs one etcd upgrade and rollback check in a stratum checkout. Everything the run
-# prints or leaves behind goes to <outdir>/raw, which stays on the runner; publish.py turns that
-# into what may be published. This script's own output is times and counts.
+# Temporary: runs one etcd upgrade and rollback check in a stratum checkout, and leaves what it saw
+# in <outdir>/raw, which stays on the runner; publish.py turns that into what may be published.
+# Nothing this script prints is fit to publish: step.sh sends all of it to a private file.
 #
 # usage: PREVIOUS=<released stratum> run-etcd-upgrade.sh <checkout> <single|ha> <release tag> <outdir>
 set -euo pipefail
@@ -55,7 +55,7 @@ set -m
 PREVIOUS=$PREVIOUS "$repo/tools/inttest-run.sh" "tools/inttest/$name.sh" >"$raw/check.log" 2>&1 </dev/null &
 test_pid=$!
 set +m
-start=$SECONDS beat=0 rc=
+start=$SECONDS rc=
 while kill -0 "$test_pid" 2>/dev/null; do
   if (( SECONDS - start >= limit )); then
     echo "no result after $((SECONDS - start))s: taking a snapshot and stopping the test"
@@ -74,11 +74,6 @@ while kill -0 "$test_pid" 2>/dev/null; do
     sample=$(timeout 20 docker exec "$c" sh -c 'echo "$(awk "/^MemAvailable/{print \$2}" /proc/meminfo) $(df -Pk /var/lib/stratum | awk "NR==2{print \$3, \$4}")"' 2>/dev/null) &&
       [[ $sample =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] && echo "$sample" >>"$raw/host.txt" || true
   done
-  # Into the job log as it happens, in case the runner dies and nothing is uploaded.
-  if (( SECONDS - start >= beat )); then
-    beat=$((beat + 60))
-    echo "heartbeat $(date -u +%T) elapsed=$((SECONDS - start))s mem-avail/disk-used/disk-free-KiB=$(tail -1 "$raw/host.txt" 2>/dev/null | tr ' ' /) checks-ok=$(grep -c '^@@check [a-z0-9-]* ok$' "$raw/check.log" || true) checks-failed=$(grep -c '^@@check [a-z0-9-]* FAIL$' "$raw/check.log" || true)"
-  fi
   sleep 3
 done
 if [[ -z $rc ]]; then

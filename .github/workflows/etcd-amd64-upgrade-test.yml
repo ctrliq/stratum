@@ -158,6 +158,7 @@ jobs:
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
       # No token in this step: nothing it starts, the privileged node containers included, needs one.
+      # step.sh keeps everything the test prints out of the job log.
       - name: upgrade, roll back, compare
         timeout-minutes: 55
         env:
@@ -165,7 +166,7 @@ jobs:
           PREVIOUS_TAG: ${{ matrix.previous }}
           TOPOLOGY: ${{ matrix.topology }}
           TEST_TIMEOUT: "2700"
-        run: harness/tools/etcd-amd64/run-etcd-upgrade.sh src "$TOPOLOGY" "$PREVIOUS_TAG" "$RUNNER_TEMP/out"
+        run: harness/tools/etcd-amd64/step.sh src "$TOPOLOGY" "$PREVIOUS_TAG" "$RUNNER_TEMP/out"
       # The verdict, and the only files made from the run that are published.
       - name: verdict and publishable files
         if: always()

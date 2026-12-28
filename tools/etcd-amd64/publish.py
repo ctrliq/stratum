@@ -21,10 +21,25 @@ MISSING, CRASH, FAILED = "evidence missing", "etcd crash or restart", "check fai
 TS = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)"
 CRI = re.compile(rf"({TS}) (stdout|stderr) ([FP]) (.*)", re.S)
 VERSION = re.compile(r'"(?:etcd-version|local-server-version)":"(\d{1,3}\.\d{1,3}\.\d{1,3})"')
+# containerd's own log lines: the list of record for etcd containers.
+CTRD = re.compile(r"@@ctrd (single|cp[123]) (.*)")
+CREATE = re.compile(
+    rf'time="({TS})" level=info msg="CreateContainer within sandbox \\"([0-9a-f]{{64}})\\" for (?:container )?'
+    r'name:\\"etcd\\"(?: +attempt:(\d+))?(?: returns container id \\"([0-9a-f]{64})\\")?"')
+CTRD_EXIT = re.compile(
+    rf'time="{TS}" level=info msg="received container exit event container_id:\\"([0-9a-f]{{64}})\\" +'
+    r'id:\\"\1\\" +(?:pid:\d+ +)?(?:exit_status:(\d+) +)?exited_at:')
+RECORD = re.compile(r"@@record (single|cp[123]) (\d+)")
+RUNNING = re.compile(r"@@running (single|cp[123]) ([0-9a-f]{64})")
+UNTERMINATED = re.compile(r"@@unterminated (single|cp[123]) ([0-9a-f]{64})\.(\d+)")
+# Logged at error level by every clean stop, so it is tolerated only with a confirmed exit status 0.
+SHUTDOWN_ERROR = "setting up serving from embedded etcd failed."
+# The start of a record that was cut off, when it still shows a crash.
+CRASH_START = re.compile(
+    r'\{"level":"(?:panic|fatal)"|panic: |fatal error: |\[signal |SIG[A-Z]|unexpected fault address|.*found data inconsistency')
 CHECK = re.compile(r"@@check ([a-z0-9-]+) (ok|FAIL)")
 LOG = re.compile(r"@@log (single|cp[123]) ([0-9a-f]{64})\.(\d+)")
 ENDLOG = re.compile(r"@@endlog (single|cp[123]) ([0-9a-f]{64})\.(\d+) (\d+)")
-EXIT = re.compile(r"@@exit (single|cp[123]) .*?(\{.*\})")
 DUMPED = re.compile(r"@@dumped (single|cp[123])")
 
 LEVELS = {"debug", "info", "warn", "error", "dpanic", "panic", "fatal"}
@@ -88,12 +103,13 @@ def describe(text, known):
 
 class Evidence:
     def __init__(self):
-        self.checks, self.logs, self.exits, self.dumped, self.cut = {}, {}, {}, set(), set()
+        self.checks, self.logs, self.dumped, self.cut, self.unterminated = {}, {}, set(), set(), set()
+        self.records, self.seen_records, self.running = {}, set(), set()
 
     def read(self, path):
         if not path.is_file():
             return
-        open_key, body = None, []
+        open_key, body, counted = None, [], Counter()
         # split("\n"), not splitlines(): a log line may hold other separators.
         for line in path.read_bytes().decode("utf-8", "replace").split("\n"):
             if open_key:
@@ -111,52 +127,83 @@ class Evidence:
                     continue
             if m := LOG.fullmatch(line):
                 open_key, body = m.group(1, 2, 3), []
+            elif m := CTRD.fullmatch(line):
+                self.records.setdefault(m[1], set()).add(m[2])
+                counted[m[1]] += 1
+            elif (m := RECORD.fullmatch(line)) and int(m[2]) == counted[m[1]]:
+                self.seen_records.add(m[1])
+                counted[m[1]] = 0
+            elif m := UNTERMINATED.fullmatch(line):
+                self.unterminated.add(m.group(1, 2, 3))
+            elif m := RUNNING.fullmatch(line):
+                self.running.add((m[1], m[2]))
             elif m := CHECK.fullmatch(line):
                 self.checks.setdefault(m.group(1), set()).add(m.group(2))
             elif m := DUMPED.fullmatch(line):
                 self.dumped.add(m.group(1))
-            elif m := EXIT.match(line):
-                try:
-                    event = json.loads(m.group(2))
-                    # an exec has its own id; the container's own process has the container's
-                    if event["id"] == event["container_id"]:
-                        self.exits[m.group(1), event["id"]] = int(event.get("exit_status", 0))
-                except (ValueError, KeyError, TypeError):
-                    pass  # a missing exit status is reported as such
         if open_key:
             self.cut.add(open_key)
 
-    def instances(self, node, known):
-        """One per etcd container, oldest first."""
-        files = {}
-        for (n, cid, ino), lines in self.logs.items():
-            if n == node and lines:
-                files.setdefault(cid, []).append(lines)
-        found = []
-        for cid, parts in files.items():
-            inst = {"cid": cid, "start": None, "version": None, "lines": [], "count": Counter()}
-            partial = ""
-            for raw in (line for part in sorted(parts, key=lambda p: p[0]) for line in part):
+    def containers(self, node):
+        """containerd's account of a node: etcd containers oldest first, exit statuses, gaps."""
+        asked, created, exits, unread = set(), {}, {}, 0
+        for line in self.records.get(node, ()):
+            if m := CREATE.match(line):
+                when, sandbox, attempt, cid = m.groups()
+                key = sandbox, int(attempt or 0)
+                if cid:
+                    created[cid] = when, key
+                else:
+                    asked.add(key)
+            elif m := CTRD_EXIT.match(line):
+                exits.setdefault(m[1], set()).add(int(m[2] or 0))
+            elif 'name:\\"etcd\\"' in line:
+                unread += 1
+        order = sorted(created, key=lambda cid: created[cid][0])
+        found = [{"cid": cid, "created": created[cid][0], "attempt": created[cid][1][1]} for cid in order]
+        return found, exits, len(asked - {key for _, key in created.values()}), unread
+
+    def log(self, node, cid, known):
+        """What one container's captured log says."""
+        parts = sorted(((lines, (n, c, ino) in self.unterminated)
+                        for (n, c, ino), lines in self.logs.items() if (n, c) == (node, cid) and lines),
+                       key=lambda p: p[0][0])
+        got = {"captured": bool(parts), "version": None, "lines": [], "count": Counter(),
+               "broken": False, "shutdown_error": False}
+        count, partial = got["count"], {}
+
+        def cut_off(when, text):
+            got["broken"] = True
+            got["shutdown_error"] |= SHUTDOWN_ERROR in text
+            if CRASH_START.match(text):
+                count["crash"] += 1
+                got["lines"].append(f"{when} cut-off record of a crash")
+
+        for lines, unterminated in parts:
+            for k, raw in enumerate(lines):
                 m = CRI.fullmatch(raw)
                 if not m:
-                    inst["count"]["unknown"] += 1
+                    cut_off("unknown-time", raw)
                     continue
-                ts, _, tag, text = m.groups()
-                inst["start"] = inst["start"] or ts
-                if tag == "P":
-                    partial += text
+                when, stream, tag, text = m.groups()
+                if tag == "P" or unterminated and k == len(lines) - 1:
+                    partial[stream] = when, partial.get(stream, (None, ""))[1] + text
                     continue
-                text, partial = partial + text, ""
-                if not inst["version"] and (v := VERSION.search(text)):
-                    inst["version"] = v.group(1)
+                text = partial.pop(stream, (None, ""))[1] + text
+                if not got["version"] and (v := VERSION.search(text)):
+                    got["version"] = v.group(1)
+                got["shutdown_error"] |= SHUTDOWN_ERROR in text
                 kind, level, msg = describe(text, known)
-                inst["count"][kind] += 1
+                if kind == "unknown" and text.startswith("{"):
+                    cut_off(when, text)  # etcd's own lines are whole JSON objects
+                    continue
+                count[kind] += 1
                 if kind in ("crash", "notable"):
-                    inst["count"]["unrecognised messages"] += msg.endswith(UNKNOWN)
-                    inst["lines"].append(f"{ts} {level} {msg}")
-            if inst["start"]:
-                found.append(inst)
-        return sorted(found, key=lambda i: i["start"])
+                    count["unrecognised messages"] += msg.endswith(UNKNOWN)
+                    got["lines"].append(f"{when} {level} {msg}")
+        for when, text in partial.values():
+            cut_off(when, text)
+        return got
 
 
 def expected_checks(kind):
@@ -180,39 +227,67 @@ def expected_checks(kind):
 
 
 def node_report(node, evidence, old, new, known, problems):
-    instances = evidence.instances(node, known)
-    seen = [i["version"] or "unknown" for i in instances]
+    def problem(label, text):
+        problems.append((label, f"{node}: {text}"))
+
+    containers, exits, unanswered, unread = evidence.containers(node)
+    logs = [evidence.log(node, c["cid"], known) for c in containers]
+    seen = [log["version"] or "unknown" for log in logs]
     complete = seen == [old, new, old]
     if node not in evidence.dumped:
-        problems.append((MISSING, f"{node}: no final capture"))
+        problem(MISSING, "no final capture")
+    if node not in evidence.seen_records:
+        problem(MISSING, "containerd's log, the record of its containers, is not complete")
+    if unanswered:
+        problem(MISSING, f"{unanswered} etcd container creations with no result")
+    if unread:
+        problem(MISSING, f"{unread} containerd records about etcd could not be read")
     if any(k[0] == node and k not in evidence.logs for k in evidence.cut):
-        problems.append((MISSING, f"{node}: a captured log was cut off"))
-    if len(instances) > 3:
-        problems.append((CRASH, f"{node}: {len(instances)} etcd instances, expected 3"))
+        problem(MISSING, "a captured log was cut off")
+    listed = {c["cid"] for c in containers}
+    for cid in sorted({c for n, c, _ in evidence.logs if n == node} - listed):
+        problem(MISSING, f"a captured etcd log, container {cid[:12]}, is not in containerd's record")
+        if evidence.log(node, cid, known)["count"]["crash"]:
+            problem(CRASH, f"crash lines in container {cid[:12]}")
+    if len(containers) > 3:
+        problem(CRASH, f"{len(containers)} etcd containers, expected 3")
     elif not complete:
-        problems.append((MISSING, f"{node}: expected etcd {old}, {new}, {old}; captured {', '.join(seen) or 'none'}"))
-    report, log = [], []
-    for k, inst in enumerate(instances):
+        problem(MISSING, f"expected etcd {old}, {new}, {old}; saw {', '.join(seen) or 'none'}")
+
+    report, out = [], []
+    for k, (container, log) in enumerate(zip(containers, logs)):
         name = STAGES[k] if complete else f"instance {k + 1}"
-        status = evidence.exits.get((node, inst["cid"]))
-        count = inst["count"]
+        cid, count = container["cid"], log["count"]
+        statuses = exits.get(cid, set())
+        final = complete and k == 2
+        running = (node, cid) in evidence.running
+        if container["attempt"]:
+            problem(CRASH, f"{name}: restart number {container['attempt']}")
+        if not log["captured"]:
+            problem(MISSING, f"{name}: no captured log")
+        if log["broken"]:
+            problem(MISSING, f"{name}: a log record is cut off or unreadable")
         if count["crash"]:
-            problems.append((CRASH, f"{node} {name}: {count['crash']} crash or inconsistency lines"))
-        if complete and name == "rolled back":
-            if status is not None:
-                problems.append((CRASH, f"{node} {name}: exited, status {status}"))
-        elif status is None:
-            if complete:
-                problems.append((MISSING, f"{node} {name}: no exit status"))
-        elif status != 0:
-            problems.append((CRASH, f"{node} {name}: exit status {status}"))
-        header = (f"{node} {name}: etcd {seen[k]}, started {inst['start']}, container {inst['cid'][:12]}, "
-                  f"exit status {'none' if status is None else status}")
+            problem(CRASH, f"{name}: {count['crash']} crash or inconsistency lines")
+        for status in sorted(statuses - {0}):
+            problem(CRASH, f"{name}: exit status {status}")
+        if final and statuses == {0}:
+            problem(CRASH, f"{name}: exited, status 0")
+        if not statuses and k < len(containers) - 1:
+            problem(MISSING, f"{name}: no exit status")
+        if final and not running:
+            problem(MISSING, f"{name}: not seen running when judged")
+        if log["shutdown_error"] and statuses != {0}:
+            problem(CRASH if statuses or final else MISSING,
+                    f"{name}: logged the shutdown error without a confirmed exit status 0")
+        state = ", ".join(map(str, sorted(statuses))) or ("none, running" if running else "none")
+        header = (f"{node} {name}: etcd {seen[k]}, created {container['created']}, container {cid[:12]}, "
+                  f"exit status {state}")
         report.append(f"{header}, crash lines {count['crash']}, warn or error {count['notable']}, "
                       f"unrecognised messages {count['unrecognised messages']}, "
                       f"unrecognised lines {count['unknown']}, info lines {count['quiet']}")
-        log += [f"===== {header} =====", *inst["lines"]]
-    return report, log
+        out += [f"===== {header} =====", *log["lines"]]
+    return report, out
 
 
 def hang_report(lines):
@@ -245,6 +320,9 @@ def main(argv):
     out, kind, old, new = pathlib.Path(argv[0]), argv[1], argv[2], argv[3]
     raw, public = out / "raw", out / "public"
     public.mkdir(parents=True, exist_ok=True)
+    # Only files written below, from this run, may be uploaded beside the workflow's run-info.txt.
+    for stale in [*public.glob("etcd-*"), *(public / n for n in ("results.txt", "host.txt", "hang.txt"))]:
+        stale.unlink(missing_ok=True)
     known = known_messages()
     evidence = Evidence()
     evidence.read(raw / "check.log")
