@@ -1,0 +1,668 @@
+# Static log messages from etcd 3.6.6, 3.6.8, 3.6.18, 3.7.0, 3.7.3 and raft 3.6.0, 3.7.0: every literal string passed to a
+# warn, error, panic or fatal call, with no placeholder other than a number (%d, %x). publish.py publishes
+# a log message only if it is one of these.
+%d is in Learners and Voters[0]
+%d is in Learners and Voters[1]
+%d is in Learners, but is not marked as learner
+%d is in LearnersNext, but is already marked as learner
+%d is in LearnersNext, but not Voters[1]
+%x A tick missed to fire. Node blocks too long!
+%x appending new entries to log would exceed uncommitted entry size limit; dropping proposal
+%x attempted to restore snapshot as leader; should never happen
+%x cannot campaign at term %d since there are still pending configuration changes to apply
+%x invalid format of MsgReadIndexResp from %x, entries count: %d
+%x is unpromotable and can not campaign
+%x is unpromotable; campaign() should have been called
+%x state.commit %d is out of range [%d, %d]
+%x stepped down to follower since quorum is not active
+%x stepped empty MsgProp
+'compact' got an unexpected empty keyIndex
+'data-dir' was empty; using default
+'get' got an unexpected empty keyIndex
+'has-role' requested for non-existing user
+'put' with an unexpected smaller revision
+'restore' got an unexpected non-empty generations
+'root' user cannot revoke 'root' role
+'since' got an unexpected empty keyIndex
+'tombstone' got an unexpected empty keyIndex
+--advertise-client-urls is required when --listen-client-urls is set explicitly
+--election-timeout must be >0 (set to %dms)
+--experimental-warning-unary-request-duration is deprecated, and will be decommissioned in v3.7. 
+--heartbeat-interval must be >0 (set to %dms)
+--insecure-skip-tls-verify was given, this grpc proxy process skips authentication of etcd server TLS certificates. This option should be enabled only for testing purposes.
+--log-outputs requires a single file path when --log-rotate-config-json is defined
+--logger=capnslog is removed in v3.5
+/health error
+Advance must not be called when using AsyncStorageWrites
+AllowedCN is deprecated, use AllowedCNs instead
+AllowedHostname is deprecated, use AllowedHostnames instead
+Apply, could not find a header
+AutoLeave must be false when not joint
+Called inside of APPLY!
+Called outside of APPLY!
+Cannot downgrade from cluster-version to downgrade-target
+Cannot downgrade from minimal-server-version to downgrade-target
+Cannot marshal raftpb.ConfState
+Cannot recover from revert error
+Cannot unmarshal confState json retrieved from the backend
+Changing major storage version is not supported
+Configure http server failed
+Configure https server failed
+Current member isn't a leader
+Current member isn't a leader, skip waiting for the read index
+Detected compaction hash mismatch
+Detected compaction hash mismatch but cannot identify the corrupted members, so intentionally set the memberID as 0
+Detected that checkpointing is enabled without persistence. Consider enabling feature gate LeaseCheckpointPersist
+Failed compaction
+Failed to check current member's leadership
+Failed to configure the http server
+Failed to detect schema version
+Failed to detect storage schema version. Please wait till wal snapshot before upgrading cluster.
+Failed to monitor cluster version
+Failed to validate schema
+Health check error
+Health request error
+Ignore the checkpoint request because current member isn't a leader
+Ignore the lease revoking request because current member isn't a leader
+Lock called outside of unit test!
+Refusing to run etcd on unsupported architecture since ETCD_UNSUPPORTED_ARCH is not set
+Running http and grpc server on single port. This is not recommended for production.
+Skipped peer's hash
+Syncing member in v3store
+Unexpected lease renew context error
+Unexpected negative revision range start
+V2 discovery is deprecated!
+V2 discovery settings (i.e., --discovery) or v3 discovery settings (i.e., --discovery-token, --discovery-endpoints) are not set
+V3 discovery settings (i.e., --discovery-token, --discovery-endpoints) are not set
+Validation on configuration change failed
+Verification failed
+WARNING: --v2-deprecation=write-only-skip-check is enabled; v2 content detected, but validation check is being bypassed
+aborting cluster version update; server is stopped
+adjusted commit index %d exceeds the last WAL entry index %d
+adjusted commit index is ahead of the last WAL entry
+adjusting watch progress notify interval to minimum period
+advertise client URLs are not set
+after(%d) is out of range [committed(%d)]
+applied(%d) is out of range [prevApplied(%d), committed(%d)]
+apply request took too long
+applyEntryNormal, could not find a header
+applying entry size (%d-%d)=%d not positive
+applying(%d) is out of range [prevApplying(%d), committed(%d)]
+automatically generate certificates
+bootstrap failed
+but could not find valid cluster configuration
+cURL the discovery token URL for details
+can't both deliver and drop msgs to %d
+canceled sending merged snapshot; server stopping
+cannot add a feature gate after adding it to the flag set
+cannot cert file
+cannot create cert directory
+cannot delete 'root' role
+cannot delete 'root' user
+cannot fetch hash from remote peer; local member is behind
+cannot fetch hash from slow remote peer
+cannot find a user for permission check
+cannot generate ECDSA key
+cannot generate cert
+cannot generate random number
+cannot generate x509 certificate
+cannot key file
+cannot set special environment variable
+cannot use %x as member id
+cfg.LearnersNext must be nil when not joint
+cfg.Voters[1] must be nil when not joint
+changing major storage version is not supported
+check data dir if previous bootstrap succeeded
+check file permission
+checkInitialHashKV failed
+cipher suites cannot be configured when only TLS1.3 is enabled
+closed TCP streaming connection with remote peer
+closing client listener
+closing peer listener
+cluster ID mismatch
+cluster version of remote member is not compatible; too high
+cluster version of remote member is not compatible; too low
+compact %d is out of bound lastindex(%d)
+compact revision from follower must be less than or equal to leader's
+compaction encountered error
+conflicting environment variable is shadowed by corresponding command-line flag (either unset environment variable or disable flag))
+consistent index was never saved
+context done before to found matching log
+could not find default host
+could not find default interface
+could not find default route
+could not retrieve cluster information from the given URLs
+could not visit EnumNumber [%d]
+couldn't read members from backend
+creating a new session to rejoin
+creating peer listener failed
+data-dir used by this member must be removed
+deactivated endpoint
+detected custom v2store content. Etcd v3.5 is the last version allowing to access it using API v2. Please remove the content.
+detected disallowed v2 WAL for stage --v2-deprecation=write-only
+discovery URL should not be set when joining existing initial cluster
+discovery failed
+discovery failed to get cluster
+discovery failed to join cluster
+discovery token is ignored since cluster already initialized; valid logs are found
+do not reuse discovery token; generate a new one to bootstrap a cluster
+dropped Raft message since receiving buffer is full (overloaded network)
+dropped Raft message since sending buffer is full (overloaded network)
+dropped internal Raft message since receiving buffer is full (overloaded network)
+dropped internal Raft message since sending buffer is full
+dropped internal Raft message since sending buffer is full (overloaded network)
+dup id %x
+empty entry was dropped
+enabling feature gate LeaseCheckpointPersist requires enabling feature gate LeaseCheckpoint
+entries' hi(%d) is out of bound lastindex(%d)
+entries[%d:%d) is unavailable from storage
+entry %d conflict with committed entry [committed(%d)]
+error while waiting for peers
+etcdserver: failed to register grpc metrics
+exceeded recommended request limit
+execute job failed
+failed NewURLs
+failed auto periodic compaction
+failed auto revision compaction
+failed hash kv request
+failed to activate endpoint (stay inactive for another interval)
+failed to add peer into prober
+failed to apply request
+failed to assign already-used simple token to a user
+failed to assign token for lease revoking
+failed to attach a lease
+failed to begin tx
+failed to bootstrap; discovery token was already used
+failed to cancel downgrade
+failed to cancel etcd watcher
+failed to check hash KV
+failed to close Raft storage
+failed to close WAL
+failed to close WAL during cleanup
+failed to close WAL during reopen
+failed to close connection
+failed to close connection with remote peer
+failed to close database
+failed to close database snapshot
+failed to close old backend
+failed to close remote peer connection
+failed to close snapshot
+failed to close the parent data directory file
+failed to close tmp database
+failed to close: 
+failed to commit tx
+failed to compact
+failed to configure
+failed to convert response
+failed to copy
+failed to create TLS listener
+failed to create WAL
+failed to create a bucket
+failed to create a merged permission
+failed to create a session
+failed to create a temporary WAL directory
+failed to create backup file
+failed to create client certificate
+failed to create peer certificate
+failed to create removedMember
+failed to create snapshot
+failed to create snapshot directory
+failed to create token provider
+failed to decode Raft message
+failed to defragment
+failed to delete a bucket
+failed to delete a key
+failed to delete during compaction
+failed to delete member from store
+failed to detach old lease from a key
+failed to encode members response
+failed to encode membership members
+failed to encode message
+failed to establish endpoint watch
+failed to establish first index %d; got %d
+failed to find [SNAPSHOT-INDEX].snap.db
+failed to find a bucket
+failed to find client cert files
+failed to find local ID in cluster members
+failed to find peer cert files
+failed to find remote peer in cluster
+failed to flock an initial WAL file
+failed to fsync
+failed to fsync database directory
+failed to fsync snap directory after saving database snapshot
+failed to fsync the parent data directory file
+failed to generate prefix of internally used token
+failed to get client self-signed certs
+failed to get cluster members from discovery service
+failed to get cluster response
+failed to get cluster size from discovery service
+failed to get cluster version from store
+failed to get downgrade enabled status
+failed to get file descriptor limit
+failed to get file descriptor usage
+failed to get from discovery server
+failed to get hashKV
+failed to get members from store
+failed to get peer self-signed certs
+failed to get raft cluster member(s) from the given URLs
+failed to get read index from Raft
+failed to get removed members from store
+failed to get snapshot from Raft storage
+failed to get users
+failed to get version
+failed to list data directory
+failed to lock file
+failed to marshal 'authpb.Role'
+failed to marshal alarm member
+failed to marshal attributes
+failed to marshal downgrade information
+failed to marshal hashKV response
+failed to marshal leader stats
+failed to marshal member
+failed to marshal mvccpb.KeyValue
+failed to marshal raftAttributes
+failed to nodeToMember
+failed to notify systemd for readiness
+failed to obtain claims from a JWT token
+failed to obtain revision claims from jwt token
+failed to obtain user claims from jwt token
+failed to open WAL
+failed to open database
+failed to open snapshot backend
+failed to open the parent data directory
+failed to parse URL Host while resolving URL
+failed to parse WAL file name
+failed to parse WAL name
+failed to parse a JWT token
+failed to parse cluster ID
+failed to parse cluster version of remote member
+failed to parse index from filename
+failed to parse member id from key
+failed to parse path into ID
+failed to parse server version of remote member
+failed to parse type %d in msgappv2 stream
+failed to preallocate an initial WAL file
+failed to preallocate space when creating a new WAL
+failed to process Raft message
+failed to promote a member
+failed to provision endpointsManager
+failed to publish local member to cluster through raft
+failed to purge snap db file
+failed to purge snap file
+failed to purge wal file
+failed to put a watch response on the watcher's proxy stream channel,err is timeout
+failed to reach the peer URL
+failed to read Raft message
+failed to read WAL, cannot be repaired
+failed to read a snap file
+failed to read body of cluster response
+failed to read body of response
+failed to read empty snapshot data
+failed to read empty snapshot file
+failed to read file
+failed to receive lease keepalive request from gRPC stream
+failed to receive watch request from gRPC stream
+failed to recover from snapshot
+failed to recover v3 backend from snapshot
+failed to register members itself to the discovery service
+failed to release Raft wal
+failed to release wal
+failed to remove a broken snap file
+failed to remove db.tmp after defragmentation completed
+failed to remove file
+failed to remove orphaned .snap.db file
+failed to remove temp file(s) in snapshot directory
+failed to remove temporary file
+failed to rename WAL during cleanup
+failed to rename a broken snap file
+failed to rename the temporary WAL directory
+failed to rename tmp database
+failed to repair
+failed to repair WAL
+failed to reset listener
+failed to resolve URL Host
+failed to resolve URL Host; returning
+failed to resolve during SRV discovery
+failed to restore alarm store
+failed to restore mvcc store
+failed to restore v2 store
+failed to revoke lease
+failed to rollback tx
+failed to save Raft hard state and entries
+failed to save Raft snapshot
+failed to save cluster version to store
+failed to save hard state and entries
+failed to save incoming database snapshot
+failed to save member to store
+failed to save snapshot
+failed to save v2 store
+failed to seek an initial WAL file
+failed to send database snapshot
+failed to send database snapshot to writer
+failed to send lease keepalive response to gRPC stream
+failed to send pending watch response to gRPC stream
+failed to send watch control response to gRPC stream
+failed to send watch response to gRPC stream
+failed to set up TLS
+failed to setup grpc-gateway client
+failed to start
+failed to sync Raft snapshot
+failed to tombstone an existing key
+failed to truncate
+failed to unlock/close
+failed to unmarshal
+failed to unmarshal 'authpb.Role'
+failed to unmarshal 'authpb.User'
+failed to unmarshal Raft message
+failed to unmarshal cluster response
+failed to unmarshal confChangeContext
+failed to unmarshal downgrade information
+failed to unmarshal member
+failed to unmarshal mvccpb.KeyValue
+failed to unmarshal raftpb.Snapshot
+failed to unmarshal request
+failed to unmarshal response
+failed to unmarshal snappb.Snapshot
+failed to update attributes
+failed to update cluster version
+failed to update raftAttributes
+failed to update storage version
+failed to update; member unknown
+failed to validate discovered endpoints
+failed to verify flags
+failed to write a snap file
+failed to write to a bucket
+failed version compatibility check
+file descriptor limit of etcd process is too low; please set higher
+flag is no longer supported - ignoring
+forgot to set --initial-advertise-peer-urls?
+forgot to set --initial-cluster?
+found different compact revision values from remote peer
+found different hash values from remote peer
+found hash mismatch
+found invalid environment variable
+found invalid file under data directory
+found unexpected non-snap file; skipping
+gRPC proxy server metrics URL returned
+got 0 entries in [%d, %d)
+got different member ID
+grpc gateway failed to dial
+grpc service status changed
+ignored file in WAL directory
+ignored grant role request to a user
+ignored out-of-date read index response; local node read indexes queueing up and waiting to be in sync with leader
+ignored streaming request; ID mismatch
+ignoring MsgForgetLeader due to ReadOnlyLeaseBased
+ignoring client auto TLS since certs given
+ignoring common name in gRPC-gateway proxy request
+ignoring empty host
+ignoring invalid host URL
+ignoring invalid host:port
+ignoring peer auto TLS since certs given
+illegal v2store content
+incompatible with current running cluster
+index, %d, is out of range [%d]
+initial cluster unset and no discovery URL found
+initial cluster unset and no discovery endpoints found
+interrupted due to stop signal
+invalid auth token
+invalid authentication was requested
+invalid datadir; both member and proxy directories exist
+invalid downgrade; server version is lower than determined cluster version
+invalid endpoint selection mode: %d
+invalid peer-transport-security
+invalid resolver-ttl %d
+invalid slice %d > %d
+invalid token option
+invalid unstable.slice %d > %d
+ioutil: expect EOF
+ioutil: short read
+it isn't recommended to use default name, please set a value for --name. 
+leader failed to send out heartbeat on time; took too long, leader is overloaded likely from slow disk
+leader found higher-versioned member
+leadership transfer failed
+lease ID must be 8-byte
+lease: TTL id mismatch
+lease: renew id mismatch
+lease: response body exceeds %d bytes limit
+listener failed
+lost TCP streaming connection with remote peer
+match not found. 
+member count is unequal
+member has been registered with discovery service
+member not found
+member with duplicated name has already been registered
+message exceeded backend quota; raising alarm
+missing log entry [last: %d, append at: %d]
+missing term information
+multiple discovery or bootstrap flags are set. 
+no progress for %d
+not implemented apply
+not supported for learner
+not supported request type by gRPC proxy
+or use a new discovery token if previous bootstrap failed
+ordering recovery failed, retrying in 1s
+path is already registered by user handler
+payload is not a github.com/golang/protobuf/proto message
+peer became inactive (message send to peer failed)
+pending MsgReadIndex should be released only after first commit in current term
+prober detected unhealthy status
+prober found high clock drift
+problem loading JWT options
+process is still running
+proto: CampaignRequest: illegal tag %d (wire type %d)
+proto: CampaignRequest: wiretype end group for non-group
+proto: CampaignResponse: illegal tag %d (wire type %d)
+proto: CampaignResponse: wiretype end group for non-group
+proto: ConfChange: illegal tag %d (wire type %d)
+proto: ConfChange: wiretype end group for non-group
+proto: ConfChangeSingle: illegal tag %d (wire type %d)
+proto: ConfChangeSingle: wiretype end group for non-group
+proto: ConfChangeV2: illegal tag %d (wire type %d)
+proto: ConfChangeV2: wiretype end group for non-group
+proto: ConfState: illegal tag %d (wire type %d)
+proto: ConfState: wiretype end group for non-group
+proto: Entry: illegal tag %d (wire type %d)
+proto: Entry: wiretype end group for non-group
+proto: HardState: illegal tag %d (wire type %d)
+proto: HardState: wiretype end group for non-group
+proto: LeaderKey: illegal tag %d (wire type %d)
+proto: LeaderKey: wiretype end group for non-group
+proto: LeaderRequest: illegal tag %d (wire type %d)
+proto: LeaderRequest: wiretype end group for non-group
+proto: LeaderResponse: illegal tag %d (wire type %d)
+proto: LeaderResponse: wiretype end group for non-group
+proto: Lease: illegal tag %d (wire type %d)
+proto: Lease: wiretype end group for non-group
+proto: LeaseInternalRequest: illegal tag %d (wire type %d)
+proto: LeaseInternalRequest: wiretype end group for non-group
+proto: LeaseInternalResponse: illegal tag %d (wire type %d)
+proto: LeaseInternalResponse: wiretype end group for non-group
+proto: LockRequest: illegal tag %d (wire type %d)
+proto: LockRequest: wiretype end group for non-group
+proto: LockResponse: illegal tag %d (wire type %d)
+proto: LockResponse: wiretype end group for non-group
+proto: Message: illegal tag %d (wire type %d)
+proto: Message: wiretype end group for non-group
+proto: ProclaimRequest: illegal tag %d (wire type %d)
+proto: ProclaimRequest: wiretype end group for non-group
+proto: ProclaimResponse: illegal tag %d (wire type %d)
+proto: ProclaimResponse: wiretype end group for non-group
+proto: Record: illegal tag %d (wire type %d)
+proto: Record: wiretype end group for non-group
+proto: ResignRequest: illegal tag %d (wire type %d)
+proto: ResignRequest: wiretype end group for non-group
+proto: ResignResponse: illegal tag %d (wire type %d)
+proto: ResignResponse: wiretype end group for non-group
+proto: Snapshot: illegal tag %d (wire type %d)
+proto: Snapshot: wiretype end group for non-group
+proto: SnapshotMetadata: illegal tag %d (wire type %d)
+proto: SnapshotMetadata: wiretype end group for non-group
+proto: UnlockRequest: illegal tag %d (wire type %d)
+proto: UnlockRequest: wiretype end group for non-group
+proto: UnlockResponse: illegal tag %d (wire type %d)
+proto: UnlockResponse: wiretype end group for non-group
+proto: illegal wireType %d
+proto: integer overflow
+proto: negative length found during unmarshaling
+proto: snapshot: illegal tag %d (wire type %d)
+proto: snapshot: wiretype end group for non-group
+proto: unexpected end of group
+proto: wrong wireType = %d for field AutoLeave
+proto: wrong wireType = %d for field Changes
+proto: wrong wireType = %d for field Commit
+proto: wrong wireType = %d for field ConfState
+proto: wrong wireType = %d for field Context
+proto: wrong wireType = %d for field Crc
+proto: wrong wireType = %d for field Data
+proto: wrong wireType = %d for field Entries
+proto: wrong wireType = %d for field From
+proto: wrong wireType = %d for field Header
+proto: wrong wireType = %d for field ID
+proto: wrong wireType = %d for field Index
+proto: wrong wireType = %d for field Key
+proto: wrong wireType = %d for field Kv
+proto: wrong wireType = %d for field Leader
+proto: wrong wireType = %d for field Learners
+proto: wrong wireType = %d for field LearnersNext
+proto: wrong wireType = %d for field Lease
+proto: wrong wireType = %d for field LeaseTimeToLiveRequest
+proto: wrong wireType = %d for field LeaseTimeToLiveResponse
+proto: wrong wireType = %d for field LogTerm
+proto: wrong wireType = %d for field Metadata
+proto: wrong wireType = %d for field Name
+proto: wrong wireType = %d for field NodeID
+proto: wrong wireType = %d for field Reject
+proto: wrong wireType = %d for field RejectHint
+proto: wrong wireType = %d for field RemainingTTL
+proto: wrong wireType = %d for field Responses
+proto: wrong wireType = %d for field Rev
+proto: wrong wireType = %d for field Snapshot
+proto: wrong wireType = %d for field TTL
+proto: wrong wireType = %d for field Term
+proto: wrong wireType = %d for field To
+proto: wrong wireType = %d for field Transition
+proto: wrong wireType = %d for field Type
+proto: wrong wireType = %d for field Value
+proto: wrong wireType = %d for field Vote
+proto: wrong wireType = %d for field Voters
+proto: wrong wireType = %d for field VotersOutgoing
+quota exceeds the maximum value
+raftAttributes key doesn't exist
+range failed to find revision pair
+rate limit on stream reader with remote peer
+registerGateway failed
+reject downgrade request
+rejected Raft message from removed member
+rejected Raft message to mismatch member
+rejected stream from remote peer because it was removed
+rejecting HTTP request to prevent DNS rebinding attacks
+rejecting member add request; local member has not been connected to all peers, reconfigure breaks active quorum
+rejecting member add request; local member has not been connected to majority peers, reconfigure breaks active quorum
+rejecting member add request; not enough healthy members
+rejecting member add; started member will be less than quorum
+rejecting member promote request; not enough healthy members
+rejecting member promote; started member will be less than quorum
+rejecting member remove request; local member has not been connected to all peers, reconfigure breaks active quorum
+rejecting member remove request; not enough healthy members
+rejecting member remove; started member will be less than quorum
+rejecting promote learner: learner is not ready
+remotes server has mismatching etcd version
+remove file failed
+renamed to a broken snap file
+request auth revision is less than current node auth revision
+request cluster ID mismatch
+request sent was ignored by peer
+request sent was ignored by remote peer due to cluster ID mismatch
+request sent was ignored by remote peer due to server version incompatibility
+request sent was ignored due to cluster ID mismatch
+request stats
+retry connecting to discovery service
+retrying WAL snapshot scan after transient file removal
+revision %d shouldn't be less than the previous revision %d
+revision from follower must be less than or equal to leader's
+same compact revision then hashes must match
+scheme is HTTP while --peer-client-cert-auth is enabled; ignoring client cert auth for this URL
+scheme is HTTP while key and cert files are present; ignoring key and cert files
+scheme is http or unix while --client-cert-auth is enabled; ignoring client cert auth for this URL
+scheme is http or unix while key and cert files are present; ignoring key and cert files
+selfSignedCertValidity is invalid,it should be greater than 0
+server error
+server has stopped; skipping GoAttach
+serving /health false due to an alarm
+serving /health false; Range fails
+serving /health false; no leader
+session expired; possible network partition or server restart
+setting up serving from embedded etcd failed.
+simple token is not cryptographically signed
+skipped attributes update of removed member
+skipped removing already removed member
+skipped removing already removed peer
+skipped revision in compaction hash check; was not able to check all peers
+slice[%d,%d) out of bound [%d,%d]
+slow fdatasync
+snap file is corrupt
+snapshot %d is out of bound lastindex(%d)
+snapshotting taking too long to transfer
+some health checks cannot be excluded
+stopped insecure grpc server due to error
+stopped publish because server is stopping
+stopped secure grpc server due to error
+stopping insecure grpc server due to error
+stopping secure grpc server due to error
+store has membership info
+stream reader is stopped
+the member has been permanently removed from the cluster
+timed out sending read state
+timed out waiting for read index response (local node might have slow network)
+tocommit(%d) is out of range [lastIndex(%d)]. Was the raft log corrupted, truncated, or lost?
+tombstone encountered error
+tracing sampling rate must be less than %d
+tracing sampling rate must be positive
+transport: certificate serial %x revoked
+two accepted Ready structs without call to Advance
+two member with same name found
+unable to set a member local address due to lack of suitable local addresses
+unexpected Raft message type
+unexpected block type %d
+unexpected committed entry index
+unexpected conf type %d
+unexpected error code
+unexpected error during readonly txn
+unexpected error during txn with writes
+unexpected leader snapshot from outdated index
+unexpected multiple revisions in watch notification
+unexpected new request error
+unexpected number of key: 
+unexpected number of keys when getting cluster version from backend
+unexpected panic during defrag
+unexpected sort target
+unexpected status code %d
+unexpected v2 response error
+unexpected version format of the downgrade target version from backend
+unhandled http status %d
+unhandled stream type
+unknown ConfChange Type
+unknown ConfChange type
+unknown JWT options
+unknown auth type
+unknown color %d
+unknown command
+unknown directory type
+unknown entry type; must be either EntryNormal or EntryConfChange
+unknown stream type
+unknown token type
+unrecognized environment variable
+unstable.slice[%d,%d) out of bound [%d,%d]
+unsupported bootstrap config
+unsupported stream type
+use default bcrypt cost instead of the invalid given cost
+user doesn't exist
+v1 conf change can only have one operation and no transition
+v2 http proxy has already been deprecated in 3.6
+v2 response error
+verification of persisted state failed
+waiting for ReadIndex response took too long, retrying
+wal: file not found which matches the snapshot index '%d'
+wal: file sequence numbers (starting from %d) do not increase continuously
+watcher minimum revision %d should not exceed current revision %d
