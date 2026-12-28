@@ -30,6 +30,7 @@ import (
 	"github.com/ctrliq/stratum/internal/ha"
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/k8sutil"
+	"github.com/ctrliq/stratum/internal/k8sver"
 	"github.com/ctrliq/stratum/internal/kubeconfig"
 	"github.com/ctrliq/stratum/internal/netcfg"
 	"github.com/ctrliq/stratum/internal/nodestate"
@@ -1886,6 +1887,22 @@ func importStaged(w io.Writer) error {
 	return importStagedImages(context.Background(), w)
 }
 
+// refuseDowngrade applies Preflight's downgrade gate to this node: target is
+// what an upgrade would install, current what its kubelet reports. As in
+// Preflight, a version that cannot be read refuses nothing. Going back is
+// `stratum rollback`, which restores backups and never comes through here.
+func refuseDowngrade(target, current string) error {
+	t, tok := k8sver.ParseTarget(target)
+	cur, cok := k8sver.Parse(current)
+	if !tok || !cok {
+		return nil
+	}
+	if reason := downgradeReason(t, cur, "this node"); reason != "" {
+		return fmt.Errorf("stratum upgrade: %s; nothing was changed. `stratum rollback` undoes the last upgrade", reason)
+	}
+	return nil
+}
+
 // UpgradeNode upgrades this node to the executing binary's version:
 // controllers get image import + per-component manifest re-render with gates,
 // every node gets the host binary swap. Failures before config/argv refresh
@@ -1989,6 +2006,12 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	if err != nil {
 		return fmt.Errorf("stratum upgrade: %w; nothing was changed", err)
 	}
+	// Before anything is written, and before the refusals below that would ask
+	// for a retry of an upgrade this node can never take.
+	cur, verr := currentNodeVersion()
+	if err := refuseDowngrade(o.Target, cur); err != nil {
+		return err
+	}
 	// After the marker and the backups are read, so the refusal can say what an
 	// interrupted run left; before the marker is cleared and anything else is
 	// written.
@@ -2041,7 +2064,6 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	// not answer then: "needs the upgrade" is what makes the orchestrator
 	// drain the node, and a question that could not be asked is no reason to drain it.
 	// An error exits 1, which the orchestrator refuses.
-	cur, verr := currentNodeVersion()
 	if verr != nil && o.Check {
 		return fmt.Errorf("stratum upgrade --check: read this node's version: %w", verr)
 	}

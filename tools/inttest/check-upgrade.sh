@@ -553,4 +553,18 @@ rc=0; "$NEXT2" upgrade --from "$NEXT2" --check >/dev/null 2>&1 || rc=$?
 assert_eq "--check after the build update: this build" "0" "$rc"
 pass "(f) a new build of the same Kubernetes release was installed"
 
+# --- (h) no downgrade ----------------------------------------------------------
+# /dist/stratum installs OLD_K8S, older than the node now. Refused by the
+# installed binary before it hands off, and by the upgrade binary run directly.
+for from in "$STRATUM" /dist/stratum; do
+  if out=$("$from" upgrade --from /dist/stratum --soak 5 2>&1); then
+    fail "$from upgraded the node to the older kubernetes $OLD_K8S"
+  else
+    assert_contains "downgrade refused by $from" "downgrade not allowed" "$out"
+  fi
+done
+assert_eq "the refused downgrade left the installed stratum" "$(sha "$NEXT2")" "$(sha "$STRATUM")"
+assert_eq "the refused downgrade left the kubelet" "$KUBELET_BEFORE" "$("$ROOT/bin/kubelet" --version)"
+pass "(h) a downgrade is refused and the node is unchanged"
+
 done_testing

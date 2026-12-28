@@ -24,6 +24,9 @@ type execCall struct {
 // instead of replacing the test process.
 func stubHandOff(t *testing.T, self string, execErr error) *[]execCall {
 	t.Helper()
+	// No kubelet, whatever this host has installed: a node version the hand-off
+	// can read makes it run the upgrade binary.
+	redirect(t, &version.BinDir, t.TempDir())
 	var calls []execCall
 	oldExec, oldSelf := execBinary, selfExecutable
 	execBinary = func(path string, argv, env []string) error {
@@ -257,6 +260,46 @@ func TestHandOffDoesNotRelabelOnAReadOnlyRun(t *testing.T) {
 			}
 			if len(*calls) != 1 {
 				t.Fatalf("exec'd %d times, want the hand-off once", len(*calls))
+			}
+		})
+	}
+}
+
+// The hand-off refuses an older upgrade binary itself: one from before the
+// gate in UpgradeNode would downgrade the node once exec'd.
+func TestHandOffRefusesAnOlderUpgradeBinary(t *testing.T) {
+	components := func(k8s string) string {
+		return "#!/bin/sh\necho 'v9.9.9 linux/amd64'\necho '  kubernetes     " + k8s + "'\n"
+	}
+	for _, tc := range []struct {
+		name, script, want string // want "" => exec'd
+	}{
+		{"older patch", components("1.37.8"), "downgrade not allowed (target 1.37.8 < this node 1.37.9)"},
+		{"older minor", components("1.36.20"), "downgrade not allowed"},
+		{"same version", components("1.37.9"), ""},
+		{"newer patch", components("1.37.10"), ""},
+		{"newer minor", components("1.38.0"), ""},
+		{"no kubernetes row", "#!/bin/sh\necho 'v9.9.9 linux/amd64'\n", "cannot tell which Kubernetes version"},
+		{"cannot run", "#!/bin/sh\nexit 1\n", "cannot tell which Kubernetes version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			self := writeBinary(t, filepath.Join(dir, "stratum"), 0o755)
+			next := filepath.Join(dir, "stratum-next")
+			writeFile(t, next, tc.script, 0o755)
+			calls := stubHandOff(t, self, nil)
+			fakeKubelet(t, "v1.37.9")
+			t.Setenv(handoffEnv, "")
+
+			err := HandOff(io.Discard, next, []string{"upgrade", "--from", next}, false)
+			if tc.want == "" {
+				if err != nil || len(*calls) != 1 {
+					t.Fatalf("HandOff = %v after %d execs, want one exec", err, len(*calls))
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || len(*calls) != 0 {
+				t.Fatalf("HandOff = %v after %d execs, want %q and no exec", err, len(*calls), tc.want)
 			}
 		})
 	}

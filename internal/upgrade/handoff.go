@@ -1,11 +1,14 @@
 package upgrade
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ctrliq/stratum/internal/selinux"
 	"github.com/ctrliq/stratum/internal/version"
@@ -101,6 +104,19 @@ func HandOff(w io.Writer, from string, args []string, readOnly bool) error {
 	} else if err := labelLike(w, from, version.StratumInstallPath); err != nil {
 		return fmt.Errorf("stratum upgrade: label the upgrade binary %s like %s for SELinux: %w", from, version.StratumInstallPath, err)
 	}
+	// The upgrade binary may predate UpgradeNode's downgrade gate, so ask it
+	// what it installs before becoming it. After the label: a systemd unit
+	// cannot execute it before.
+	if cur, err := currentNodeVersion(); err == nil {
+		target, err := stagedKubernetesVersion(from)
+		if err != nil {
+			return fmt.Errorf("stratum upgrade: cannot tell which Kubernetes version the upgrade binary %s installs: %w; "+
+				"nothing was upgraded", from, err)
+		}
+		if err := refuseDowngrade(target, cur); err != nil {
+			return err
+		}
+	}
 	fmt.Fprintf(w, "stratum upgrade: handing off to the upgrade binary %s, which carries the version being installed\n", from)
 	argv := append([]string{from}, args...)
 	parentEnv := os.Environ()
@@ -115,4 +131,23 @@ func HandOff(w io.Writer, from string, args []string, readOnly bool) error {
 		return fmt.Errorf("stratum upgrade: exec %s: %w", from, err)
 	}
 	return nil
+}
+
+// stagedKubernetesVersion is the Kubernetes version the upgrade binary at path
+// installs: the `kubernetes` row of `version --components`, which every release
+// stamps from its own pin. The top line is not used: an embedding build
+// replaces it with its product version.
+func stagedKubernetesVersion(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "version", "--components").Output()
+	if err != nil {
+		return "", fmt.Errorf("%s version --components: %w", path, err)
+	}
+	for line := range strings.Lines(string(out)) {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "kubernetes" {
+			return "v" + f[1], nil
+		}
+	}
+	return "", fmt.Errorf("%s version --components names no kubernetes version", path)
 }
