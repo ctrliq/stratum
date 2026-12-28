@@ -1027,6 +1027,9 @@ Before you uninstall a node that belongs to a larger cluster:
   control plane; see [Removing a member](../cluster-admin/high-availability.md#removing-a-member).
   The operator removes a worker's Node about 2 minutes after the worker is
   gone. Without an operator, run `kubectl delete node <node>` yourself.
+- Removing a worker does not revoke its certificate. If someone else may hold
+  its disk or its keys, see
+  [Evicting a compromised worker](../cluster-admin/certificates.md#evicting-a-compromised-worker).
 
 Uninstall checks the node before it changes anything and refuses while another
 maintenance operation runs. If a step fails, it carries on, names the failure

@@ -90,7 +90,7 @@ func cmArgs(st *nodestate.NodeState, pki, kc func(string) string) []string {
 		"--authorization-kubeconfig=" + kc("controller-manager.kubeconfig"),
 		"--client-ca-file=" + pki("ca-bundle.crt"),
 		"--cluster-signing-cert-file=" + pki(signer("ca")+".crt"), "--cluster-signing-key-file=" + pki(signer("ca")+".key"),
-		fmt.Sprintf("--cluster-signing-duration=%dh", int(stratumpki.CAValidity.Hours())),
+		fmt.Sprintf("--cluster-signing-duration=%dh", int(stratumpki.LeafValidity.Hours())),
 		"--root-ca-file=" + pki("ca-bundle.crt"),
 		"--service-account-private-key-file=" + pki(signer("sa")+".key"),
 		"--use-service-account-credentials=true",

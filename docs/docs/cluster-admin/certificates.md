@@ -73,6 +73,73 @@ so it still needs the lease.
 `certs check` also lists the root CAs, which are valid for 10 years. Stratum
 never renews a CA automatically. To replace one, run `rotate-ca`.
 
+## Kubelet certificates
+
+A worker's kubelet has two certificates that the cluster signs on request: a
+client certificate, which is its identity `system:node:<name>`, and a serving
+certificate. Each is signed for 365 days. The kubelet asks for a new one when
+70 to 90 percent of that time has passed, and the renewal is approved
+automatically. With
+[the operator off](hardening.md#disable-the-operator-and-remove-its-admission-webhook),
+approve each serving certificate and a joining worker's first client
+certificate by hand; client certificate renewals still need no one. A worker
+that is off until its client certificate has expired cannot renew it: run
+`stratum uninstall` on it and join it again.
+
+An earlier release signed these certificates for 10 years. The new lifetime
+applies on a control plane once it runs this release. A certificate signed
+before that keeps its 10 years. To replace them all,
+[rotate the cluster CAs](#rotating-the-cluster-cas).
+
+### Evicting a compromised worker
+
+Deleting a Node does not revoke its certificate. Whoever holds the certificate
+and its key can register the Node again, and can renew the certificate before it
+expires, so the 365-day lifetime does not evict them either. Only a CA rotation
+does. Follow this order:
+
+1. Cut the machine off from port 6443 on every control plane, for example by
+   powering it off, and keep it off until the rotation has finished. While it
+   can reach an API server, its kubelet registers the Node again, and until
+   `finalize` its old certificate can obtain a new one from the new CA. If its
+   certificate and key may have been copied, block every address they could be
+   used from.
+2. Delete its Node, from a control plane. The rotation runs on every
+   registered node and stops at one that is not Ready:
+
+    ```console
+    # /usr/local/bin/stratum kubectl delete node <node>
+    ```
+
+3. Delete every join token the machine may hold. A join token can obtain a
+   certificate under a new node name:
+
+    ```console
+    # /usr/local/bin/stratum token list
+
+    # /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id>
+    ```
+
+4. Look for a node or a certificate request you do not recognize, and delete
+   it:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get nodes,csr
+    ```
+
+5. Rotate the cluster CAs, and read
+   [Rotating the cluster CAs](#rotating-the-cluster-cas) first, because it
+   restarts workloads:
+
+    ```console
+    # /usr/local/bin/stratum certs rotate-ca --cluster --restart-workloads --yes
+    ```
+
+When `finalize` completes, the API server refuses the old certificate and every
+service-account token the machine held. Replace any other secret its pods could
+read. To join a rebuilt machine under the same name, see
+[Reusing a node name](../installation/configuration.md#reusing-a-node-name).
+
 ## User certificate lifetime
 
 A person's client certificate comes from a CertificateSigningRequest for the
@@ -85,7 +152,10 @@ added the maximum keeps its lifetime.
 
 The maximum is `maxExpirationSeconds` in the ConfigMap
 `kube-system/stratum-user-certificates`, in whole seconds, from 600 to
-2147483647. To change it to 7 days:
+2147483647. No certificate is signed for more than 365 days, so a maximum above
+31536000 has no further effect: `issue-user` refuses a longer `--ttl`, and a
+request you approve by hand is signed for 365 days. To change the maximum to 7
+days:
 
 ```console
 # /usr/local/bin/stratum kubectl -n kube-system patch configmap stratum-user-certificates --type merge -p '{"data":{"maxExpirationSeconds":"604800"}}'
@@ -217,7 +287,8 @@ Run on a control plane:
   maximum: 30 days, unless `maxExpirationSeconds` in the ConfigMap
   `kube-system/stratum-user-certificates` sets another number of seconds (see
   [User certificate lifetime](#user-certificate-lifetime)). While that value is
-  one Stratum cannot use, `issue-user` refuses to run and names it.
+  one Stratum cannot use, `issue-user` refuses to run and names it. A `--ttl`
+  above `8760h` is always refused.
 - `--out` is an absolute path to a file that does not exist yet. The command
   creates it with mode 0600. Use a directory only root can write to, such as
   `/root`.

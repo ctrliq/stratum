@@ -367,8 +367,9 @@ Deny a request whose subject you do not expect:
 `stratum kubectl certificate deny alice`.
 
 `expirationSeconds` sets the certificate's lifetime, here one day. Always set
-it. Without it, the controller-manager signs the certificate for ten years, the
-lifetime of the cluster CA, and a certificate cannot be revoked; see
+it. Without it, the certificate gets the
+[cluster maximum](certificates.md#user-certificate-lifetime), 30 days by
+default and never more than 365, and a certificate cannot be revoked; see
 **Removing access**.
 
 Give the person `alice.crt` and a copy of `/var/lib/stratum/pki/ca.crt`. They
@@ -1220,8 +1221,10 @@ cannot get a serving certificate automatically. Until an administrator approves
 its certificate signing request (CSR), `kubectl logs`, `exec` and `top` fail for
 pods on it. Disabling the
 operator does not remove certificates already issued to existing workers; they
-continue serving them. If all operators stop, their renewal requests remain
-unapproved unless an administrator approves them. `certs rotate-ca --phase=sign-new`
+continue serving them. A serving certificate this release signs lasts a year,
+and the kubelet asks for a new one before it expires. If all operators stop,
+those renewal requests remain unapproved unless an administrator approves them.
+`certs rotate-ca --phase=sign-new`
 refuses when it needs a new serving certificate. Access also fails if an
 existing serving certificate expires without renewal. Under a profile that
 requires the operator, Stratum refuses `spec.operator: false` at startup. In an
