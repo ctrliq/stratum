@@ -69,7 +69,7 @@ domain() {
 unconfined() {
   # shellcheck disable=SC2016  # expanded by the node's shell, which is the point
   backend_ssh "$1" 'ps -eo pid=,ppid=,label=,comm= | awk '"'"'
-    { ppid[$1] = $2; label[$1] = $3; comm[$1] = $4 }
+    { ppid[$1] = $2; label[$1] = $3; p = $1; sub(/^ *[^ ]+ +[^ ]+ +[^ ]+ +/, ""); comm[p] = $0 } # comm may hold spaces
     END {
       for (p in ppid) {
         if (comm[p] ~ /^containerd-shim/) continue
@@ -125,9 +125,8 @@ for i in "${!HANDLES[@]}"; do
     sleep 5
     second=$(unconfined "$handle")
     bad=$(awk '
-      function helper() {
-        return ($2 == "runc" || $2 == "runc:[0:PARENT]" || $2 == "runc:[1:CHILD]" || $2 == "runc:[2:INIT]") &&
-          $3 ~ /:container_runtime_t:/
+      function helper() { # exact name; ps appends " <defunct>" to an unreaped one
+        return $0 ~ /^[0-9]+ runc(:\[(0:PARENT|1:CHILD|2:INIT)\])?( <defunct>)? [^ ]*:container_runtime_t:[^ ]*$/
       }
       NR == FNR { seen[$1]; if (!helper()) print; next }
       NF && ($1 in seen || !helper())' <(echo "$first") <(echo "$second") | sort -u)
