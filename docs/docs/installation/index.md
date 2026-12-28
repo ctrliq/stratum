@@ -921,8 +921,9 @@ an image's default hostname:
     # /usr/local/bin/stratum kubectl delete csr <csr>
     ```
 
-Approve a pending request by hand only when it comes from the same machine
-re-provisioned, never to let a different host take a name already in use.
+When the node name is already in use, approve a pending request by hand only if
+it comes from the same machine, re-provisioned, never to let a different host
+take the name.
 
 #### Check a request before you approve it
 
@@ -971,13 +972,30 @@ On a control plane:
     # /usr/local/bin/stratum kubectl -n kube-system get configmaps -l stratum.ciq.com/node-client-claim=true -o custom-columns=CLAIM:.metadata.name,NODE:.data.nodeName,OWNER:.data.csrName
     ```
 
-5. Confirm with whoever runs the machine that it was re-provisioned under this
-   name and is joining now.
+    A match in either list means the name is already in use: approve the
+    request only if it comes from the same machine, re-provisioned. The
+    operator records the claims, so with `spec.operator: false`, or during an
+    upgrade until the operator's leader is upgraded, a name without a claim may
+    still have been used before.
+
+5. Confirm with whoever runs the intended machine that it is joining under this
+   name now, and ask whether the name was used before. If it was, or step 4
+   found a match, also confirm that it is the same machine, re-provisioned.
 
 If more than one machine was given the token, or you cannot tell which machine
 sent the request, do not approve it. Delete the token as shown below, run
 `stratum token create`, and join only the intended machine with the new token.
 Its new request then carries the new token ID.
+
+When the checks pass and the name was never used, approve the request:
+
+```console
+# /usr/local/bin/stratum kubectl certificate approve <csr>
+```
+
+When the name is in use or was used before, follow
+[Reusing a node name](configuration.md#reusing-a-node-name) instead, which also
+covers the old node's credential and the name claim.
 
 Deny a request you do not expect, and delete the token that sent it:
 
@@ -988,11 +1006,9 @@ Deny a request you do not expect, and delete the token that sent it:
 ```
 
 The operator denies a request whose join token has expired or been deleted.
-Rejoin that machine with a new token. To reuse the name of a rebuilt machine, or
-to approve requests on a cluster without the operator, see
-[Reusing a node name](configuration.md#reusing-a-node-name). A rebuilt machine
-whose old Node is still registered is held once you approve its request, and
-takes no new workloads until you release it; see
+Rejoin that machine with a new token. A rebuilt machine whose old Node is still
+registered is held once you approve its request, and takes no new workloads
+until you release it; see
 [A reinstalled worker is held when it rejoins](configuration.md#a-reinstalled-worker-is-held-when-it-rejoins).
 
 ## If `stratum up` fails
