@@ -2,8 +2,9 @@
 # check-selinux.sh against a stub node that is SELinux-enforcing but does not
 # confine containers, as release-1.35 ships. BRANCH=release-1.35 must pass;
 # any other branch (or none) must still fail on the two confinement checks.
-# The shim check takes process snapshots: only a process unconfined in two of
-# them fails. Offline: a stub backend answers backend_ssh with canned output.
+# The shim check takes process snapshots: a runc helper fails only if its PID is
+# unconfined in both, any other unconfined process in either. Offline: a stub
+# backend answers backend_ssh with canned output.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -61,17 +62,26 @@ rt=system_u:system_r:container_runtime_t:s0
 ct=system_u:system_r:container_t:s0:c1,c2
 shim="100 1 $rt containerd-shim"
 
+shim_run() { # shim_run <case> <snapshot 1> <snapshot 2>; call in $(), so STUB_PS does not leak
+  export STUB_PS=$TEST_TMP/$1
+  printf '%s\n' "$shim" "$2" >"$STUB_PS.1"
+  printf '%s\n' "$shim" "$3" >"$STUB_PS.2"
+  run release-1.35
+}
+flagged() { # flagged <case> <snapshot 1> <snapshot 2> <processes the failure lists>
+  if out=$(shim_run "$1" "$2" "$3"); then fail "$1: passed: $out"; fi
+  grep -qxF "check-selinux: FAIL node1: container processes run unconfined: $4" <<<"$out" || fail "$1: want '$4': $out"
+}
+
 # a runc gone by the second snapshot, and a runc init that has since exec'd the
 # entrypoint under the same PID, pass
-export STUB_PS=$TEST_TMP/short
-printf '%s\n' "$shim" "200 100 $rt runc" "300 100 $rt runc:[2:INIT]" >"$STUB_PS.1"
-printf '%s\n' "$shim" "201 100 $rt runc" "300 100 $ct pause" >"$STUB_PS.2"
-out=$(run release-1.35) || fail "short-lived runtime processes failed the check: $out"
+out=$(shim_run short "200 100 $rt runc"$'\n'"300 100 $rt runc:[2:INIT]" \
+  "201 100 $rt runc"$'\n'"300 100 $ct pause") || fail "short-lived runtime processes failed the check: $out"
 
-export STUB_PS=$TEST_TMP/stays
-printf '%s\n' "$shim" "200 100 $rt runc" "400 100 $rt nginx" >"$STUB_PS.1"
-printf '%s\n' "$shim" "400 100 $rt nginx" >"$STUB_PS.2"
-if out=$(run release-1.35); then fail "passed a process that stays unconfined"; fi
-grep -q "run unconfined: 400 nginx $rt\$" <<<"$out" || fail "want only the process that stays: $out"
-unset STUB_PS
+flagged stuck-runc "200 100 $rt runc" "200 100 $rt runc" "200 runc $rt"
+flagged renamed "300 100 $rt runc:[2:INIT]" "300 100 $rt nginx" "300 nginx $rt"
+flagged restarted "410 100 $rt nginx" "411 100 $rt nginx" "410 nginx $rt; 411 nginx $rt"
+flagged second-only "200 100 $rt runc" "400 100 $rt nginx" "400 nginx $rt"
+flagged other-domain "200 100 system_u:system_r:unconfined_t:s0 runc" "" "200 runc system_u:system_r:unconfined_t:s0"
+flagged stays "400 100 $rt nginx" "400 100 $rt nginx" "400 nginx $rt"
 echo "test-check-selinux: ok"

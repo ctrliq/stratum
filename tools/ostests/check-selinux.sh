@@ -15,13 +15,14 @@
 # domain); on a controller etcd and kube-apiserver run as spc_t; CoreDNS's
 # upstream directory is container_ro_file_t; Stratum's containerd binary is
 # labelled container_runtime_exec_t; containerd's config sets
-# enable_selinux = true; no process a containerd shim started stays outside
-# container_t and spc_t across two snapshots 5s apart. Cluster-wide: every
-# CoreDNS process runs as container_t with its own categories, a local-path PVC
-# binds on a container_file_t volume, and a container that re-opens /dev/stderr
-# runs to completion on every SELinux node. Last, once everything above has run,
-# no node has an AVC, USER_AVC or SELINUX_ERR record since boot that names a
-# container, kubelet or Stratum type or path.
+# enable_selinux = true; every process a containerd shim started runs as
+# container_t or spc_t, except a runc or runc:[2:INIT] in container_runtime_t
+# that is gone, or confined, 5s later. Cluster-wide: every CoreDNS process runs
+# as container_t with its own categories, a local-path PVC binds on a
+# container_file_t volume, and a container that re-opens /dev/stderr runs to
+# completion on every SELinux node. Last, once everything above has run, no node
+# has an AVC, USER_AVC or SELINUX_ERR record since boot that names a container,
+# kubelet or Stratum type or path.
 # A node with SELinux disabled is skipped, and a cluster with none passes.
 set -euo pipefail
 
@@ -117,12 +118,17 @@ for i in "${!HANDLES[@]}"; do
   first=$(unconfined "$handle")
   if [[ -n $first ]]; then
     # The shim's runc, and runc init until it execs the entrypoint, are the
-    # runtime's own and short-lived. shortcut: a crash loop that never lives 5s
-    # slips through; sample more often if that needs catching.
+    # runtime's own: they fail only if the PID is still unconfined 5s later.
+    # Anything else fails when seen. shortcut: a container process with a
+    # helper's name, left in the runtime's domain and restarted within 5s,
+    # passes; match on the executable if that needs catching.
     sleep 5
     second=$(unconfined "$handle")
-    stayed=$(awk 'NR == FNR { seen[$1]; next } $1 in seen' <(echo "$first") <(echo "$second"))
-    [[ -z $stayed ]] || fail "$handle: container processes run unconfined: ${stayed//$'\n'/; }"
+    bad=$(awk '
+      function helper() { return ($2 == "runc" || $2 == "runc:[2:INIT]") && $3 ~ /:container_runtime_t:/ }
+      NR == FNR { seen[$1]; if (!helper()) print; next }
+      NF && ($1 in seen || !helper())' <(echo "$first") <(echo "$second") | sort -u)
+    [[ -z $bad ]] || fail "$handle: container processes run unconfined: ${bad//$'\n'/; }"
   fi
 done
 
