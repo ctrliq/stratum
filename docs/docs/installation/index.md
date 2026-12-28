@@ -990,11 +990,19 @@ On a control plane:
 
 If another pending request asks for the same node name, more than one machine
 was given the token, or you cannot tell which machine sent the request, do not
-approve any request for that name. Delete the token of every pending request
-for the name as shown below, and deny any of those requests that stays pending.
-Then run
-`stratum token create`, and join only the intended machine with the new token.
-Its new request then carries the new token ID.
+approve any request for that name. Delete the tokens of all pending requests for
+the name in one command, before you deny any of them: once only one request is
+left, the operator can approve it by itself.
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id> bootstrap-token-<other-token-id>
+```
+
+Then deny any that stay pending. On the intended machine, stop the `stratum up`
+that is still waiting, with Ctrl-C or, when it runs as the unit,
+`systemctl stop stratum`. Run `stratum token create` on a control plane, and
+join only that machine with the new token. Its new request then carries the new
+token ID.
 
 When the checks pass and the name was never used, approve the request:
 
@@ -1006,12 +1014,12 @@ When the name is in use or was used before, follow
 [Reusing a node name](configuration.md#reusing-a-node-name) instead, which also
 covers the old node's credential and the name claim.
 
-Deny a request you do not expect, and delete the token that sent it:
+Delete the token that sent a request you do not expect, then deny the request:
 
 ```console
-# /usr/local/bin/stratum kubectl certificate deny <csr>
-
 # /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id>
+
+# /usr/local/bin/stratum kubectl certificate deny <csr>
 ```
 
 The operator denies a request whose join token has expired or been deleted.
