@@ -15,13 +15,13 @@
 # domain); on a controller etcd and kube-apiserver run as spc_t; CoreDNS's
 # upstream directory is container_ro_file_t; Stratum's containerd binary is
 # labelled container_runtime_exec_t; containerd's config sets
-# enable_selinux = true; every process a containerd shim started runs as
-# container_t or spc_t. Cluster-wide: every CoreDNS process runs as
-# container_t with its own categories, a local-path PVC binds on a
-# container_file_t volume, and a container that re-opens /dev/stderr runs to
-# completion on every SELinux node. Last,
-# once everything above has run, no node has an AVC, USER_AVC or SELINUX_ERR
-# record since boot that names a container, kubelet or Stratum type or path.
+# enable_selinux = true; no process a containerd shim started stays outside
+# container_t and spc_t across two snapshots 5s apart. Cluster-wide: every
+# CoreDNS process runs as container_t with its own categories, a local-path PVC
+# binds on a container_file_t volume, and a container that re-opens /dev/stderr
+# runs to completion on every SELinux node. Last, once everything above has run,
+# no node has an AVC, USER_AVC or SELINUX_ERR record since boot that names a
+# container, kubelet or Stratum type or path.
 # A node with SELinux disabled is skipped, and a cluster with none passes.
 set -euo pipefail
 
@@ -63,6 +63,23 @@ domain() {
   backend_ssh "$1" "ps -eo label=,comm= | awk -v c=$(printf '%q' "$2") '\$2 == c { split(\$1, f, \":\"); print f[3] }' | sort -u" </dev/null
 }
 
+# unconfined <handle>: "pid comm label" of each process below a containerd shim
+# that is neither container_t nor spc_t.
+unconfined() {
+  # shellcheck disable=SC2016  # expanded by the node's shell, which is the point
+  backend_ssh "$1" 'ps -eo pid=,ppid=,label=,comm= | awk '"'"'
+    { ppid[$1] = $2; label[$1] = $3; comm[$1] = $4 }
+    END {
+      for (p in ppid) {
+        if (comm[p] ~ /^containerd-shim/) continue
+        for (a = ppid[p]; a > 1 && !(comm[a] ~ /^containerd-shim/); a = ppid[a]) {}
+        if (a <= 1) continue
+        split(label[p], f, ":")
+        if (f[3] != "container_t" && f[3] != "spc_t") print p " " comm[p] " " label[p]
+      }
+    }'"'"'' </dev/null
+}
+
 checked=0 cp1="" SELINUX_H=()
 for i in "${!HANDLES[@]}"; do
   role=${ROLES[$i]} handle=${HANDLES[$i]}
@@ -97,19 +114,16 @@ for i in "${!HANDLES[@]}"; do
     backend_ssh "$handle" "grep -Eq '^[[:space:]]*enable_selinux[[:space:]]*=[[:space:]]*true' /var/lib/stratum/config/containerd.toml" </dev/null \
       || fail "$handle: containerd.toml does not set enable_selinux = true"
   fi
-  # shellcheck disable=SC2016  # expanded by the node's shell, which is the point
-  unconfined=$(backend_ssh "$handle" 'ps -eo pid=,ppid=,label=,comm= | awk '"'"'
-    { ppid[$1] = $2; label[$1] = $3; comm[$1] = $4 }
-    END {
-      for (p in ppid) {
-        if (comm[p] ~ /^containerd-shim/) continue
-        for (a = ppid[p]; a > 1 && !(comm[a] ~ /^containerd-shim/); a = ppid[a]) {}
-        if (a <= 1) continue
-        split(label[p], f, ":")
-        if (f[3] != "container_t" && f[3] != "spc_t") print comm[p] " " label[p]
-      }
-    }'"'"'' </dev/null)
-  [[ -z $unconfined ]] || fail "$handle: container processes run unconfined: ${unconfined//$'\n'/; }"
+  first=$(unconfined "$handle")
+  if [[ -n $first ]]; then
+    # The shim's runc, and runc init until it execs the entrypoint, are the
+    # runtime's own and short-lived. shortcut: a crash loop that never lives 5s
+    # slips through; sample more often if that needs catching.
+    sleep 5
+    second=$(unconfined "$handle")
+    stayed=$(awk 'NR == FNR { seen[$1]; next } $1 in seen' <(echo "$first") <(echo "$second"))
+    [[ -z $stayed ]] || fail "$handle: container processes run unconfined: ${stayed//$'\n'/; }"
+  fi
 done
 
 if (( checked == 0 )); then
