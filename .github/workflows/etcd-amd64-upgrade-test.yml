@@ -1,0 +1,179 @@
+name: etcd amd64 upgrade test (temporary)
+
+# Lives only on this branch; never merged. Upgrades each PR's published release to the PR's own
+# CI-built amd64 binary and rolls back, on one and on three control planes, three times each.
+on:
+  push:
+    branches: [chore/etcd-amd64-upgrade-test]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  upgrade:
+    name: ${{ matrix.target }} ${{ matrix.topology }} attempt ${{ matrix.attempt }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      # Leaves most of the repository's job slots to ordinary CI.
+      max-parallel: 4
+      matrix:
+        target: [main, release-1.37, release-1.36, release-1.35]
+        topology: [single, ha]
+        attempt: [1, 2, 3]
+        # head: the PR head. ci_run: its CI run. build_commit: what that run checked out, the
+        # merge of head into base. binary_sha: the stratum binary in that run's amd64 artifact.
+        include:
+          - target: main
+            pr: 564
+            head: c59a53f998bab8fb826a4c64f5761ddf11d1ab5c
+            base: 465f971ac7b6f5498a49647ba2743abfbd4745db
+            ci_run: 51897021109
+            build_commit: ef4da8f9f8459fac26fad424faec181a90654635
+            binary_sha: db2adc9f86bbf2d4937013b64d17b8696f192fb0142844e95a5de6152ba484b1
+            previous: v1.37.4-stratum.0-rc.1
+            previous_sha: d8bf102d45cea64f08313b50f2d27fb223179e9cd9c6f15c1e8ce006af21da7a
+            etcd: 3.7.3
+          - target: release-1.37
+            pr: 561
+            head: 3087c69e193d3e2a0c86ca0f08f0c3d579c9c700
+            base: a3b97cf9df09c0da75baa6364a550cd3c9085cfc
+            ci_run: 51896992666
+            build_commit: c5f3cce791aceeaafdf8a6d072378c6b0db5215f
+            binary_sha: c30b6802ad471b65be79d9d8172376bb2fc9808987b4ecddee08050b520a53c6
+            previous: v1.37.4-stratum.0-rc.1
+            previous_sha: d8bf102d45cea64f08313b50f2d27fb223179e9cd9c6f15c1e8ce006af21da7a
+            etcd: 3.7.3
+          - target: release-1.36
+            pr: 562
+            head: c8b4d40b1cbfd029407f85b28a14bf507ca7d0ca
+            base: cbfd8ba4ae38b15b7d9d7e3709ea68e16855ba78
+            ci_run: 51896997820
+            build_commit: 109470e6dbf338e91feeee6222ba080c31044e3e
+            binary_sha: 8d178f9904c73329e19266a549109ed3628183d67c43c505fbe42bb38fd3850e
+            previous: v1.36.8-stratum.0-rc.1
+            previous_sha: 708eb5751a8fb19350e764945d5f1edc2a4d8cf860d3feea425597b4e71b76ab
+            etcd: 3.6.18
+          - target: release-1.35
+            pr: 563
+            head: f6f5c5c310928d57245258b443061b2ec3b8435d
+            base: d0d756d9abd1d3756aa91693b23b3d1ac87e366a
+            ci_run: 51897001993
+            build_commit: d7b2e42e1388287c9c25056e28ceeaf43f6d0ec8
+            binary_sha: 96b0aff2bc08a9a93a79f4d04a38c00e2094209217ddf9d66a62117e7eebe3b2
+            previous: v1.35.12-stratum.0-rc.1
+            previous_sha: a43c1f82ff52cfc86eb7b463c210bed2d577ae26feafab952dd68ef271e44b90
+            etcd: 3.6.18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.head }}
+          path: src
+          persist-credentials: false
+      # Matrix values reach the scripts through env, never `${{ }}` inside run:.
+      - name: check the host and the checkout
+        env:
+          HEAD_SHA: ${{ matrix.head }}
+          TARGET: ${{ matrix.target }}
+          PR: ${{ matrix.pr }}
+          BASE_SHA: ${{ matrix.base }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out/public"
+          info="$RUNNER_TEMP/out/public/run-info.txt"
+          {
+            echo "target: $TARGET, PR #$PR, base $BASE_SHA"
+            echo "uname -m: $(uname -m)"
+            echo "tested head: $(git -C src rev-parse HEAD)"
+            echo "job branch commit: $GITHUB_SHA"
+            echo "runner: ${ImageOS:-?} ${ImageVersion:-?}, $(nproc) CPUs, $(awk '/^MemTotal/{printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
+            lscpu | grep -E '^(Model name|Hypervisor vendor)' || true
+          } | tee "$info"
+          [[ $(uname -m) == x86_64 ]] || { echo "::error::not a native amd64 runner"; exit 1; }
+          [[ $(git -C src rev-parse HEAD) == "$HEAD_SHA" ]] || { echo "::error::checkout is not the PR head"; exit 1; }
+          python3 harness/tools/etcd-amd64/redact.py --self-test
+      - name: check the CI run built this head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ matrix.head }}
+          CI_RUN: ${{ matrix.ci_run }}
+        run: |
+          run_head=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" --jq .head_sha)
+          echo "CI run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$CI_RUN (head $run_head)" |
+            tee -a "$RUNNER_TEMP/out/public/run-info.txt"
+          [[ $run_head == "$HEAD_SHA" ]] || { echo "::error::that CI run is for another commit"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: stratum-linux-amd64
+          run-id: ${{ matrix.ci_run }}
+          github-token: ${{ github.token }}
+          path: artifact
+      - name: check the binary
+        env:
+          BINARY_SHA: ${{ matrix.binary_sha }}
+          BUILD_COMMIT: ${{ matrix.build_commit }}
+        run: |
+          sha=$(sha256sum artifact/dist/stratum | cut -d' ' -f1)
+          commit=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["source"]["commit"])' artifact/build-info.json)
+          {
+            echo "stratum under test, sha256: $sha"
+            echo "built from commit: $commit (the CI run's merge of the head into the base)"
+          } | tee -a "$RUNNER_TEMP/out/public/run-info.txt"
+          [[ $sha == "$BINARY_SHA" ]] || { echo "::error::not the expected binary"; exit 1; }
+          [[ $commit == "$BUILD_COMMIT" ]] || { echo "::error::not the expected build commit"; exit 1; }
+          mkdir -p src/dist
+          install -m 0755 artifact/dist/stratum src/dist/stratum
+      - name: fetch the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ matrix.previous }}
+          PREVIOUS_SHA: ${{ matrix.previous_sha }}
+        run: |
+          gh release download "$PREVIOUS_TAG" -R "$GITHUB_REPOSITORY" -p stratum-linux-amd64 -O "$RUNNER_TEMP/stratum-previous"
+          sha=$(sha256sum "$RUNNER_TEMP/stratum-previous" | cut -d' ' -f1)
+          echo "upgrading from $PREVIOUS_TAG, sha256: $sha" | tee -a "$RUNNER_TEMP/out/public/run-info.txt"
+          [[ $sha == "$PREVIOUS_SHA" ]] || { echo "::error::not the published release asset"; exit 1; }
+          chmod +x "$RUNNER_TEMP/stratum-previous"
+      - name: free runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      # No token in this step: nothing it starts, the privileged node containers included, needs one.
+      - name: upgrade, roll back, compare
+        timeout-minutes: 55
+        env:
+          PREVIOUS: ${{ runner.temp }}/stratum-previous
+          PREVIOUS_TAG: ${{ matrix.previous }}
+          TOPOLOGY: ${{ matrix.topology }}
+          TEST_TIMEOUT: "2700"
+        run: harness/tools/etcd-amd64/run-etcd-upgrade.sh src "$TOPOLOGY" "$PREVIOUS_TAG" "$RUNNER_TEMP/out"
+      - name: etcd restarts and logs
+        if: always()
+        env:
+          TOPOLOGY: ${{ matrix.topology }}
+          ETCD: ${{ matrix.etcd }}
+        run: harness/tools/etcd-amd64/publish.sh "$RUNNER_TEMP/out" "$TOPOLOGY" "$ETCD"
+      # Named one by one: nothing else on the runner is published.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: etcd-amd64-${{ matrix.target }}-${{ matrix.topology }}-attempt${{ matrix.attempt }}-${{ github.run_attempt }}
+          retention-days: 90
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/out/public/run-info.txt
+            ${{ runner.temp }}/out/public/check.log
+            ${{ runner.temp }}/out/public/etcd-report.txt
+            ${{ runner.temp }}/out/public/host.txt
+            ${{ runner.temp }}/out/public/hang.txt
+            ${{ runner.temp }}/out/public/etcd-single.log
+            ${{ runner.temp }}/out/public/etcd-cp1.log
+            ${{ runner.temp }}/out/public/etcd-cp2.log
+            ${{ runner.temp }}/out/public/etcd-cp3.log
