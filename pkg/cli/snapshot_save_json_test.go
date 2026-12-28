@@ -26,8 +26,9 @@ type saveJSONWire struct {
 	Outcome       string `json:"outcome"`
 	Dir           string `json:"dir"`
 	Snapshot      *struct {
-		Path string `json:"path"`
-		Name string `json:"name"`
+		Path   string `json:"path"`
+		Name   string `json:"name"`
+		SHA256 string `json:"sha256"`
 	} `json:"snapshot"`
 	Uploads []struct {
 		Artifact  string `json:"artifact"`
@@ -62,6 +63,7 @@ func decodeSaveJSON(data []byte) (saveJSONWire, error) {
 const (
 	saveDir       = "/var/backups/etcd"
 	saveSnap      = saveDir + "/x.db"
+	saveSHA256    = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	saveBundle    = saveDir + "/node-state/node-state-cp1--x.bundle"
 	saveRaw       = "RAW-STORE-ERROR-TEXT"
 	saveProgress  = "etcdctl: snapshot progress\n"
@@ -303,6 +305,9 @@ func runSaveRowHere(t *testing.T, row saveRow, asJSON bool) saveRun {
 		}
 		*r = etcdsnap.SaveResult{Dir: o.Dir}
 		p, err := row.save(r, stop)
+		if r.Path != "" {
+			r.SHA256 = saveSHA256
+		}
 		fmt.Fprint(w, strings.Repeat(saveWarn, r.PruneWarnings))
 		return p, err
 	}
@@ -468,7 +473,7 @@ func TestSnapshotSaveJSONEveryOutcome(t *testing.T) {
 				t.Errorf("failure = %+v with outcome %q; want it set exactly when the outcome is failed", doc.Failure, row.outcome)
 			}
 			hasSnap := row.save != nil && row.outcome != "failed" && row.name != "stopped-before-snapshot"
-			if (doc.Snapshot != nil) != hasSnap || (hasSnap && (doc.Snapshot.Path != saveSnap || doc.Snapshot.Name != "x.db")) {
+			if (doc.Snapshot != nil) != hasSnap || (hasSnap && (doc.Snapshot.Path != saveSnap || doc.Snapshot.Name != "x.db" || doc.Snapshot.SHA256 != saveSHA256)) {
 				t.Errorf("snapshot = %+v, want set = %v", doc.Snapshot, hasSnap)
 			}
 			if strings.Contains(run.Stdout, saveRaw) {

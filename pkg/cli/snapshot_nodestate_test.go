@@ -72,7 +72,8 @@ func lostNode(t *testing.T) (bundle, identity string, m nodebackup.Manifest) {
 	}
 	plain, m, err := nodebackup.Collect(nodebackup.Sources{PKIDir: version.PKIDir, StatePath: nodestate.StatePath(), ConfDir: version.ConfDir},
 		nodebackup.Meta{Hostname: "cp-1", NodeIP: "10.0.0.1", StratumVersion: version.StratumVersion, KubernetesVersion: version.K8sVersion,
-			CreatedAt: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC), Snapshot: "etcd-snapshot-cp-1-20261125-120000.db"})
+			CreatedAt: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC), Snapshot: "etcd-snapshot-cp-1-20261125-120000.db",
+			SnapshotSHA256: strings.Repeat("cd", 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +175,8 @@ func TestRestoreNodeStatePutsTheNodeBack(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(version.PKIDir, "ca.key")); err != nil || !strings.Contains(string(b), "PRIVATE KEY") {
 		t.Errorf("the CA key was not restored (%v)", err)
 	}
-	for _, want := range []string{m.ClusterCASHA256, "etcd-snapshot-cp-1-20261125-120000.db", "stratum up --config", "stratum snapshot restore"} {
+	for _, want := range []string{m.ClusterCASHA256, "etcd-snapshot-cp-1-20261125-120000.db", "stratum up --config",
+		"stratum snapshot restore <snapshot> --sha256 " + m.SnapshotSHA256 + " --yes"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output does not mention %q:\n%s", want, out)
 		}
@@ -569,6 +571,11 @@ func TestRestoreNodeStateFetchesTheS3ObjectTheURLNames(t *testing.T) {
 	}
 	if !caKeyRestored() {
 		t.Error("the bundle fetched from S3 was not restored")
+	}
+	// Nothing ties an unpinned bundle to the cluster, so its digest is shown
+	// but not put into the command to run.
+	if !strings.Contains(out, "etcd snapshot SHA-256: ") || strings.Contains(out, "--sha256") {
+		t.Errorf("an unpinned restore should show the snapshot digest and print no --sha256:\n%s", out)
 	}
 	// An object too large to be a bundle is turned away before any of it is
 	// downloaded onto the replacement machine's disk.

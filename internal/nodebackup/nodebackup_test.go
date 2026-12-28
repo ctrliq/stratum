@@ -814,6 +814,8 @@ func TestReadManifestRefusesTextThatCouldMislead(t *testing.T) {
 		"an escape in the snapshot name":    func(m *Manifest) { m.Snapshot = "x\x1b[1A\r\x1b[2K  cluster CA SHA-256: 00" },
 		"a newline in the hostname":         func(m *Manifest) { m.Hostname = "cp-1\nok" },
 		"a relative config path":            func(m *Manifest) { m.ConfigPath = "etc/stratum/config.yaml" },
+		"a flag in the snapshot digest":     func(m *Manifest) { m.SnapshotSHA256 = strings.Repeat("ab", 28) + " --force" },
+		"a short snapshot digest":           func(m *Manifest) { m.SnapshotSHA256 = "abcd" },
 		"an outside config not the one run": func(m *Manifest) { m.ExtraConfig = "/root/elsewhere.yaml" },
 	} {
 		t.Run(name, func(t *testing.T) {

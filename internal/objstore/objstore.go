@@ -8,8 +8,11 @@ package objstore
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/rand/v2"
 	"net"
@@ -104,6 +107,29 @@ func (t *Target) Upload(ctx context.Context, localPath, name string) error {
 // not a path, so the directory that was checked is the one written even if its
 // name is swapped meanwhile.
 func (t *Target) Download(ctx context.Context, root *os.Root, name string) error {
+	return t.download(ctx, root, name, func(*os.File) error { return nil })
+}
+
+// DownloadSHA256 is Download for an object whose SHA-256 is known, as lowercase
+// hex. An object with another digest is an error and is not kept: it is checked
+// before the rename, so it never replaces an existing file called name.
+func (t *Target) DownloadSHA256(ctx context.Context, root *os.Root, name, want string) error {
+	return t.download(ctx, root, name, func(f *os.File) error {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return fmt.Errorf("objstore: hash %s: %w", name, err)
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != want {
+			return fmt.Errorf("objstore: the object %s has SHA-256 %s, not the expected %s; the download was discarded", name, got, want)
+		}
+		return nil
+	})
+}
+
+func (t *Target) download(ctx context.Context, root *os.Root, name string, check func(*os.File) error) error {
 	cli, err := t.client(ctx)
 	if err != nil {
 		return err
@@ -116,7 +142,7 @@ func (t *Target) Download(ctx context.Context, root *os.Root, name string) error
 		if err != nil {
 			return fmt.Errorf("objstore: download %s: %w", name, err)
 		}
-		return nil
+		return check(f)
 	})
 }
 
