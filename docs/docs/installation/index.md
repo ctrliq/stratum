@@ -963,7 +963,12 @@ On a control plane:
     machine. A match shows that the sender holds that token, not which machine
     it is.
 
-4. See whether the name is already in use, as a registered Node or as a name
+4. Look for another request for the same node name, whichever token sent it.
+   Repeat step 2 for every other request in the list whose `REQUESTOR` starts
+   with `system:bootstrap:` and whose `CONDITION` is not `Denied`. An approved
+   request for the name means the name is already in use.
+
+5. See whether the name is already in use, as a registered Node or as a name
    claim:
 
     ```console
@@ -974,16 +979,20 @@ On a control plane:
 
     A match in either list means the name is already in use: approve the
     request only if it comes from the same machine, re-provisioned. The
-    operator records the claims, so with `spec.operator: false`, or during an
-    upgrade until the operator's leader is upgraded, a name without a claim may
-    still have been used before.
+    operator records the claims, so a name without one may still have been used
+    before, for example with `spec.operator: false` or before the cluster ran a
+    release that records claims.
 
-5. Confirm with whoever runs the intended machine that it is joining under this
+6. Confirm with whoever runs the intended machine that it is joining under this
    name now, and ask whether the name was used before. If it was, or step 4
-   found a match, also confirm that it is the same machine, re-provisioned.
+   or 5 shows the name is in use, also confirm that it is the same machine,
+   re-provisioned.
 
-If more than one machine was given the token, or you cannot tell which machine
-sent the request, do not approve it. Delete the token as shown below, run
+If another pending request asks for the same node name, more than one machine
+was given the token, or you cannot tell which machine sent the request, do not
+approve any request for that name. Delete the token of every pending request
+for the name as shown below, and deny any of those requests that stays pending.
+Then run
 `stratum token create`, and join only the intended machine with the new token.
 Its new request then carries the new token ID.
 
