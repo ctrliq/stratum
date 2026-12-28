@@ -138,6 +138,40 @@ touch "$TEST_TMP/notadir"
 if out=$(STUB_DNS_NOT_READY=1 DIAG_DIR=$TEST_TMP/notadir/d run release-1.35); then fail "passed with CoreDNS never Ready and no diagnostics path"; fi
 grep -q 'cannot create' <<<"$out" || fail "no diagnostics-path warning: $out"
 grep -q '1 check(s) failed on 1 SELinux node(s)' <<<"$out" || fail "failure summary lost to the diagnostics path: $out"
+# The directory and reports are owner-only, also when they were there before with
+# wider modes, and a symlink in a report's place is replaced, not written through.
+rm -rf "$TEST_TMP/diag"; mkdir -m 755 "$TEST_TMP/diag"
+echo stale >"$TEST_TMP/diag/coredns.txt"; chmod 644 "$TEST_TMP/diag/coredns.txt"
+echo untouched >"$TEST_TMP/target"; ln -s "$TEST_TMP/target" "$TEST_TMP/diag/node-node1.txt"
+(umask 022; STUB_DNS_NOT_READY=1 run release-1.35) >/dev/null 2>&1 || true
+mode() { local m; m=$(ls -ld "$1"); echo "${m:0:10}"; }
+[[ $(mode "$TEST_TMP/diag") == drwx------ ]] || fail "the diagnostics directory is $(mode "$TEST_TMP/diag")"
+for report in coredns.txt node-node1.txt; do
+  [[ $(mode "$TEST_TMP/diag/$report") == -rw------- ]] || fail "$report is $(mode "$TEST_TMP/diag/$report")"
+done
+[[ $(cat "$TEST_TMP/target") == untouched ]] || fail "a report was written through a symlink"
+# A symlink in the directory's place is rejected however its path is spelled,
+# and nothing behind it is written or has its mode changed.
+rm -rf "$TEST_TMP/diag"; mkdir -p "$TEST_TMP/elsewhere/sub"; chmod 755 "$TEST_TMP/elsewhere"
+ln -s "$TEST_TMP/elsewhere" "$TEST_TMP/diag"
+for spelling in '' / // /. /./ /sub/..; do
+  out=$(STUB_DNS_NOT_READY=1 DIAG_DIR=$TEST_TMP/diag$spelling run release-1.35) || true
+  grep -q 'cannot create or secure' <<<"$out" || fail "a symlinked diagnostics directory was accepted as diag$spelling: $out"
+  [[ $(mode "$TEST_TMP/elsewhere") == drwxr-xr-x && $(ls -A "$TEST_TMP/elsewhere") == sub ]] \
+    || fail "diag$spelling was followed through the symlink"
+done
+rm -rf "$TEST_TMP/diag" "$TEST_TMP/elsewhere"
+# A directory that cannot be made owner-only costs the diagnostics, not the
+# CoreDNS failure, its summary or the exit status.
+mkdir "$TEST_TMP/nochmod"; printf '#!/bin/sh\nexit 1\n' >"$TEST_TMP/nochmod/chmod"; chmod +x "$TEST_TMP/nochmod/chmod"
+rc=0
+out=$(PATH=$TEST_TMP/nochmod:$PATH STUB_DNS_NOT_READY=1 run release-1.35) || rc=$?
+[[ $rc == 1 ]] || fail "a failed chmod changed the exit status to $rc: $out"
+grep -q 'cannot create or secure' <<<"$out" || fail "no warning for a failed chmod: $out"
+grep -q 'FAIL CoreDNS never became Ready' <<<"$out" || fail "the CoreDNS failure was lost to a failed chmod: $out"
+grep -q '1 check(s) failed on 1 SELinux node(s)' <<<"$out" || fail "failure summary lost to a failed chmod: $out"
+rm -rf "$TEST_TMP/diag"
+STUB_DNS_NOT_READY=1 run release-1.35 >/dev/null 2>&1 || true
 # The dumps are bounded, read the right sources, and never carry a secret.
 d=$TEST_TMP/diag/node-node1.txt
 grep -q 'stub up log' "$d" || fail "no stratum-up.log tail in the node file"

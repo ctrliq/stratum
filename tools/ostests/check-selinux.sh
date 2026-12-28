@@ -8,7 +8,7 @@
 #   $OUT            provision.sh's per-cluster dir (default _output/ostests/$CLUSTER_NAME)
 #   $PROVISION_BACKEND, or $BACKEND_FILE to source a backend directly
 #   $DIAG_DIR       where a failed CoreDNS wait leaves its diagnostics (default
-#                   $REPO/_output/selinux-diag/$CLUSTER_NAME)
+#                   $REPO/_output/selinux-diag/$CLUSTER_NAME), owner-only
 #   $DIAG_TIMEOUT   seconds each diagnostic dump may take (default 90)
 #   $DIAG_BUDGET    seconds all the dumps together may take (default 900); the
 #                   dumps left when it passes are skipped and marked
@@ -153,6 +153,10 @@ dump() {
   } >>"$file" 2>&1 || log "cannot write $file"
 }
 
+# fresh <report>: an empty owner-only file under umask 077, in place of whatever
+# file or symlink had the name, so no old mode or link target is written through.
+fresh() { rm -f -- "$1" 2>/dev/null && : >"$1"; }
+
 # coredns_diag: what a CoreDNS wait that timed out needs to be explained after
 # the cluster is gone: where each pod ran, why one is not Ready, and what each
 # node's stratum log and audit log say. Best effort: a dump that fails, an
@@ -164,12 +168,20 @@ dump() {
 # Everything goes through redact, stderr included.
 coredns_diag() {
   local handle c f kc="timeout 60 $K --request-timeout=20s" DIAG_END=$((SECONDS + DIAG_BUDGET))
-  mkdir -p "$DIAG_DIR" || { log "cannot create $DIAG_DIR — no diagnostics"; return 0; }
+  # redaction has known gaps: other local users get neither the directory nor a report
+  umask 077
+  # -L does not see a symlink spelled link/ or link/., so strip those first; a
+  # path ending in .. names a directory it does not spell, and is refused.
+  local d=$DIAG_DIR
+  while [[ $d == */ || $d == */. ]]; do d=${d%.}; d=${d%/}; done
+  { [[ -n $d && $d != .. && $d != */.. && ! -L $d ]] && mkdir -p "$d" && [[ -O $d ]] && chmod 700 "$d"; } \
+    || { log "cannot create or secure $DIAG_DIR — no diagnostics"; return 0; }
+  DIAG_DIR=$d
   log "CoreDNS diagnostics in $DIAG_DIR"
   f=$DIAG_DIR/coredns.txt
   # Each report is isolated from the others: one that cannot be opened is
   # skipped, and the rest are still written.
-  if : >"$f"; then
+  if fresh "$f"; then
     for c in "-n kube-system get deploy,rs,pods -o wide" "-n kube-system describe pods -l k8s-app=kube-dns" "-n kube-system get events --sort-by=.lastTimestamp" "get nodes -o wide"; do
       dump "$f" "kubectl $c" "$cp1" "$kc $c 2>&1"
     done
@@ -178,7 +190,7 @@ coredns_diag() {
   fi
   for handle in "${HANDLES[@]}"; do
     f=$DIAG_DIR/node-${handle//[^A-Za-z0-9._-]/_}.txt
-    : >"$f" || { log "cannot write $f"; continue; }
+    fresh "$f" || { log "cannot write $f"; continue; }
     # stratum up's output before the unit took over is in its log file
     # (provision.sh's NODE_LOG), not the journal.
     dump "$f" "tail /var/log/stratum-up.log" "$handle" "$(last_lines 200 "cat /var/log/stratum-up.log")"
