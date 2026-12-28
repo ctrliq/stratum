@@ -19,7 +19,7 @@ func TestLoadConfigValidatesCilium(t *testing.T) {
 		wantErr     string
 	}{
 		{name: "absent"},
-		{name: "every tunnel field", block: "mtu: 9216\n      devices: [fe-nic+, fblo]\n      bgpControlPlane: true\n      routingMode: tunnel\n"},
+		{name: "every tunnel field", block: "mtu: 9216\n      devices: [fe-nic+, fblo]\n      bgpControlPlane: true\n      metrics: true\n      routingMode: tunnel\n"},
 		{name: "native", block: "routingMode: native\n      ipv4NativeRoutingCIDR: 10.245.0.0/16\n      autoDirectNodeRoutes: false\n"},
 		{name: "mtu too small", block: "mtu: 1000\n", wantErr: "spec.network.cilium.mtu 1000 is out of range"},
 		{name: "mtu too large", block: "mtu: 70000\n", wantErr: "spec.network.cilium.mtu 70000"},
@@ -105,13 +105,13 @@ func TestCiliumSettingsFromTheBlock(t *testing.T) {
 	if s := (*Cilium)(nil).Settings(); !s.IsDefault() {
 		t.Errorf("a nil block = %+v, want the shipped settings", s)
 	}
-	if s := (&Cilium{RoutingMode: "tunnel", BGPControlPlane: &no}).Settings(); !s.IsDefault() {
+	if s := (&Cilium{RoutingMode: "tunnel", BGPControlPlane: &no, Metrics: &no}).Settings(); !s.IsDefault() {
 		t.Errorf("explicit defaults = %+v, want the shipped settings", s)
 	}
 	full := &Cilium{MTU: 9000, Devices: []string{"fe-nic+", "fblo"}, BGPControlPlane: &yes, RoutingMode: "native",
-		IPv4NativeRoutingCIDR: "10.0.0.0/8", IPv6NativeRoutingCIDR: "fd00::/48", AutoDirectNodeRoutes: &yes}
+		IPv4NativeRoutingCIDR: "10.0.0.0/8", IPv6NativeRoutingCIDR: "fd00::/48", AutoDirectNodeRoutes: &yes, Metrics: &yes}
 	want := addons.CiliumSettings{MTU: 9000, Devices: []string{"fe-nic+", "fblo"}, BGPControlPlane: true, NativeRouting: true,
-		IPv4NativeRoutingCIDR: "10.0.0.0/8", IPv6NativeRoutingCIDR: "fd00::/48", AutoDirectNodeRoutes: true}
+		IPv4NativeRoutingCIDR: "10.0.0.0/8", IPv6NativeRoutingCIDR: "fd00::/48", AutoDirectNodeRoutes: true, Metrics: true}
 	if got := full.Settings(); !reflect.DeepEqual(got, want) {
 		t.Errorf("settings = %+v, want every field mapped: %+v", got, want)
 	}

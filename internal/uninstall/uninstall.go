@@ -151,32 +151,14 @@ type hostEffects struct {
 	cgroupRoot         string
 	legacyKubeletDir   string
 	localPathDir       string
+	certsDir           string
+	cniDir             string
 	mountInfoPath      string
 	procRoot           string
 
 	// assumeNoForeignRuntimes is --assume-no-foreign-runtimes: the operator has
 	// checked the host, so a run that cannot see the host's processes proceeds.
 	assumeNoForeignRuntimes bool
-
-	// cniKept is the run's decision for each CNI directory, made once by
-	// cniKeepReason so the unmount phase and the delete loop agree.
-	cniKept map[string]error
-}
-
-// cniKeepReason is why the CNI directory t stays, nil when it goes:
-// noOtherRuntime, asked once per run. The unmount phase asks first, so a
-// mount under a directory that stays is left mounted, and the delete loop
-// keeps the same directory.
-func (fx *hostEffects) cniKeepReason(t string) error {
-	if err, ok := fx.cniKept[t]; ok {
-		return err
-	}
-	if fx.cniKept == nil {
-		fx.cniKept = map[string]error{}
-	}
-	err := noOtherRuntime(fx, t)
-	fx.cniKept[t] = err
-	return err
 }
 
 // errUnsetEffect marks an effect the caller never set. It is what a zero
@@ -340,15 +322,16 @@ func waitTopLevelGone(fx *hostEffects, procs []topLevelProc, wait time.Duration)
 // writes. The coupling is pinned both ways: internal/host's
 // TestUninstallTargetsCoverTheFootprint fails when a footprint path is missing
 // here, and the footprint test fails when a path here is not bring-up's —
-// with two named exceptions. host.KubeletDir is the one footprint path that is
-// deliberately NOT a target: a plain RemoveAll here would delete the directory
+// with named exceptions. version.CertsDir and host.CNIDir are not targets:
+// they can hold the host's own files, and removeSharedConfig removes only
+// Stratum's. host.KubeletDir is not one either: a plain RemoveAll here would delete the directory
 // wholesale right after this run's own datapath teardown promised to keep
 // whatever is not Stratum's kubelet's ("left /var/lib/kubelet in place"),
 // destroying a co-hosted kubelet's state. removeLegacyKubeletDir
 // (datapath.go) is the directory's only remover, stale sockets and
 // Stratum-signed cert pairs included, and TestTargetsOutsideEveryRootAreListed
 // carries the decision in its kept set.
-// /var/lib/stratum-helm is the other exception: the operator helm cache's home
+// /var/lib/stratum-helm is an exception the other way: the operator helm cache's home
 // on nodes brought up before it moved under the data dir. Nothing writes it
 // anymore; version.LegacyHelmCacheDir declares it so the operator's migration
 // and this delete target never drift apart. An uninstalled legacy node must
@@ -359,8 +342,6 @@ func dirsAndFiles() []string {
 		version.DataDir,
 		version.ConfDir,
 		version.RunDir,
-		host.CNIDir,
-		version.CertsDir,
 		version.ContainerdConfD,
 		host.SysctlConf,
 		host.SysctlCISConf,
@@ -620,6 +601,8 @@ func RunWithOptions(w io.Writer, o Options) error {
 		cgroupRoot:       cgroupRoot,
 		legacyKubeletDir: legacyKubeletDir,
 		localPathDir:     selinux.LocalPathDir,
+		certsDir:         version.CertsDir,
+		cniDir:           host.CNIDir,
 		mountInfoPath:    "/proc/self/mountinfo",
 		procRoot:         "/proc",
 
@@ -1155,13 +1138,6 @@ func removeState(w io.Writer, fx *hostEffects) error {
 			// DataDir, and carry on with every other target.
 			continue
 		}
-		if isCNIDir(t) {
-			if err := fx.cniKeepReason(t); err != nil {
-				fmt.Fprintf(w, "  %v\n", err)
-				firstErr = errors.Join(firstErr, err)
-				continue
-			}
-		}
 		if t == version.DataDir && untrustErr != nil {
 			// The record lives under DataDir. Deleting it after a failed
 			// untrust would make a later uninstall forget the leftover binding.
@@ -1176,6 +1152,9 @@ func removeState(w io.Writer, fx *hostEffects) error {
 		if err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("some paths could not be removed: %w", err)
 		}
+	}
+	if err := removeSharedConfig(w, fx); err != nil {
+		firstErr = errors.Join(firstErr, fmt.Errorf("some paths could not be removed: %w", err))
 	}
 	// The local-path provisioner's volume directory goes only when it is empty:
 	// what it can hold is users' local-path volume data, which an uninstall must
@@ -1228,10 +1207,6 @@ func removeState(w io.Writer, fx *hostEffects) error {
 	}
 	return nil
 }
-
-// isCNIDir is whether t is the CNI config directory, which another runtime on
-// the host may use too.
-func isCNIDir(t string) bool { return t == host.CNIDir }
 
 // teardownUndo is what Run has changed before it could fail: the control-plane
 // manifests it removed, whether it stopped kubelet or started containerd,
@@ -1525,20 +1500,13 @@ func mountPoints(fx *hostEffects) ([]string, error) {
 }
 
 // stateMounts is every mount point strictly below one of Targets(), deepest
-// first, each once. A CNI directory that stays (cniKeepReason) contributes
-// none: another runtime's configuration may be mounted there.
+// first, each once.
 func stateMounts(fx *hostEffects) ([]string, error) {
 	all, err := mountPoints(fx)
 	if err != nil {
 		return nil, err
 	}
-	var targets []string
-	for _, t := range Targets() {
-		if isCNIDir(t) && fx.cniKeepReason(t) != nil {
-			continue
-		}
-		targets = append(targets, t)
-	}
+	targets := Targets()
 	var mounts []string
 	for _, mp := range all {
 		for _, t := range targets {

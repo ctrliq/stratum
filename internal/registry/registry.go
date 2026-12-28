@@ -433,29 +433,40 @@ func writeConfd() (bool, error) {
 	return true, nil
 }
 
+// RemoveGenerated removes every hosts.toml stratum generated under certsDir,
+// and each registry directory that leaves empty. Everything else stays.
+func RemoveGenerated(certsDir string) error { return removeGenerated(certsDir, nil) }
+
+func removeGenerated(certsDir string, keep map[string]bool) error {
+	entries, err := os.ReadDir(certsDir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || keep[e.Name()] {
+			continue
+		}
+		f := filepath.Join(certsDir, e.Name(), "hosts.toml")
+		b, rerr := os.ReadFile(f)
+		if rerr != nil || !strings.HasPrefix(string(b), generatedMarker) {
+			continue // absent or not ours — leave it
+		}
+		if err := os.Remove(f); err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(certsDir, e.Name())) // rmdir if now empty
+	}
+	return nil
+}
+
 // prune removes stratum-generated certs.d/<reg>/hosts.toml files whose registry is
 // not in keep (nil keep = remove all stratum-generated ones), and the conf.d
 // drop-in when keep is empty. It identifies stratum files by the generated header,
 // so hand-authored certs.d entries are never touched. Returns whether the conf.d
 // drop-in was removed (→ restart).
 func prune(keep map[string]bool) (confdRemoved bool, err error) {
-	entries, err := os.ReadDir(version.CertsDir)
-	if err != nil && !os.IsNotExist(err) {
+	if err := removeGenerated(version.CertsDir, keep); err != nil {
 		return false, err
-	}
-	for _, e := range entries {
-		if !e.IsDir() || keep[e.Name()] {
-			continue
-		}
-		f := filepath.Join(version.CertsDir, e.Name(), "hosts.toml")
-		b, rerr := os.ReadFile(f)
-		if rerr != nil || !strings.HasPrefix(string(b), generatedMarker) {
-			continue // absent or not ours — leave it
-		}
-		if err := os.Remove(f); err != nil {
-			return false, err
-		}
-		_ = os.Remove(filepath.Join(version.CertsDir, e.Name())) // rmdir if now empty
 	}
 	if len(keep) == 0 {
 		if b, rerr := os.ReadFile(version.ContainerdConfD); rerr == nil && strings.HasPrefix(string(b), generatedMarker) {

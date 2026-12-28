@@ -2,7 +2,9 @@
 # Asserts tools/gen-cilium-manifest.sh keeps build/images.txt shipping every
 # image the rendered manifest pulls: write mode copies the chart's Envoy pin
 # into images.txt, and --check refuses an images.txt line whose tag or digest
-# differs from the manifest's, or a manifest image with no line at all.
+# differs from the manifest's, or a manifest image with no line at all. Also
+# that both renders are written, the default one without a metrics listener,
+# and that --check refuses either when it is stale.
 #
 # Hermetic: a copy of the real script runs in a throwaway tree (it cds to its
 # own parent), with a stub docker on PATH standing in for helm, so no network
@@ -28,6 +30,7 @@ D3=sha256:3333333333333333333333333333333333333333333333333333333333333333
 OLD=sha256:0000000000000000000000000000000000000000000000000000000000000000
 cat > "$WORK/bin/docker" <<EOF
 #!/usr/bin/env bash
+printf '        # values: %s\n' "\$*"
 cat <<'YAML'
         image: "quay.io/cilium/cilium:v1.2.3@$D1"
         image: "quay.io/cilium/cilium-envoy:v9.9.9-abc@$D2"
@@ -70,7 +73,24 @@ else
   sed 's/^/        /' "$TREE/build/images.txt" >&2
   fail=1
 fi
-expect "--check accepts a manifest whose images all ship" 0 "matches a fresh render" --check
+expect "--check accepts a manifest whose images all ship" 0 "match a fresh render" --check
+
+M=$TREE/internal/addons/manifests
+for flag in prometheus.enabled operator.prometheus.enabled envoy.prometheus.enabled; do
+  if grep -qF -- "--set $flag=false" "$M/cilium-kpr-true.yaml" &&
+     grep -qF -- "--set $flag=true" "$M/cilium-kpr-true-metrics.yaml"; then
+    printf '  ok    %s\n' "$flag is off by default and on in the metrics render"
+  else
+    printf '  FAIL  %s\n' "$flag is not off by default and on in the metrics render" >&2
+    fail=1
+  fi
+done
+for f in cilium-kpr-true.yaml cilium-kpr-true-metrics.yaml; do
+  cp "$M/$f" "$WORK/fresh"
+  printf '# stale\n' >> "$M/$f"
+  expect "--check refuses a stale $f" 1 "$f does not match a fresh render" --check
+  mv "$WORK/fresh" "$M/$f"
+done
 
 images "quay.io/cilium/cilium-envoy:v9.9.9-abc@$OLD"
 expect "--check refuses an Envoy line at another digest" 1 "cilium-envoy:v9.9.9-abc@$D2" --check

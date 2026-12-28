@@ -416,7 +416,8 @@ A backup set with no record, because the release it restores predates the
 record, is refused for every such key, and so is one that restores a build
 that is not a release.
 
-Two such keys today are the `spec.vip.bgp` block and `spec.networkPolicy`.
+Three such keys today are the `spec.vip.bgp` block, `spec.networkPolicy` and
+`spec.network.cilium.metrics`.
 A control plane that announces the VIP over BGP cannot announce it once rolled
 back to a release that predates the block: that release's `bgp: true` never
 peered with anything. While a rolled-back control plane holds kube-vip's lease
@@ -425,6 +426,10 @@ clients at a control plane's own address meanwhile (`stratum ha-repoint`).
 
 Once `spec.networkPolicy` is removed, nothing is denied between the
 namespaces it listed until you add it back.
+
+A release that predates `spec.network.cilium.metrics` always serves Cilium's
+metrics, on `9962/tcp`, `9963/tcp` and `9964/tcp` of every node, with no
+authentication. After a rollback to one, limit who can reach those ports.
 
 !!! warning "The default deny fails open after a rollback to a release without it"
     The operator's leader applies the network policies. A control plane

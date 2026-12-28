@@ -25,10 +25,11 @@ var imageLine = regexp.MustCompile(`(?m)^\s*-?\s*image:\s*"?([^"\s]+)`)
 
 func manifests() map[string][]byte {
 	return map[string][]byte{
-		"coredns":    corednsYAML,
-		"local-path": localPathYAML,
-		"cilium":     ciliumKPRTrueYAML,
-		"dashboard":  dashboardYAML,
+		"coredns":        corednsYAML,
+		"local-path":     localPathYAML,
+		"cilium":         ciliumKPRTrueYAML,
+		"cilium-metrics": ciliumMetricsYAML,
+		"dashboard":      dashboardYAML,
 	}
 }
 
@@ -66,10 +67,11 @@ func TestRenderedManifestsUseOnlyTheMirror(t *testing.T) {
 	})
 
 	rendered := map[string][]byte{
-		"coredns":    RenderCoreDNS(),
-		"local-path": RenderLocalPath(),
-		"cilium":     FillAPIServer(RenderCilium(false, CiliumSettings{}), APIServer{Host: "10.0.0.1"}),
-		"dashboard":  RenderDashboard(DashboardSettings{NodePort: DefaultDashboardPort}),
+		"coredns":        RenderCoreDNS(),
+		"local-path":     RenderLocalPath(),
+		"cilium":         FillAPIServer(RenderCilium(false, CiliumSettings{}), APIServer{Host: "10.0.0.1"}),
+		"cilium-metrics": FillAPIServer(RenderCilium(false, CiliumSettings{Metrics: true}), APIServer{Host: "10.0.0.1"}),
+		"dashboard":      RenderDashboard(DashboardSettings{NodePort: DefaultDashboardPort}),
 	}
 	for name, data := range rendered {
 		found := 0

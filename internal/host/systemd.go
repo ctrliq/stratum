@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/selinux"
@@ -76,6 +77,11 @@ func InstallUnit(argv []string) error {
 	} else if masked {
 		return fmt.Errorf("%s is masked, not installing a fresh unit over it (unmask it first if this node should come back after a reboot)", unitName())
 	}
+	// systemd runs argv[0] as root at every boot, so nobody else may be able
+	// to replace it.
+	if err := checkUnitBinary(argv); err != nil {
+		return err
+	}
 	// A leftover Restart=no override (uninstall's SuppressRestart) must never
 	// survive into a freshly (re-)installed unit: if a prior uninstall's own
 	// AllowRestart failed to clean it up (that failure is
@@ -128,6 +134,110 @@ func InstallUnit(argv []string) error {
 	}
 	if out, err := hostCmd("systemctl", "enable", unitName()).CombinedOutput(); err != nil {
 		return fmt.Errorf("systemctl enable %s: %w: %s", unitName(), err, out)
+	}
+	return nil
+}
+
+// unitPathStat describes one path without following a link. A var so a test
+// can describe paths it cannot create, such as root-owned ones.
+var unitPathStat = func(path string) (pathOwner, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return pathOwner{}, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return pathOwner{}, fmt.Errorf("the owner of %s cannot be read", path)
+	}
+	o := pathOwner{mode: fi.Mode(), uid: st.Uid}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		o.link, err = os.Readlink(path)
+	}
+	return o, err
+}
+
+type pathOwner struct {
+	mode fs.FileMode
+	uid  uint32
+	link string // where a symlink points
+}
+
+func checkUnitBinary(argv []string) error {
+	if len(argv) == 0 {
+		return errors.New("the unit has no command")
+	}
+	err := rootOnlyPath(argv[0])
+	if err == nil {
+		return nil
+	}
+	kept := ""
+	if _, serr := os.Lstat(version.SystemdUnitPath); serr == nil {
+		kept = fmt.Sprintf("; the %s already installed was left as it is", unitName())
+	}
+	return fmt.Errorf("not installing %s, which would run %s as root at every boot: %w%s (install the binary where only root can write, such as %s, and start the node from there)",
+		unitName(), argv[0], err, kept, version.StratumInstallPath)
+}
+
+// maxUnitPathLinks is the kernel's own limit on links in one path lookup.
+const maxUnitPathLinks = 40
+
+// rootOnlyPath reports an error unless path, and every directory and link on
+// the way to it, belongs to root and is writable by no one else. Whoever can
+// write to any of them can put another file at path.
+func rootOnlyPath(path string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%s is not an absolute path", path)
+	}
+	cur, rest, links := "/", strings.Split(path, "/"), 0
+	if err := checkRootOwner(cur); err != nil {
+		return err
+	}
+	for len(rest) > 0 {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, name)
+		o, err := unitPathStat(next)
+		if err != nil {
+			return err
+		}
+		if o.mode&fs.ModeSymlink == 0 {
+			if err := checkRootOwner(next); err != nil {
+				return err
+			}
+			cur = next
+			continue
+		}
+		if o.uid != 0 {
+			return fmt.Errorf("%s belongs to user %d, not root", next, o.uid)
+		}
+		if links++; links > maxUnitPathLinks {
+			return fmt.Errorf("%s has too many symbolic links", path)
+		}
+		if filepath.IsAbs(o.link) {
+			cur = "/"
+		}
+		rest = append(strings.Split(o.link, "/"), rest...)
+	}
+	return nil
+}
+
+func checkRootOwner(path string) error {
+	o, err := unitPathStat(path)
+	if err != nil {
+		return err
+	}
+	if o.uid != 0 {
+		return fmt.Errorf("%s belongs to user %d, not root", path, o.uid)
+	}
+	if perm := o.mode.Perm(); perm&0o022 != 0 {
+		return fmt.Errorf("%s has mode %04o, so users other than root can write to it", path, perm)
 	}
 	return nil
 }

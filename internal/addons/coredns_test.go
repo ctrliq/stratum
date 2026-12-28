@@ -1,6 +1,8 @@
 package addons
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,12 +137,12 @@ func TestCoreDNSForwardsToTheNodesResolvers(t *testing.T) {
 	}
 	var forwards []string
 	for _, line := range strings.Split(corefile, "\n") {
-		if f := strings.Fields(line); len(f) > 0 && f[0] == "forward" {
+		if f := strings.Fields(line); len(f) > 0 && (f[0] == "forward" || f[0] == "import") {
 			forwards = append(forwards, strings.Join(f, " "))
 		}
 	}
-	if want := []string{"forward . /etc/coredns-upstream/resolv.conf {"}; !slices.Equal(forwards, want) {
-		t.Errorf("Corefile forward directives = %q, want %q", forwards, want)
+	if want := []string{"import /etc/coredns-upstream/*.conf"}; !slices.Equal(forwards, want) {
+		t.Errorf("Corefile forward and import directives = %q, want %q", forwards, want)
 	}
 
 	dep := coreDNSDeployment(t)
@@ -210,7 +212,7 @@ func TestCoreDNSForwardsToTheNodesResolvers(t *testing.T) {
 // not yet upgraded, or racing its first start) the script makes the node's
 // choice itself, by internal/runtime.chooseCoreDNSUpstream's rules: the pod's
 // resolv.conf with the nameservers a pod cannot reach left out, else the
-// node's systemd-resolved upstream file, else the public pair, keeping the
+// node's systemd-resolved upstream file, else none, keeping the
 // chosen file's search, domain and options lines. A loopback resolver is never
 // copied through: from inside the pod it is CoreDNS itself, and the loop
 // plugin would stop CoreDNS on every node that had not written its choice.
@@ -225,11 +227,20 @@ func TestCoreDNSUpstreamScript(t *testing.T) {
 	for name, tc := range map[string]struct {
 		node, pod, systemd string
 		want               string
-		warns              bool
 		ipv6               bool
 	}{
-		"the node chose an upstream":      {node: "nameserver 10.60.0.2\n", pod: podPlain, want: "nameserver 10.60.0.2\n"},
-		"the node wrote none":             {pod: podPlain, want: podPlain},
+		"the node chose an upstream": {node: "nameserver 10.60.0.2\n", pod: podPlain, want: "nameserver 10.60.0.2\n"},
+		"the node wrote none":        {pod: podPlain, want: podPlain},
+		"an earlier release's public pair gives way to the node's resolver": {
+			node: "nameserver 8.8.8.8\nnameserver 1.1.1.1\n", pod: podPlain, want: podPlain,
+		},
+		"an earlier release's public pair is not used on a node with no resolver": {
+			node: "nameserver 8.8.8.8\nnameserver 1.1.1.1\nsearch corp.example\n", pod: podStub,
+		},
+		"a node that names the public pair itself keeps it": {
+			node: "nameserver 8.8.8.8\nnameserver 1.1.1.1\n", pod: "nameserver 8.8.8.8\nnameserver 1.1.1.1\n",
+			want: "nameserver 8.8.8.8\nnameserver 1.1.1.1\n",
+		},
 		"the node's file names no server": {node: "search corp.example\n", pod: podPlain, want: podPlain},
 		"the node's file is the loopback stub and systemd-resolved knows the upstream": {
 			pod: podStub, systemd: "nameserver 10.10.1.1\nnameserver fe80::1%eth0\nsearch corp.example\n",
@@ -255,9 +266,8 @@ func TestCoreDNSUpstreamScript(t *testing.T) {
 			pod: "nameserver 2001:db8::53\n", systemd: "nameserver 10.0.0.2\n",
 			want: "nameserver 10.0.0.2\n",
 		},
-		"an IPv4-only pod with only IPv6 resolvers uses the public fallback": {
+		"an IPv4-only pod with only IPv6 resolvers forwards nothing": {
 			pod: "nameserver 2001:db8::53\n", systemd: "nameserver 2001:db8::54\n",
-			want: "nameserver 8.8.8.8\nnameserver 1.1.1.1\n", warns: true,
 		},
 		"a dual-stack pod keeps a native IPv6 resolver": {
 			pod: "nameserver 2001:db8::53\n", want: "nameserver 2001:db8::53\n", ipv6: true,
@@ -267,11 +277,9 @@ func TestCoreDNSUpstreamScript(t *testing.T) {
 		},
 		"nothing on the node names a reachable resolver": {
 			pod: podStub, systemd: "nameserver ::1\nnameserver 0.0.0.0\n",
-			want:  "nameserver 8.8.8.8\nnameserver 1.1.1.1\nsearch corp.example\noptions edns0 trust-ad\n",
-			warns: true,
 		},
 		"no systemd-resolved at all": {
-			pod: "nameserver 127.0.0.1\n", want: "nameserver 8.8.8.8\nnameserver 1.1.1.1\n", warns: true,
+			pod: "nameserver 127.0.0.1\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -301,20 +309,36 @@ func TestCoreDNSUpstreamScript(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The init container runs again in a pod whose sandbox was replaced.
+			for _, f := range []string{"nameservers", "forward.conf"} {
+				if err := os.WriteFile(filepath.Join(up, f), []byte("stale\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			script := strings.NewReplacer("/node-dns", node, "/node-systemd-resolve", systemd, "/upstream", up, "/etc/resolv.conf", pod, "/proc/net/if_inet6", procIPv6).Replace(cmd[2])
 			out, err := exec.Command("/bin/sh", "-c", script).CombinedOutput()
 			if err != nil {
 				t.Fatalf("script: %v: %s", err, out)
 			}
-			if warned := strings.Contains(string(out), "8.8.8.8"); warned != tc.warns {
-				t.Errorf("script output = %q; warned about the public fallback = %v, want %v", out, warned, tc.warns)
+			if warned := strings.Contains(string(out), "does not resolve names outside the cluster"); warned != (tc.want == "") {
+				t.Errorf("script output = %q; warned = %v, want %v", out, warned, tc.want == "")
 			}
-			got, err := os.ReadFile(filepath.Join(up, "resolv.conf"))
+			got, err := os.ReadFile(filepath.Join(up, "nameservers"))
+			block, blockErr := os.ReadFile(filepath.Join(up, "forward.conf"))
+			if tc.want == "" {
+				if !errors.Is(err, fs.ErrNotExist) || !errors.Is(blockErr, fs.ErrNotExist) {
+					t.Errorf("a node with no resolver got nameservers %q (%v) and forward block %q (%v), want neither", got, err, block, blockErr)
+				}
+				return
+			}
 			if err != nil || string(got) != tc.want {
-				t.Errorf("upstream resolv.conf = %q, %v; want %q", got, err, tc.want)
+				t.Errorf("nameservers = %q, %v; want %q", got, err, tc.want)
+			}
+			if want := "forward . /etc/coredns-upstream/nameservers {\n    max_concurrent 1000\n}\n"; blockErr != nil || string(block) != want {
+				t.Errorf("forward block = %q, %v; want %q", block, blockErr, want)
 			}
 			if strings.Contains(string(got), "127.") || strings.Contains(string(got), "::1") {
-				t.Errorf("upstream resolv.conf %q forwards to a loopback address, which is CoreDNS itself", got)
+				t.Errorf("nameservers %q forwards to a loopback address, which is CoreDNS itself", got)
 			}
 		})
 	}

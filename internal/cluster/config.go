@@ -141,6 +141,7 @@ type Cilium struct {
 	IPv4NativeRoutingCIDR string   `json:"ipv4NativeRoutingCIDR,omitempty"`
 	IPv6NativeRoutingCIDR string   `json:"ipv6NativeRoutingCIDR,omitempty"`
 	AutoDirectNodeRoutes  *bool    `json:"autoDirectNodeRoutes,omitempty"`
+	Metrics               *bool    `json:"metrics,omitempty"` // serve on 9962-9964/tcp of the nodes, without authentication
 }
 
 // Settings is the block as the render and the join check take it; a nil block
@@ -157,6 +158,7 @@ func (c *Cilium) Settings() addons.CiliumSettings {
 		IPv4NativeRoutingCIDR: c.IPv4NativeRoutingCIDR,
 		IPv6NativeRoutingCIDR: c.IPv6NativeRoutingCIDR,
 		AutoDirectNodeRoutes:  c.AutoDirectNodeRoutes != nil && *c.AutoDirectNodeRoutes,
+		Metrics:               c.Metrics != nil && *c.Metrics,
 	}
 }
 

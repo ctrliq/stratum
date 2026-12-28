@@ -19,11 +19,10 @@ var (
 	systemdResolvConf = "/run/systemd/resolve/resolv.conf"
 )
 
-var fallbackNameservers = []string{"8.8.8.8", "1.1.1.1"}
-
 // CoreDNSUpstream is the file in CoreDNSUpstreamDir CoreDNS forwards through
-// when it exists. Without it, CoreDNS forwards through its pod's resolv.conf,
-// which is the node's.
+// when it exists. Without it, the CoreDNS pod makes the same choice itself from
+// the node's resolver files, and forwards nothing when they name no nameserver
+// it can reach.
 func CoreDNSUpstream() string { return filepath.Join(version.CoreDNSUpstreamDir, "resolv.conf") }
 
 // WriteCoreDNSUpstream chooses where this node's CoreDNS pods forward names
@@ -48,7 +47,7 @@ func WriteCoreDNSUpstream(st *nodestate.NodeState) error {
 // upstreamChoice is what CoreDNS forwards through, and why.
 type upstreamChoice struct {
 	Written     bool   // CoreDNSUpstream holds Nameservers; otherwise it is absent
-	Source      string // the node file the nameservers came from; "" for the fallback
+	Source      string // the node file the nameservers came from; "" when no file named one
 	Nameservers []string
 	LeftOut     []string // "<addr> from <file>: <reason>", or "<file>: <read error>"
 }
@@ -60,8 +59,8 @@ func (c upstreamChoice) report() string {
 	}
 	switch {
 	case c.Source == "":
-		return fmt.Sprintf("  WARN: neither %s nor %s names a nameserver a pod can reach%s. CoreDNS forwards names outside the cluster through %s, which cannot see private or site DNS: give the node a nameserver pods can reach and restart stratum\n",
-			hostResolvConf, systemdResolvConf, left, strings.Join(c.Nameservers, " and "))
+		return fmt.Sprintf("  WARN: neither %s nor %s names a nameserver a pod can reach%s. CoreDNS pods on this node do not resolve names outside the cluster: give the node a nameserver pods can reach, restart stratum and delete those pods\n",
+			hostResolvConf, systemdResolvConf, left)
 	case !c.Written:
 		return ""
 	}
@@ -85,17 +84,19 @@ func chooseCoreDNSUpstream(ipv6 bool, noIPv6 string) (upstreamChoice, error) {
 		}
 		c := upstreamChoice{Source: src, Nameservers: reachable, LeftOut: left}
 		if src == hostResolvConf && len(unreachable) == 0 {
-			err := os.Remove(CoreDNSUpstream())
-			if errors.Is(err, fs.ErrNotExist) {
-				err = nil
-			}
-			return c, err
+			return c, removeUpstream()
 		}
 		c.Written = true
 		return c, writeUpstream(reachable, src)
 	}
-	c := upstreamChoice{Written: true, Nameservers: fallbackNameservers, LeftOut: left}
-	return c, writeUpstream(fallbackNameservers, hostResolvConf)
+	return upstreamChoice{LeftOut: left}, removeUpstream()
+}
+
+func removeUpstream() error {
+	if err := os.Remove(CoreDNSUpstream()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // writeUpstream writes CoreDNSUpstream, keeping the search, domain and options

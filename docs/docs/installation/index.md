@@ -230,20 +230,22 @@ These listeners answer on every interface that no firewall filters:
 | 6443/tcp | kube-apiserver | control planes |
 | 10250/tcp | kubelet | all |
 | 9448/tcp | Stratum operator admission webhook | control planes |
-| 9962/tcp | Cilium agent metrics | all |
-| 9963/tcp | cilium-operator metrics | wherever the operator pod runs (any node) |
-| 9964/tcp | cilium-envoy metrics | all |
+| 9962/tcp | Cilium agent metrics | all, with `spec.network.cilium.metrics: true` |
+| 9963/tcp | cilium-operator metrics | wherever the operator pod runs (any node), with the same setting |
+| 9964/tcp | cilium-envoy metrics | all, with the same setting |
 | 8472/udp | Cilium VXLAN | all |
 | 30443/tcp | the dashboard's NodePort (`spec.dashboard.nodePort`). Cilium answers it before netfilter, so firewalld does not filter it | all, while the dashboard is on |
 
 etcd listens on `127.0.0.1` and the node IP only, so it is reachable wherever
 the node IP is.
 
-The three Cilium metrics ports serve Prometheus metrics over plain HTTP, with no
-authentication. Nothing in Stratum connects to them, so they are not in
+The three Cilium metrics ports are closed by default. With `metrics: true` in
+[Cilium settings](../networking-storage/index.md#cilium-settings), they serve
+Prometheus metrics over plain HTTP, with no authentication, on every address of
+the node. Nothing in Stratum connects to them, so they are not in
 [Ports between nodes](#ports-between-nodes) and the firewalld check does not
 look for them. Only a metrics collector has to reach them, on the IP of each
-node it scrapes. If you run one, open `9962/tcp`, `9963/tcp` and `9964/tcp` to
+node it scrapes. If you run one, turn the metrics on and open `9962/tcp`, `9963/tcp` and `9964/tcp` to
 the collector and to nothing else.
 
 To admit each of these from only the networks that need it, see
@@ -264,6 +266,13 @@ start, in both the runtime and the permanent configuration:
 |---|---|---|
 | `lxc+` | `trusted` | Cilium's host-side pod interfaces, so pods can reach services on their own node |
 | `lxcbr+` | the host's default zone, unless you already bound `lxcbr+` to another zone that is not `trusted` | keeps the standard LXC bridge, `lxcbr0`, out of the `trusted` zone |
+
+firewalld does not prefer the longer pattern. Since 2.0 it takes the zone with
+the lowest ingress priority, then the first by name, so `public` wins over
+`trusted`. Before 2.0 the `trusted` zone can win. On a host with an LXC bridge,
+`stratum up` therefore adds `lxc+` only when firewalld keeps the bridge out of
+`trusted`. It checks this on every start: after you install LXC, restart
+Stratum.
 
 `stratum up` never runs `firewall-cmd --reload`. It records the bindings it
 adds in `/var/lib/stratum/firewalld.json`. `stratum uninstall` removes only
@@ -291,6 +300,7 @@ cannot reach it. Fix the cause, then run `sudo systemctl restart stratum`:
 | `lxc+ also matches <interfaces>, which is not a Cilium pod interface` | a bridge or physical interface other than `lxcbr*` has a name that starts with `lxc` | rename that interface, or bind each Cilium interface by its exact name with `firewall-cmd --zone=trusted --add-interface=lxc<id>` |
 | `cannot list interfaces to check what lxc+ would match` | `stratum up` cannot read `/sys/class/net` | check that `/sys` is mounted and readable by root |
 | `cannot establish a non-trusted zone for lxcbr+` | the default zone is `trusted`, or `firewall-cmd` failed | set a default zone other than `trusted` |
+| `lxc+ would also put the LXC bridge <bridge> in the trusted zone` | the host has an LXC bridge, and firewalld is older than 2.0, or the zone of `lxcbr+` has a name that sorts after `trusted` | update firewalld to 2.0 or later and use a default zone such as `public`, or remove the bridge |
 | `lxcbr+ already belongs to trusted` | you bound `lxcbr+` to the `trusted` zone | move `lxcbr+` to a zone that is not `trusted` |
 | `cannot check daemon state` | `firewall-cmd --state` failed | check that firewalld and its D-Bus service respond |
 
@@ -544,11 +554,12 @@ Each listener, and who has to reach it:
 | 2379-2380/tcp | etcd, on control planes | the other control planes | `stratum` |
 | 9448/tcp | Stratum operator admission webhook, on control planes | the API server of any control plane | `stratum` |
 | 8472/udp, 4240/tcp, ICMP echo | Cilium VXLAN and health checks, on every node | every node | `stratum` |
-| 9962/tcp, 9963/tcp, 9964/tcp | Cilium agent, operator and Envoy metrics | a metrics collector outside the cluster, if you run one | `stratum-mgmt` |
+| 9962/tcp, 9963/tcp, 9964/tcp | Cilium agent, operator and Envoy metrics, when `spec.network.cilium.metrics` is on | a metrics collector outside the cluster, if you run one | `stratum-mgmt` |
 
 The first five rows are the [ports between nodes](#ports-between-nodes), and
 the `stratum` zone of the tested configuration admits them from the node
-subnet. Nothing in Stratum connects to the Cilium metrics ports. They serve
+subnet. Nothing in Stratum connects to the Cilium metrics ports, and they are
+closed unless you set `spec.network.cilium.metrics: true`. They then serve
 Prometheus metrics over plain HTTP with no authentication, to any address
 that can reach them: `9962/tcp` and `9964/tcp` on every node, and `9963/tcp`
 on the node that runs the cilium-operator pod. A collector that runs as a pod
@@ -585,8 +596,8 @@ has no API server, so leave `6443/tcp` out of step 2 there.
     # firewall-cmd --permanent --zone=stratum-mgmt --add-service=ssh
     ```
 
-    Leave the `9962-9964/tcp` line out when no collector on that network
-    scrapes Cilium. As with the `stratum` zone, a connection from the
+    Leave the `9962-9964/tcp` line out when Cilium's metrics are off, as they
+    are by default, or no collector on that network scrapes them. As with the `stratum` zone, a connection from the
     management network is matched against this zone only. Add any other port
     you use from that network: a collector that also scrapes the kubelet
     needs `10250/tcp`. Leave `ssh` out if you do not log in from it.
@@ -669,7 +680,8 @@ has no API server, so leave `6443/tcp` out of step 2 there.
 
 5. Check the result. From a machine on the management network, the API server
    answers on a control plane's node IP and on the VIP. `401 Unauthorized` is
-   an answer: the port is open. So does a metrics port you opened.
+   an answer: the port is open. So does a metrics port, if you turned the
+   metrics on and opened it.
 
     ```console
     $ curl -k https://<control-plane-ip>:6443/healthz
@@ -1036,9 +1048,21 @@ Uninstall also refuses in a private PID namespace, such as a container started
 without `--pid=host`: there it cannot see whether another kubelet or container
 runtime on the host shares what it would remove. Run it on the host. If you
 have checked the host yourself, add `--assume-no-foreign-runtimes`; `--yes`
-and `--force` do not imply it. While another kubelet or container runtime runs,
-such as RKE2 or k3s, uninstall keeps `/etc/cni/net.d`, says so and exits
-nonzero.
+and `--force` do not imply it.
+
+Two directories can hold files of the host's own container runtime. Uninstall
+removes only Stratum's files from them, then the directory if it is empty.
+Otherwise it names what is left:
+
+| Directory | What uninstall removes |
+|---|---|
+| `/etc/containerd/certs.d` | each `<registry>/hosts.toml` that Stratum generated from `registries.yaml`; an entry you wrote by hand stays |
+| `/etc/cni/net.d` | Cilium's `05-cilium.conflist` |
+
+While it ran, Cilium renamed other CNI configuration files to
+`<name>.cilium_bak`. Uninstall leaves them; to use one again, rename it back.
+While another kubelet or container runtime runs, such as RKE2 or k3s, uninstall
+changes nothing in `/etc/cni/net.d`, says so and exits nonzero.
 
 If `stratum uninstall --yes` still cannot finish, clean up by hand:
 
@@ -1094,12 +1118,18 @@ If `stratum uninstall --yes` still cannot finish, clean up by hand:
     ```
 
     Then delete the files. Uninstall leaves `/usr/local/bin/stratum` in place.
-    Leave `/opt/local-path-provisioner` alone if it holds volume data.
+    Leave `/opt/local-path-provisioner` alone if it holds volume data. In
+    `/etc/containerd/certs.d`, delete only the `hosts.toml` files whose first
+    line says that Stratum generated them:
 
     ```console
-    # rm -rf /var/lib/stratum /etc/stratum /run/stratum /var/log/stratum /var/lib/stratum-helm /etc/cni/net.d /etc/containerd/certs.d
+    # grep -l '^# generated by stratum' /etc/containerd/certs.d/*/hosts.toml
+    ```
 
-    # rm -f /etc/systemd/system/stratum.service /etc/containerd/conf.d/stratum-registry.toml /etc/sysctl.d/99-stratum*.conf /etc/modules-load.d/k8s.conf /usr/local/bin/stratum.bak-*
+    ```console
+    # rm -rf /var/lib/stratum /etc/stratum /run/stratum /var/log/stratum /var/lib/stratum-helm
+
+    # rm -f /etc/cni/net.d/05-cilium.conflist /etc/systemd/system/stratum.service /etc/containerd/conf.d/stratum-registry.toml /etc/sysctl.d/99-stratum*.conf /etc/modules-load.d/k8s.conf /usr/local/bin/stratum.bak-*
 
     # systemctl daemon-reload
     ```

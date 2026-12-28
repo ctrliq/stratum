@@ -114,7 +114,22 @@ exit 0
 	}
 	t.Cleanup(func() { unitDropInDirs = oldDirs })
 
+	fakeUnitPaths(t, nil)
 	return callLog
+}
+
+// fakeUnitPaths describes every path as a root-owned 0755 one, except those
+// in odd.
+func fakeUnitPaths(t *testing.T, odd map[string]pathOwner) {
+	t.Helper()
+	old := unitPathStat
+	unitPathStat = func(path string) (pathOwner, error) {
+		if o, ok := odd[path]; ok {
+			return o, nil
+		}
+		return pathOwner{mode: 0o755}, nil
+	}
+	t.Cleanup(func() { unitPathStat = old })
 }
 
 // callCount returns how many times verb appears in a fakeSystemd call log.
@@ -1452,5 +1467,134 @@ func TestHostCmdIgnoresTheCallersPath(t *testing.T) {
 	}
 	if err := hostCmd("absent").Err; !errors.Is(err, exec.ErrNotFound) {
 		t.Errorf("Err = %v, want ErrNotFound for a tool that is not in toolPath", err)
+	}
+}
+
+// Whoever can replace the unit's binary, or any directory or link on the way
+// to it, gets root at the next boot: such a path is refused before anything
+// is written or enabled.
+func TestInstallUnitRefusesABinaryOthersCanReplace(t *testing.T) {
+	const bin = "/opt/stratum/stratum"
+	link := func(to string) pathOwner { return pathOwner{mode: fs.ModeSymlink | 0o777, link: to} }
+	for name, tc := range map[string]struct {
+		odd  map[string]pathOwner
+		want string // "" installs
+	}{
+		"root's own path":            {},
+		"another user's binary":      {map[string]pathOwner{bin: {mode: 0o755, uid: 1000}}, bin + " belongs to user 1000"},
+		"a group-writable binary":    {map[string]pathOwner{bin: {mode: 0o775}}, bin + " has mode 0775"},
+		"another user's directory":   {map[string]pathOwner{"/opt/stratum": {mode: fs.ModeDir | 0o755, uid: 1000}}, "/opt/stratum belongs to user 1000"},
+		"a world-writable parent":    {map[string]pathOwner{"/opt": {mode: fs.ModeDir | fs.ModeSticky | 0o777}}, "/opt has mode 0777"},
+		"a writable root directory":  {map[string]pathOwner{"/": {mode: fs.ModeDir | 0o777}}, "/ has mode 0777"},
+		"a link to root's own path":  {odd: map[string]pathOwner{bin: link("../../usr/local/bin/stratum")}},
+		"another user's link":        {map[string]pathOwner{bin: {mode: fs.ModeSymlink | 0o777, uid: 1000, link: "/usr/local/bin/stratum"}}, bin + " belongs to user 1000"},
+		"a link into a user's home":  {map[string]pathOwner{bin: link("/home/ada/stratum"), "/home/ada": {mode: fs.ModeDir | 0o755, uid: 1000}}, "/home/ada belongs to user 1000"},
+		"a linked parent to a home":  {map[string]pathOwner{"/opt/stratum": link("/home/ada"), "/home/ada": {mode: fs.ModeDir | 0o755, uid: 1000}}, "/home/ada belongs to user 1000"},
+		"a chain through a tmp link": {map[string]pathOwner{bin: link("/tmp/s"), "/tmp": {mode: fs.ModeDir | fs.ModeSticky | 0o777}, "/tmp/s": link("/usr/local/bin/stratum")}, "/tmp has mode 0777"},
+		"a link to itself":           {map[string]pathOwner{bin: link(bin)}, "too many symbolic links"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			callLog := fakeSystemd(t)
+			fakeUnitPaths(t, tc.odd)
+			err := InstallUnit([]string{bin, "up", "--worker"})
+			_, statErr := os.Stat(version.SystemdUnitPath)
+			if tc.want == "" {
+				if err != nil || statErr != nil {
+					t.Fatalf("InstallUnit = %v, unit file: %v; want it installed", err, statErr)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), version.StratumInstallPath) {
+				t.Errorf("InstallUnit = %v, want %q and where to install the binary", err, tc.want)
+			}
+			if !errors.Is(statErr, fs.ErrNotExist) || callCount(t, callLog, "enable") != 0 {
+				t.Errorf("a refused unit was written (%v) or enabled", statErr)
+			}
+		})
+	}
+}
+
+// A node whose unit an earlier start installed from such a path keeps it, and
+// the refusal says so.
+func TestInstallUnitRefusalNamesTheUnitItLeaves(t *testing.T) {
+	fakeSystemd(t)
+	argv := []string{"/opt/stratum/stratum", "up"}
+	if err := InstallUnit(argv); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(version.SystemdUnitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeUnitPaths(t, map[string]pathOwner{"/opt/stratum": {mode: fs.ModeDir | 0o775}})
+	if err := InstallUnit(argv); err == nil || !strings.Contains(err.Error(), "already installed was left as it is") {
+		t.Errorf("InstallUnit = %v, want the installed unit named", err)
+	}
+	if after, err := os.ReadFile(version.SystemdUnitPath); err != nil || string(after) != string(before) {
+		t.Errorf("the installed unit changed: %q, %v", after, err)
+	}
+}
+
+func TestUnitPathStatReadsTheRealFile(t *testing.T) {
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "stratum"), filepath.Join(dir, "link")
+	if err := os.WriteFile(file, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := unitPathStat(file); err != nil || o.uid != uint32(os.Getuid()) || o.mode.Perm() != 0o700 || o.link != "" {
+		t.Errorf("file = %+v, %v", o, err)
+	}
+	if o, err := unitPathStat(link); err != nil || o.mode&fs.ModeSymlink == 0 || o.link != file {
+		t.Errorf("link = %+v, %v; want it described, not followed", o, err)
+	}
+}
+
+// mount and sysctl run as root, so a shim of them on the caller's PATH must
+// not be what runs.
+func TestHostToolsIgnoreTheCallersPath(t *testing.T) {
+	shim, real := t.TempDir(), t.TempDir()
+	for _, tool := range []string{"mount", "sysctl", "modprobe"} {
+		for dir, body := range map[string]string{shim: "#!/bin/sh\necho shim\nexit 1\n", real: "#!/bin/sh\necho real\n"} {
+			if err := os.WriteFile(filepath.Join(dir, tool), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Setenv("PATH", shim)
+	oldPath := toolPath
+	toolPath = real
+	t.Cleanup(func() { toolPath = oldPath })
+
+	for name, run := range map[string]func(...string) (string, error){"mount": runMount, "sysctl": runSysctl} {
+		if out, err := run("-x"); out != "real" || err != nil {
+			t.Errorf("%s ran %q, %v; want the one in toolPath", name, out, err)
+		}
+	}
+	if err := runModprobe("overlay"); err != nil {
+		t.Errorf("modprobe ran the caller's: %v", err)
+	}
+}
+
+// Every tool this package runs goes through hostCmd, which does not search
+// the caller's PATH.
+func TestNoHostToolIsLookedUpInTheCallersPath(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("source files = %v, %v", files, err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "exec.Command(") || strings.Contains(string(b), "exec.CommandContext(") {
+			t.Errorf("%s runs a command from the caller's PATH; use hostCmd", f)
+		}
 	}
 }

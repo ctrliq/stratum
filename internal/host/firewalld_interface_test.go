@@ -340,8 +340,8 @@ func TestTrustPodCIDRsBindsWhenOnlyCiliumVethsMatch(t *testing.T) {
 	}
 }
 
-// The standard LXC bridge is kept outside trusted, even if created after
-// pod trust, while Cilium's veths remain trusted.
+// From firewalld 2.0 on, the standard LXC bridge is kept outside trusted, even
+// if created after pod trust, while Cilium's veths remain trusted.
 func TestTrustPodCIDRsKeepsLxcBridgeInDefaultZone(t *testing.T) {
 	f := newFakeFirewalld(t)
 	fakeIface(t, "lxc1a2b3c4d5e6f", "")
@@ -350,6 +350,34 @@ func TestTrustPodCIDRsKeepsLxcBridgeInDefaultZone(t *testing.T) {
 	quiet(t, func() { TrustPodCIDRs("") })
 	if f.ifaceRuntime[ciliumPodInterface] != firewalldZone || f.ifaceRuntime[lxcBridgeInterface] != "public" {
 		t.Errorf("pod or bridge zone wrong: runtime=%v", f.ifaceRuntime)
+	}
+}
+
+// Before firewalld 2.0 the lxcbr+ binding can lose to lxc+, and from 2.0 on it
+// does when its zone sorts after trusted. A host with an LXC bridge then gets
+// no lxc+ binding, and one from an earlier start is removed.
+func TestTrustPodCIDRsRefusesWhenTheLxcBridgeWouldBeTrusted(t *testing.T) {
+	for name, setup := range map[string]func(f *fakeFirewalld){
+		"firewalld before 2.0":                 func(f *fakeFirewalld) { f.before20 = true },
+		"a default zone that sorts after":      func(f *fakeFirewalld) { f.defaultZone = "work" },
+		"the operator's zone that sorts after": func(f *fakeFirewalld) { f.ifacePerm[lxcBridgeInterface] = "work" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeFirewalld(t)
+			setup(f)
+			quiet(t, func() { TrustPodCIDRs("") })
+			if f.ifaceRuntime[ciliumPodInterface] != firewalldZone {
+				t.Fatalf("a host without an LXC bridge lost pod trust: %v", f.ifaceRuntime)
+			}
+			fakeIface(t, "lxcbr0", "bridge")
+			out := quiet(t, func() { TrustPodCIDRs("") })
+			if f.ifaceRuntime[ciliumPodInterface] != "" || f.ifacePerm[ciliumPodInterface] != "" || len(interfaceRecord(t)) != 0 {
+				t.Errorf("lxc+ stayed trusted beside lxcbr0: runtime=%v permanent=%v", f.ifaceRuntime, f.ifacePerm)
+			}
+			if !strings.Contains(out, "would also put the LXC bridge lxcbr0 in the trusted zone") {
+				t.Errorf("the warning does not name the bridge: %q", out)
+			}
+		})
 	}
 }
 

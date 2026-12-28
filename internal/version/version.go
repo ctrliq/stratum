@@ -52,6 +52,11 @@ var (
 	// an unresolvable tag on purpose, matching addons.CorednsVersion.
 	NsenterImage = "ghcr.io/ctrliq/stratum/busybox:unknown"
 
+	// PinnedNsenterImage is NsenterImage with its digest: what a node Job pulls
+	// when the node does not hold NsenterImage. Empty in unstamped builds, whose
+	// node Jobs pull nothing.
+	PinnedNsenterImage = ""
+
 	// Control-plane static pod images. Same stamping contract as
 	// NsenterImage: mirrored names from the payload, tags derived from the pin
 	// manifest at link time, unresolvable on purpose in unstamped builds.

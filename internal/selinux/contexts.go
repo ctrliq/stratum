@@ -231,10 +231,16 @@ func Ensure(o Options) error {
 // node's files keep the labels its last full relabel gave them, so it stays
 // labelled, and the next start runs the relabel again.
 func label(mode Mode) error {
-	for _, d := range []string{LocalPathDir, version.CoreDNSUpstreamDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return err
-		}
+	// 0700: the volumes below are open to every user, see host.Prereqs. Only the
+	// directory itself: its parent is the host's.
+	if err := os.MkdirAll(filepath.Dir(LocalPathDir), 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(LocalPathDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(version.CoreDNSUpstreamDir, 0o755); err != nil {
+		return err
 	}
 	want, changed, err := ensureContexts()
 	if err != nil {

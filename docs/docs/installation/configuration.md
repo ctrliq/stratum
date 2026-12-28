@@ -569,6 +569,18 @@ If it cannot install the unit, the node still starts and prints a warning. On a
 host without systemd, Stratum skips the unit, and you restart the node after a
 reboot yourself.
 
+The unit runs the `stratum` binary as root at every boot. `stratum up` does not
+install it when the binary, a directory above it, or a symbolic link on the way
+to it belongs to a user other than root, or can be written by its group or by
+everyone. The warning names the path. A unit that is already installed stays as
+it is, so it still starts that binary at boot. Install the binary where only
+root can write, then start the node from there:
+
+```console
+# install -o root -g root -m 0755 stratum /usr/local/bin/stratum
+# /usr/local/bin/stratum up --config /etc/stratum/config.yaml
+```
+
 If the unit is masked, `stratum up` does not touch it. It warns and starts the
 node without installing or enabling the unit. To restore reboot persistence,
 unmask the unit the way it was masked, then run `stratum up` again. For a unit

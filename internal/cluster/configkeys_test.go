@@ -225,6 +225,9 @@ func TestConfigKeysIn(t *testing.T) {
 	if got := keys(load(block)); !slices.Equal(got, []string{"spec.vip.bgp"}) {
 		t.Errorf("a config with a spec.vip.bgp block sets %v, want spec.vip.bgp", got)
 	}
+	if got := keys(load("spec:\n  network:\n    cilium:\n      metrics: true\n")); !slices.Equal(got, []string{"spec.network.cilium.metrics"}) {
+		t.Errorf("a config with the Cilium metrics on sets %v, want spec.network.cilium.metrics", got)
+	}
 	// A key with no Present counts whatever its value: this build loads a
 	// null or bare spec.networkPolicy as no block, and a release that does
 	// not know the key refuses it all the same.

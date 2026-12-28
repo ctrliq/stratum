@@ -818,7 +818,7 @@ func TestUninstallPreviewSchemaNamesTheLocalPathDir(t *testing.T) {
 	if !ok {
 		t.Fatal("UninstallPreviewOut has no Conditionals field")
 	}
-	const want = "the netns, Cilium, cgroup, legacy-kubelet and local-path directory layout"
+	const want = "the netns, Cilium, cgroup, legacy-kubelet, local-path, registry and CNI directory layout"
 	if got := f.Tag.Get("jsonschema"); !strings.Contains(got, want) {
 		t.Errorf("jsonschema tag %q does not name the fixed layout items %q", got, want)
 	}

@@ -109,11 +109,11 @@ func StageFromWithWriter(w io.Writer, exePath, root string) ([]string, error) {
 			return nil, err
 		}
 
-		if !upToDate(dst, int64(f.UncompressedSize64), exeInfo.ModTime()) {
-			mode := os.FileMode(0o644)
-			if strings.HasPrefix(rel, BinDir+"/") {
-				mode = 0o755
-			}
+		mode := os.FileMode(0o644)
+		if strings.HasPrefix(rel, BinDir+"/") {
+			mode = BinMode(path.Base(rel))
+		}
+		if !upToDate(dst, int64(f.UncompressedSize64), exeInfo.ModTime(), mode) {
 			if err := extract(w, f, dst, mode, exeInfo.ModTime()); err != nil {
 				return nil, fmt.Errorf("staging %s: %w", rel, err)
 			}
@@ -144,9 +144,21 @@ func payloadPath(name string) (string, bool) {
 	}
 }
 
-func upToDate(path string, size int64, mtime time.Time) bool {
+func upToDate(path string, size int64, mtime time.Time, mode os.FileMode) bool {
 	fi, err := os.Stat(path)
-	return err == nil && fi.Size() == size && fi.ModTime().Equal(mtime)
+	return err == nil && fi.Size() == size && fi.ModTime().Equal(mtime) && fi.Mode().Perm() == mode
+}
+
+// BinMode is the mode of the binary called name in the payload's bin
+// directory. Only root may run runc: where the host restricts unprivileged user
+// namespaces with AppArmor, runc's profile lifts that restriction for whoever
+// runs it. The others are open, so that a user can run `stratum kubectl` with a
+// kubeconfig of their own.
+func BinMode(name string) os.FileMode {
+	if name == "runc" {
+		return 0o700
+	}
+	return 0o755
 }
 
 // labelLike is selinux.LabelLikeWithWriter; a var so a test can see which files are

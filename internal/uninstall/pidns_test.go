@@ -93,19 +93,19 @@ func TestRunWithTheOverrideProceedsInAPrivatePIDNamespace(t *testing.T) {
 }
 
 func TestRunKeepsTheCNIDirWhileAnotherRuntimeRuns(t *testing.T) {
-	_, fx := runNode(t, "worker")
+	_, cni, fx := sharedDirsRun(t, map[string]string{"net.d/" + host.CiliumCNIConf: "{}"})
 	fx.foreignRuntimesFn = func() ([]string, []string, error) { return []string{"k3s-server (pid 42)"}, nil, nil }
 	var removed []string
 	fx.removeAll = func(p string) error { removed = append(removed, p); return nil }
 	var out strings.Builder
 	err := runUninstall(&out, true, fx)
-	if slices.Contains(removed, host.CNIDir) {
-		t.Errorf("removed %s while another runtime runs", host.CNIDir)
+	if !exists(t, filepath.Join(cni, host.CiliumCNIConf)) {
+		t.Errorf("removed a file from %s while another runtime runs", cni)
 	}
-	if want := slices.DeleteFunc(slices.Clone(Targets()), func(p string) bool { return p == host.CNIDir }); !slices.Equal(removed, want) {
-		t.Errorf("removed = %q, want every other target %q", removed, want)
+	if !slices.Equal(removed, Targets()) {
+		t.Errorf("removed = %q, want every target %q", removed, Targets())
 	}
-	if !strings.Contains(out.String(), "left "+host.CNIDir+" in place") || !strings.Contains(out.String(), "k3s-server (pid 42)") {
+	if !strings.Contains(out.String(), "left "+cni+" in place") || !strings.Contains(out.String(), "k3s-server (pid 42)") {
 		t.Errorf("output does not report the kept directory and why:\n%s", out.String())
 	}
 	if err == nil || !errors.Is(err, errRuntimeRunning) || strings.Contains(out.String(), "stratum uninstalled.") {
@@ -114,28 +114,26 @@ func TestRunKeepsTheCNIDirWhileAnotherRuntimeRuns(t *testing.T) {
 }
 
 func TestRunKeepsTheCNIDirWhenItCannotCheckForAnotherRuntime(t *testing.T) {
-	_, fx := runNode(t, "worker")
+	_, cni, fx := sharedDirsRun(t, map[string]string{"net.d/" + host.CiliumCNIConf: "{}"})
 	fx.foreignRuntimesFn = func() ([]string, []string, error) { return nil, nil, errors.New("read /proc: permission denied") }
-	var removed []string
-	fx.removeAll = func(p string) error { removed = append(removed, p); return nil }
 	err := runUninstall(io.Discard, true, fx)
-	if slices.Contains(removed, host.CNIDir) {
-		t.Errorf("removed %s without knowing whether another runtime uses it", host.CNIDir)
+	if !exists(t, filepath.Join(cni, host.CiliumCNIConf)) {
+		t.Errorf("removed a file from %s without knowing whether another runtime uses it", cni)
 	}
 	if err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("runUninstall = %v, want the failed check reported", err)
 	}
 }
 
-// A runtime that keeps /etc/cni/net.d may bind-mount its configuration there.
-// The unmount phase runs before the delete loop, so it must leave that mount
-// alone too, and detach the run's own mounts as before.
-func TestRunLeavesMountsUnderAKeptCNIDirMounted(t *testing.T) {
+// The host may bind-mount its own configuration into the CNI directory or
+// certs.d, which uninstall does not remove whole. The unmount phase must leave
+// those mounts alone, and detach the run's own as before.
+func TestRunLeavesMountsUnderTheSharedDirsMounted(t *testing.T) {
 	_, fx := runNode(t, "worker")
-	fx.foreignRuntimesFn = func() ([]string, []string, error) { return []string{"k3s-server (pid 42)"}, nil, nil }
-	foreign := filepath.Join(host.CNIDir, "10-foreign.conflist")
+	cni := filepath.Join(host.CNIDir, "10-foreign.conflist")
+	certs := filepath.Join(version.CertsDir, "registry.corp", "hosts.toml")
 	own := filepath.Join(version.DataDir, "kubelet-volume")
-	mounted := []string{foreign, own}
+	mounted := []string{cni, certs, own}
 	writeMountinfo := func() {
 		var b strings.Builder
 		for i, mp := range mounted {
@@ -154,20 +152,11 @@ func TestRunLeavesMountsUnderAKeptCNIDirMounted(t *testing.T) {
 		return nil
 	}
 	fx.unmountStateFn = func() error { return unmountState(fx) }
-	var removed []string
-	fx.removeAll = func(p string) error { removed = append(removed, p); return nil }
-	err := runUninstall(io.Discard, true, fx)
-	if slices.Contains(unmounted, foreign) {
-		t.Errorf("unmounted %s under a CNI directory another runtime may use", foreign)
+	if err := runUninstall(io.Discard, true, fx); err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Contains(unmounted, own) {
-		t.Errorf("unmounted = %q, want the run's own mount %s detached", unmounted, own)
-	}
-	if slices.Contains(removed, host.CNIDir) {
-		t.Errorf("removed %s while another runtime runs", host.CNIDir)
-	}
-	if err == nil || !errors.Is(err, errRuntimeRunning) {
-		t.Errorf("runUninstall = %v; want the kept directory reported", err)
+	if !slices.Equal(unmounted, []string{own}) {
+		t.Errorf("unmounted = %q, want only the run's own mount %s", unmounted, own)
 	}
 }
 

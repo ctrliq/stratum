@@ -118,11 +118,12 @@ forward through:
 | `/etc/resolv.conf` names only nameservers a pod can reach | the node's `/etc/resolv.conf`, as the kubelet hands it to the pod |
 | `/etc/resolv.conf` names none a pod can reach, and `/run/systemd/resolve/resolv.conf` names only reachable ones (systemd-resolved's `127.0.0.53` stub) | a copy of `/run/systemd/resolve/resolv.conf` |
 | the first of those two files that names a reachable nameserver also names unreachable ones | a copy with only the reachable nameservers |
-| neither file names a nameserver a pod can reach | `8.8.8.8` and `1.1.1.1` |
+| neither file names a nameserver a pod can reach | nothing: names outside the cluster do not resolve there, and names inside it still do |
 
-For every row but the first, Stratum writes the copy to
+For the two rows in the middle, Stratum writes the copy to
 `/var/lib/stratum/dns/resolv.conf`, which the CoreDNS pod mounts. For the first
-row, it removes that file. A CoreDNS pod on a node that has not written the
+and the last row, it removes that file. Stratum never picks a public resolver.
+To use one, name it in the node's `/etc/resolv.conf`. A CoreDNS pod on a node that has not written the
 file, such as a node not yet upgraded in a rolling upgrade, makes the same
 choice itself when it starts, by the same rows.
 
@@ -191,6 +192,12 @@ directory under `/opt/local-path-provisioner` on the node that runs the pod.
 
     For durable or shared storage, install a Container Storage Interface (CSI)
     driver and make its StorageClass the default.
+
+A volume's directory is open to every user, because Stratum does not know which
+user a pod runs as. The directory above it, `/opt/local-path-provisioner`, has
+mode `0700`, so other users of the node cannot reach a volume. Pods are not
+affected. Read a volume from the node as root. Stratum sets the mode when it
+starts and when it creates a volume.
 
 Stratum ships no other storage backend.
 
@@ -552,7 +559,7 @@ have added its etcd member. Fix the config file and run the command again.
 ### Cilium settings
 
 By default, Cilium runs a VXLAN tunnel, attaches to every interface it
-detects, chooses its own MTU, and has no BGP control plane.
+detects, chooses its own MTU, has no BGP control plane, and serves no metrics.
 `spec.network.cilium` changes that. Every field is optional. A config without
 the block runs the defaults.
 
@@ -565,6 +572,7 @@ the block runs the defaults.
 | `ipv4NativeRoutingCIDR` | none | `ipv4-native-routing-cidr`. Required with `routingMode: native`: the range pods reach without masquerading, usually the pod CIDR or the fabric's. |
 | `ipv6NativeRoutingCIDR` | none | `ipv6-native-routing-cidr`. Required with `routingMode: native` on a dual-stack cluster, and refused on a single-stack one. |
 | `autoDirectNodeRoutes` | `false` | `auto-direct-node-routes`. Native routing only. Installs a route to each node's pod CIDR, which works only when the nodes share an L2 segment. On an L3 fabric, leave it off and advertise the pod CIDRs over BGP. |
+| `metrics` | `false` | `prometheus-serve-addr`, `operator-prometheus-serve-addr` and `enable-metrics`, and the metrics listener in Envoy's own configuration. The Cilium agent, the Cilium operator and Envoy then serve Prometheus metrics on `9962/tcp`, `9963/tcp` and `9964/tcp`, on every address of the node, over plain HTTP with no authentication. Limit who can reach them first; see [Limit who can reach the API server](../installation/index.md#limit-who-can-reach-the-api-server). |
 
 For example, an L3 fabric with BGP to the host and jumbo frames:
 
@@ -581,7 +589,8 @@ spec:
 
 `stratum up` writes the settings into the Cilium manifest, and the operator
 applies them. The Cilium agents and the Cilium operator read the settings only
-when they start, so a change to the block restarts them. The settings persist
+when they start, so a change to the block restarts them. A change to `metrics`
+restarts Envoy too. The settings persist
 across the operator's periodic re-apply, `stratum up` restarts and upgrades.
 
 !!! warning "Every control plane must carry the same block"

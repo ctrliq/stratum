@@ -55,6 +55,11 @@ var configKeys = []ConfigKey{
 		Since:   nil,
 		Without: "nothing is denied between the namespaces it listed",
 	},
+	{
+		Key:     "spec.network.cilium.metrics",
+		Since:   nil,
+		Without: "Cilium serves no metrics on a release that reads the key; an earlier one always serves them",
+	},
 }
 
 // ConfigKeys returns the table.

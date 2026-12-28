@@ -653,7 +653,7 @@ type UninstallPreviewOut struct {
 	// Conditionals is the shared preview's items, unchanged: the same
 	// uninstall.Preview() the CLI dry run renders, so the two surfaces
 	// enumerate the same effects. Schema change reviewed under api-compat.
-	Conditionals []uninstall.PreviewItem `json:"conditionals" jsonschema:"the effects beyond the plain path deletions — the netns, Cilium, cgroup, legacy-kubelet and local-path directory layout, plus the host-dependent conditionals; an item whose probe could not answer reports that error in unknown, since the effect would be left in place"`
+	Conditionals []uninstall.PreviewItem `json:"conditionals" jsonschema:"the effects beyond the plain path deletions — the netns, Cilium, cgroup, legacy-kubelet, local-path, registry and CNI directory layout, plus the host-dependent conditionals; an item whose probe could not answer reports that error in unknown, since the effect would be left in place"`
 	Note         string                  `json:"note"`
 }
 

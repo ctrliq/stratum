@@ -83,8 +83,8 @@ func TestFootprintDeclaresBringUpsPathsOutsideTheRoots(t *testing.T) {
 
 // TestUninstallTargetsCoverTheFootprint is the coupling that keeps uninstall
 // and bring-up honest: every path host.Footprint() declares must be covered by
-// uninstall, the same way the roots are — as a delete target, or, for the one
-// exception, by the teardown's guarded removal. When a footprint path is
+// uninstall, the same way the roots are — as a delete target, or, for the
+// directories that can hold the host's own files, by a guarded removal. When a footprint path is
 // missing here, a node keeps a file bring-up wrote after an uninstall that
 // claims to wipe it — the gap this closes for the CIS sysctl file, which
 // host.Prereqs writes under --cis and no target covered. The kubelet dir is
@@ -97,7 +97,9 @@ func TestUninstallTargetsCoverTheFootprint(t *testing.T) {
 	t.Parallel() // host-free: touches only its own values
 	targets := uninstall.Targets()
 	kept := map[string]string{
-		host.KubeletDir: "not a delete target: removeLegacyKubeletDir is the directory's only remover, and it keeps whatever is not Stratum's kubelet's",
+		version.CertsDir: "not a delete target: uninstall removes the entries stratum generated and keeps the host's own",
+		host.CNIDir:      "not a delete target: uninstall removes Cilium's file and keeps the host's own",
+		host.KubeletDir:  "not a delete target: removeLegacyKubeletDir is the directory's only remover, and it keeps whatever is not Stratum's kubelet's",
 	}
 	for _, p := range host.Footprint() {
 		if coveredBy(p, targets) {

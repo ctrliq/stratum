@@ -153,3 +153,35 @@ func TestDirsMakesTheEtcdDataDirAndItsCopiesPrivate(t *testing.T) {
 		}
 	}
 }
+
+// The volumes in the local-path directory are open to every user, so the
+// directory is not. A node that has none, or a link there, is left alone.
+func TestCloseLocalPathDir(t *testing.T) {
+	root := t.TempDir()
+	dir, link := filepath.Join(root, "volumes"), filepath.Join(root, "link")
+	if out := quiet(t, func() { closeLocalPathDir(dir) }); out != "" {
+		t.Errorf("a node without the directory printed %q", out)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	mode := func() os.FileMode {
+		t.Helper()
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode().Perm()
+	}
+	closeLocalPathDir(link)
+	if got := mode(); got != 0o755 {
+		t.Errorf("mode through a link = %v, want it unchanged", got)
+	}
+	closeLocalPathDir(dir)
+	if got := mode(); got != 0o700 {
+		t.Errorf("mode = %v, want 0700", got)
+	}
+}

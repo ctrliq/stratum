@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	batchtyped "k8s.io/client-go/kubernetes/typed/batch/v1"
@@ -75,6 +76,9 @@ type Spec struct {
 	// allowed to evict workload pods to make room, past every PDB, so only a
 	// Job on a node that has already been drained should set it.
 	Critical bool
+
+	// pullPinned runs the Job from version.PinnedNsenterImage, pulled if need be.
+	pullPinned bool
 }
 
 func (s Spec) output() io.Writer {
@@ -127,6 +131,13 @@ func TruncName(name string) string {
 // Build renders the Job object for s. Pure — split out so the pod spec is
 // unit-testable without a cluster.
 func Build(s Spec) *batchv1.Job {
+	// The tag comes only from the payload, never from a registry, which could
+	// serve something else under it to a privileged pod. What is pulled is
+	// pinned by digest (runPinnedIfMissing).
+	image, pull := version.NsenterImage, corev1.PullNever
+	if s.pullPinned {
+		image, pull = version.PinnedNsenterImage, corev1.PullIfNotPresent
+	}
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        s.Name,
@@ -147,12 +158,9 @@ func Build(s Spec) *batchv1.Job {
 					TerminationGracePeriodSeconds: ptr.To(int64(30)),
 					Tolerations:                   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
 					Containers: []corev1.Container{{
-						Name: s.Container,
-						// Never pull: the image ships in the airgap payload, and an
-						// upgrade or CA rotation is exactly when a node may have no
-						// registry reachable.
-						Image:           version.NsenterImage,
-						ImagePullPolicy: corev1.PullIfNotPresent,
+						Name:            s.Container,
+						Image:           image,
+						ImagePullPolicy: pull,
 						SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true)},
 						Command:         s.Argv,
 					}},
@@ -213,6 +221,104 @@ func create(ctx context.Context, cs kubernetes.Interface, s Spec) error {
 		}
 	}
 	return nil
+}
+
+// errImageNeverPull is the kubelet's reason for a container whose image the
+// node does not hold and may not pull.
+const errImageNeverPull = "ErrImageNeverPull"
+
+// replaceTries bounds each half of a replacement, the delete and the create,
+// so that an API server restart does not end the run and a request it always
+// refuses does.
+const replaceTries = 6
+
+// replaceAnnotation names the one create a replacement Job came from.
+const replaceAnnotation = "stratum.ciq.com/replacement"
+
+// runPinnedIfMissing replaces a Job whose node does not hold
+// version.NsenterImage with one that pulls version.PinnedNsenterImage. That is
+// a node whose payload carries another tag: before an upgrade that moved it,
+// the Job that imports the new images is itself such a Job. The replaced Job's
+// container never started, so nothing on the host is interrupted.
+//
+// It reports whether it replaced the Job. The new one has its whole deadline
+// ahead, so the caller then counts its polls from the start.
+func runPinnedIfMissing(ctx context.Context, cs kubernetes.Interface, s *Spec, j *batchv1.Job) (bool, error) {
+	if s.pullPinned || version.PinnedNsenterImage == "" || !lacksImage(ctx, cs, *s, j) {
+		return false, nil
+	}
+	jobs := cs.BatchV1().Jobs(s.Namespace)
+	for try := 1; ; try++ {
+		err := DeleteExactAndWait(ctx, cs, j)
+		if err == nil {
+			break
+		}
+		if try == replaceTries || ctx.Err() != nil {
+			return false, fmt.Errorf("replace %s Job %s, whose image %s does not hold: %w", s.Kind, s.Name, s.Node, err)
+		}
+		if err := wait(ctx, pollInterval); err != nil {
+			return false, err
+		}
+		// The delete may have landed, or the Job may have changed since it was read.
+		fresh, err := getJob(ctx, jobs, s.Name)
+		if apierrors.IsNotFound(err) {
+			break
+		}
+		if err == nil {
+			if fresh.UID != j.UID {
+				return false, fmt.Errorf("another run replaced %s Job %s on %s", s.Kind, s.Name, s.Node)
+			}
+			if fresh.DeletionTimestamp == nil && !lacksImage(ctx, cs, *s, fresh) {
+				return false, nil
+			}
+			j = fresh
+		}
+	}
+	fmt.Fprintf(s.output(), "  %s does not hold %s; running the %s Job from %s\n", s.Node, version.NsenterImage, s.Kind, version.PinnedNsenterImage)
+	s.pullPinned = true
+	job := Build(*s)
+	id := string(uuid.NewUUID())
+	metav1.SetMetaDataAnnotation(&job.ObjectMeta, replaceAnnotation, id)
+	for try := 1; ; try++ {
+		_, err := jobs.Create(ctx, job, metav1.CreateOptions{})
+		if err == nil {
+			return true, nil
+		}
+		if apierrors.IsAlreadyExists(err) {
+			// Ours when an earlier try landed and only its answer was lost.
+			if got, gerr := getJob(ctx, jobs, s.Name); gerr == nil && got.Annotations[replaceAnnotation] == id {
+				return true, nil
+			}
+		}
+		if try == replaceTries || ctx.Err() != nil {
+			return false, fmt.Errorf("recreate %s Job %s: %w", s.Kind, s.Name, err)
+		}
+		if err := wait(ctx, pollInterval); err != nil {
+			return false, err
+		}
+	}
+}
+
+// lacksImage reports whether the Job's container waits for an image the node
+// does not hold. A failed read reports false: the next poll asks again.
+func lacksImage(ctx context.Context, cs kubernetes.Interface, s Spec, j *batchv1.Job) bool {
+	if j.UID == "" || ptr.Deref(j.Status.Ready, 0) > 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, readTimeout())
+	defer cancel()
+	pods, err := cs.CoreV1().Pods(s.Namespace).List(ctx, metav1.ListOptions{LabelSelector: controllerUIDLabel + "=" + string(j.UID)})
+	if err != nil {
+		return false
+	}
+	for _, p := range pods.Items {
+		for _, c := range p.Status.ContainerStatuses {
+			if c.Name == s.Container && c.State.Waiting != nil && c.State.Waiting.Reason == errImageNeverPull {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RunExitCode runs a Job whose answer is its exit status rather than its
@@ -293,6 +399,11 @@ func runExitCode(ctx context.Context, cs kubernetes.Interface, s Spec, withLog b
 					s.Kind, s.Name, code, ErrLogUnread, err, s.Namespace, s.Name)
 			}
 			return code, log, nil
+		}
+		if replaced, err := runPinnedIfMissing(ctx, cs, &s, j); err != nil {
+			return 0, "", err
+		} else if replaced {
+			i = -1
 		}
 		if err := wait(ctx, pollInterval-time.Since(started)); err != nil {
 			return 0, "", err
@@ -404,6 +515,11 @@ func Run(ctx context.Context, cs kubernetes.Interface, s Spec) error {
 		if j.Status.Failed >= 1 {
 			// The failed Job is left in place for inspection; a re-run replaces it.
 			return notPassed{fmt.Errorf("%s Job %s %s (logs: kubectl -n %s logs job/%s)", s.Kind, s.Name, failedWhy(j), s.Namespace, s.Name)}
+		}
+		if replaced, err := runPinnedIfMissing(ctx, cs, &s, j); err != nil {
+			return err
+		} else if replaced {
+			i = -1
 		}
 		if err := wait(ctx, pollInterval-time.Since(started)); err != nil {
 			return err
