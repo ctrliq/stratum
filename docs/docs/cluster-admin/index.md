@@ -76,7 +76,7 @@ How a file is treated depends on where it sits:
 A first-level subdirectory is a *stack*. Every object applied from it is
 labeled `stratum.ciq.com/stack=<stack>`. When an object disappears from a
 stack's files, the operator deletes it from the cluster, with
-[two exceptions](#objects-the-operator-keeps). Loose files are only applied,
+[some exceptions](#objects-the-operator-keeps). Loose files are only applied,
 never pruned.
 
 The directory name becomes a label value, so a stack name must be a valid
@@ -144,8 +144,8 @@ a stack you added, that decides what a leader without the files does:
 - **It never applied the stack:** it leaves the stack's objects running, and
   neither updates nor deletes them.
 - **It applied the stack before:** it deletes the stack's objects, even if
-  another control plane still has the files. The only objects it leaves are
-  [the two kinds below](#objects-the-operator-keeps).
+  another control plane still has the files. It leaves only
+  [the objects the operator keeps](#objects-the-operator-keeps).
 
 To delete a stack, remove its directory from every control plane. The objects go
 when a control plane that applied the stack leads, except the ones the operator
@@ -156,11 +156,13 @@ deletes its objects. On each pass the leader logs them to
 `/var/lib/stratum/log/operator.log`:
 
 ```text
-manifests: kept <kind> <namespace>/<name>: only control plane <node>, which has left the cluster, recorded it; delete it by hand if it is not wanted (label stratum.ciq.com/stack=<stack>)
+manifests: kept <api-version>,<kind> <namespace>/<name>: only control plane <node>, which has left the cluster, recorded it; delete it by hand if it is not wanted (label stratum.ciq.com/stack=<stack>)
 ```
 
 Delete the objects you do not want with `stratum kubectl delete`. The message
-stops once they are gone.
+stops once they are gone, unless it names an API version the cluster no longer
+serves: then it repeats on every pass, and you can ignore it once the object is
+gone.
 
 !!! warning "Put your stacks back before a reinstalled control plane rejoins"
     A control plane that is reinstalled and joins again under the same name
@@ -179,8 +181,12 @@ holds the control-plane static pod manifests that the kubelet runs.
 
 #### Objects the operator keeps
 
-When a stack's files no longer declare an object, the operator still keeps it in
-two cases:
+When a stack's files no longer declare an object, the operator still keeps it if
+another stack or a loose file on the leader declares it. It also keeps an object
+that a loose file took over from a stack, even after you remove the loose file,
+until a stack declares the object again.
+
+The operator keeps any other object in two cases:
 
 - **Its `stratum.ciq.com/stack` label names another stack.** This applies on a
   single-node cluster too. If no stack records the object afterwards, nothing
@@ -189,7 +195,7 @@ two cases:
   it for a stack you added.** That control plane can still delete it when it
   leads without the files.
 
-In both cases the operator drops its record of the object for the old stack and
+In these two cases the operator drops its record of the object for the old stack and
 logs this once:
 
 ```text
