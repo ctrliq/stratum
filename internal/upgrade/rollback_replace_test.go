@@ -11,9 +11,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ctrliq/stratum/internal/ha"
 	"github.com/ctrliq/stratum/internal/staticpod"
 	"github.com/ctrliq/stratum/internal/version"
 )
+
+// rollbackPaths is the two rollbacks, each of backup set ts.
+func rollbackPaths(ts string) map[string]func() error {
+	return map[string]func() error{
+		"stratum rollback": func() error { return RollbackNode(io.Discard, RollbackOptions{SoakSec: 1}) },
+		"failed upgrade": func() error {
+			bak := filepath.Join(version.DataDir, "upgrade", "manifests-bak-"+ts)
+			err := rollbackNode(io.Discard, errors.New("gate failed"), []backupItem{
+				{name: "stratum", bak: stratumInstallPath + ".bak-" + ts, dst: stratumInstallPath},
+				{name: manifestsItem, bak: bak, dst: staticpod.Dir(), dir: true},
+			}, true, ts)
+			if strings.Contains(err.Error(), "the node was rolled back") {
+				return nil
+			}
+			return err
+		},
+	}
+}
 
 // Both rollbacks write a manifest that replaces a static pod only with kubelet
 // stopped and the old containers gone: beside them, the restored etcd cannot
@@ -21,27 +40,13 @@ import (
 // the record of the stopped kubelet lasts as long as the stop.
 func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 	const ts = "20260928-100000"
-	paths := map[string]func() error{
-		"stratum rollback": func() error { return RollbackNode(io.Discard, RollbackOptions{SoakSec: 1}) },
-		"failed upgrade": func() error {
-			bak := filepath.Join(version.DataDir, "upgrade", "manifests-bak-"+ts)
-			err := rollbackNode(io.Discard, errors.New("gate failed"), []backupItem{
-				{name: "stratum", bak: stratumInstallPath + ".bak-" + ts, dst: stratumInstallPath},
-				{name: manifestsItem, bak: bak, dst: staticpod.Dir(), dir: true},
-			}, false, ts)
-			if strings.Contains(err.Error(), "the node was rolled back") {
-				return nil
-			}
-			return err
-		},
-	}
-	for path, rollback := range paths {
+	for path, rollback := range rollbackPaths(ts) {
 		for _, tc := range []struct {
 			name               string
 			etcd, apiserver    string // the live manifests, "" for none
 			kubeletErr, podErr error
 			startErr           error // kubelet does not come back
-			noStatus           bool  // the supervisor cannot be asked
+			slowStart          bool  // kubelet's first restart fails, the next works
 			wantStopped        []string
 		}{
 			{name: "upgraded", etcd: "new etcd", apiserver: "new api",
@@ -57,8 +62,8 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 			{name: "a pod does not stop", etcd: "new etcd", apiserver: "new api", podErr: errors.New("still running"),
 				wantStopped: []string{"kube-apiserver", "etcd"}},
 			{name: "kubelet does not stop", etcd: "new etcd", apiserver: "new api", kubeletErr: errors.New("still running")},
-			{name: "the supervisor cannot be asked about kubelet", etcd: "new etcd", apiserver: "new api",
-				noStatus: true, kubeletErr: errors.New("connection refused")},
+			{name: "kubelet comes back only when started again", etcd: "new etcd", apiserver: "new api",
+				slowStart: true, wantStopped: []string{"kube-apiserver", "etcd"}},
 			{name: "kubelet does not come back", etcd: "new etcd", apiserver: "new api",
 				startErr: errors.New("start limit"), wantStopped: []string{"kube-apiserver", "etcd"}},
 		} {
@@ -108,6 +113,9 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 						if tc.startErr != nil {
 							return tc.startErr
 						}
+						if tc.slowStart && !slices.Contains(steps, "stop kubelet") {
+							return errors.New("start limit")
+						}
 					}
 					return restart(name)
 				})
@@ -125,11 +133,6 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 					untouched("stopping the pods")
 					return tc.podErr
 				})
-
-				if tc.noStatus {
-					// What comps.UnitExists says when the status request fails.
-					swap(t, &unitExists, func(string) bool { return false })
-				}
 
 				err := rollback()
 
@@ -272,7 +275,7 @@ func TestUpgradeRefusalPointsAtTheUnfinishedRollback(t *testing.T) {
 // but not answering, is stopped through the container runtime.
 func TestStoppingEtcdWithoutKubeletUsesTheRuntime(t *testing.T) {
 	var stopped []string
-	swap(t, &unitActive, func(context.Context, string) bool { return false })
+	swap(t, &unitStopped, func(string) (bool, error) { return true, nil })
 	refused := errors.New("containerd says no")
 	swap(t, &stopStaticContainers, func(_ context.Context, names []string) error {
 		stopped = names
@@ -281,5 +284,103 @@ func TestStoppingEtcdWithoutKubeletUsesTheRuntime(t *testing.T) {
 
 	if err := rollbackStopEtcd(); !errors.Is(err, refused) || !slices.Equal(stopped, []string{"etcd"}) {
 		t.Errorf("err = %v, stopped %q, want etcd stopped through the runtime", err, stopped)
+	}
+
+	// Not knowing is not a kubelet held stopped.
+	stopped = nil
+	unknown := errors.New("status request failed")
+	swap(t, &unitStopped, func(string) (bool, error) { return false, unknown })
+	if err := rollbackStopEtcd(); !errors.Is(err, unknown) || stopped != nil {
+		t.Errorf("err = %v, stopped %q, want the lookup's error and nothing stopped", err, stopped)
+	}
+}
+
+// etcdDown stands in an etcd of the restored version that is alive and does not
+// answer, which a rollback stops to read its data.
+func etcdDown(t *testing.T) (stops *int) {
+	t.Helper()
+	stops = new(int)
+	swap(t, &rollbackEtcdTarget, func(string) (string, error) { return "3.6", nil })
+	swap(t, &rollbackEtcdStorage, func(string) (ha.EtcdStorage, error) { return ha.EtcdStorage{}, ha.ErrEtcdNoStatus })
+	swap(t, &rollbackEtcdOffline, func() (string, error) { return "3.6.0", nil })
+	swap(t, &rollbackStopEtcd, func() error {
+		*stops++
+		return os.Remove(staticpod.Path("etcd"))
+	})
+	return stops
+}
+
+// Stopping an etcd that does not answer removes its manifest, unchanged or not,
+// so the API server must go too, or it holds the new kubelet's requests open.
+func TestRollbackStopsTheAPIServerOfAnEtcdItStopped(t *testing.T) {
+	const ts = "20260928-100000"
+	for path, rollback := range rollbackPaths(ts) {
+		t.Run(path, func(t *testing.T) {
+			rollbackRestartFixture(t, "")
+			etcdDown(t)
+			swap(t, &waitHealthzCtx, func(context.Context) error { return nil })
+			swap(t, &stopUnit, func(string, time.Duration) error { return nil })
+			var stopped []string
+			swap(t, &stopStaticContainers, func(_ context.Context, names []string) error {
+				stopped = names
+				return nil
+			})
+			bak := filepath.Join(version.DataDir, "upgrade", "manifests-bak-"+ts)
+			for _, name := range []string{"etcd", "kube-apiserver"} {
+				writeTestFile(t, filepath.Join(bak, name+".yaml"), "same")
+				writeTestFile(t, staticpod.Path(name), "same")
+			}
+			writeTestFile(t, stratumInstallPath, "new stratum")
+			writeTestFile(t, stratumInstallPath+".bak-"+ts, "old stratum")
+
+			if err := rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"kube-apiserver", "etcd"}; !slices.Equal(stopped, want) {
+				t.Errorf("stopped pods %q, want %q", stopped, want)
+			}
+			if got := readTestFile(t, staticpod.Path("etcd")); got != "same" {
+				t.Errorf("etcd manifest = %q, want it put back", got)
+			}
+		})
+	}
+}
+
+// A lookup that fails is not an answer: both rollbacks stop before they change
+// anything.
+func TestRollbackRefusesWhatItCannotLookUp(t *testing.T) {
+	const ts = "20260928-100000"
+	for path, rollback := range rollbackPaths(ts) {
+		for name, breakIt := range map[string]func(t *testing.T){
+			"node state": func(t *testing.T) {
+				writeTestFile(t, filepath.Join(version.K8sConfDir, "node.yaml"), "role: [")
+			},
+			"the manifest an earlier rollback kept": func(t *testing.T) {
+				if err := os.Remove(staticpod.Path("etcd")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(stoppedEtcdManifest(), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				restarted := rollbackRestartFixture(t, "")
+				stops := etcdDown(t)
+				bak := filepath.Join(version.DataDir, "upgrade", "manifests-bak-"+ts)
+				writeTestFile(t, filepath.Join(bak, "etcd.yaml"), "old etcd")
+				writeTestFile(t, staticpod.Path("etcd"), "new etcd")
+				writeTestFile(t, stratumInstallPath, "new stratum")
+				writeTestFile(t, stratumInstallPath+".bak-"+ts, "old stratum")
+				breakIt(t)
+
+				err := rollback()
+
+				if err == nil || *stops != 0 || len(*restarted) != 0 || readTestFile(t, stratumInstallPath) != "new stratum" {
+					t.Errorf("err = %v, etcd stopped %d times, restarted %q, want a refusal that changes nothing",
+						err, *stops, *restarted)
+				}
+			})
+		}
 	}
 }

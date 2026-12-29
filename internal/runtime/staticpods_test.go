@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -21,6 +22,8 @@ type podCRI struct {
 	running map[string]string // container id -> name; its sandbox id is the same
 	created map[string]bool   // of those, the ones created and not yet started
 	starts  string            // a created one whose start is under way
+	stuck   string            // a created one whose removal is always refused
+	lists   int               // listings left until the created ones have started
 	calls   []string
 }
 
@@ -41,6 +44,11 @@ func (c *podCRI) ListPodSandbox(context.Context, *runtimeapi.ListPodSandboxReque
 }
 
 func (c *podCRI) ListContainers(context.Context, *runtimeapi.ListContainersRequest) (*runtimeapi.ListContainersResponse, error) {
+	if c.lists > 0 {
+		if c.lists--; c.lists == 0 {
+			clear(c.created)
+		}
+	}
 	var out []*runtimeapi.Container
 	for id, name := range c.running {
 		state := runtimeapi.ContainerState_CONTAINER_RUNNING
@@ -73,6 +81,9 @@ func (c *podCRI) StopContainer(_ context.Context, r *runtimeapi.StopContainerReq
 func (c *podCRI) RemoveContainer(_ context.Context, r *runtimeapi.RemoveContainerRequest) (*runtimeapi.RemoveContainerResponse, error) {
 	id := r.GetContainerId()
 	c.calls = append(c.calls, "remove "+id)
+	if id == c.stuck {
+		return nil, errors.New("container is in starting state, can't be removed")
+	}
 	if id == c.starts {
 		delete(c.created, id)
 		return nil, errors.New("container is in starting state, can't be removed")
@@ -134,10 +145,57 @@ func TestStopStaticContainersRemovesCreatedOnes(t *testing.T) {
 		starts:  "etcd-0",
 	}
 	serveCRI(t, cri)
+	noGrace(t)
 	if err := StopStaticContainers(t.Context(), "cp1", []string{"kube-apiserver", "etcd"}); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"remove api-1", "remove etcd-0", "stop etcd-0"}; !slices.Equal(cri.calls, want) {
 		t.Errorf("calls = %q, want %q", cri.calls, want)
+	}
+}
+
+func noGrace(t *testing.T) {
+	t.Helper()
+	old := createdGrace
+	t.Cleanup(func() { createdGrace = old })
+	createdGrace = 0
+}
+
+// A start under way is waited for and the container stopped with its grace:
+// removing it once started would kill it at once. Nothing later is stopped
+// meanwhile.
+func TestStopStaticContainersWaitsForAStart(t *testing.T) {
+	cri := &podCRI{
+		running: map[string]string{"api-1": "kube-apiserver", "etcd-1": "etcd"},
+		created: map[string]bool{"api-1": true},
+		lists:   3,
+	}
+	serveCRI(t, cri)
+	if err := StopStaticContainers(t.Context(), "cp1", []string{"kube-apiserver", "etcd"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"stop api-1", "stop etcd-1", "stop etcd-2"}; !slices.Equal(cri.calls, want) {
+		t.Errorf("calls = %q, want %q", cri.calls, want)
+	}
+}
+
+// A created container that can be neither stopped nor removed fails the stop,
+// with no later component touched.
+func TestStopStaticContainersFailsOnAStuckStart(t *testing.T) {
+	cri := &podCRI{
+		running: map[string]string{"api-1": "kube-apiserver", "etcd-1": "etcd"},
+		created: map[string]bool{"api-1": true},
+		stuck:   "api-1",
+	}
+	serveCRI(t, cri)
+	noGrace(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	err := StopStaticContainers(ctx, "cp1", []string{"kube-apiserver", "etcd"})
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if slices.ContainsFunc(cri.calls, func(c string) bool { return c != "remove api-1" }) {
+		t.Errorf("calls = %q, want only the removal of the API server's", cri.calls)
 	}
 }

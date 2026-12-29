@@ -423,10 +423,18 @@ Fix the cause, then run `sudo /usr/local/bin/stratum rollback` again. Keep the
 
 ### Before you roll back
 
-Roll back control planes one at a time. A rollback that changes etcd's manifest
-stops that node's etcd and API server while it restores them.
-Start only while every other etcd member is healthy, and wait for the node to be
-Ready before you go on to the next:
+Roll back control planes one at a time. A rollback that replaces etcd stops that
+node's etcd and API server while it restores them.
+
+With two control planes, etcd has no quorum while one of them is stopped, however
+healthy the other is. Plan for the API to be unavailable for up to about three
+minutes during each rollback. Meanwhile the healthy member's liveness probe
+fails too, and kubelet can restart it; both members recover without your help.
+The same applies to three control planes with one already down.
+
+Start only while every etcd member is healthy, and wait for the node to be Ready.
+A node can report Ready through another control plane's API server before its own
+etcd is back, so check etcd again before you roll back the next control plane:
 
 ```console
 # /usr/local/bin/stratum etcdctl endpoint health --cluster

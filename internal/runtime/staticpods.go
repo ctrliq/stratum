@@ -15,6 +15,10 @@ import (
 // kills it: kubelet's default termination grace period.
 const stopGrace = 30 * time.Second
 
+// createdGrace is how long a created container's start has to finish before the
+// container is removed. A var so tests can shorten it.
+var createdGrace = 10 * time.Second
+
 // StopStaticContainers stops the containers of the named static pods on node, in
 // the order given, and returns once none of them is left to run. It asks
 // containerd, which knows of them whatever kubelet has seen. The caller has
@@ -26,32 +30,40 @@ func StopStaticContainers(ctx context.Context, node string, names []string) erro
 	}
 	defer conn.Close()
 	cri := runtimeapi.NewRuntimeServiceClient(conn)
+	seen := map[string]time.Time{} // created container id -> when first listed
+	var refused error
 	for {
 		running, err := runningStaticContainers(ctx, cri, node, names)
 		if err != nil || len(running) == 0 {
 			return err
 		}
-		var refused error
-		for _, c := range running {
-			// A created container's process may already run, containerd saying
-			// so only after it starts it, and StopContainer ignores one. It is
-			// removed, which containerd refuses while the start is under way.
-			if c.GetState() == runtimeapi.ContainerState_CONTAINER_CREATED {
+		// One at a time, listing again in between: nothing later is stopped
+		// while an earlier one could still start.
+		c := running[0]
+		// A created container's process may already run, containerd saying so
+		// only after it starts it, and StopContainer ignores one. Removing one
+		// that has started kills it at once, so a start is given time to
+		// finish and be stopped with its grace. One that never starts is then
+		// removed, which containerd refuses while a start is under way.
+		if c.GetState() == runtimeapi.ContainerState_CONTAINER_CREATED {
+			since, ok := seen[c.GetId()]
+			if !ok {
+				since = time.Now()
+				seen[c.GetId()] = since
+			}
+			if time.Since(since) >= createdGrace {
 				if _, err := cri.RemoveContainer(ctx, &runtimeapi.RemoveContainerRequest{ContainerId: c.GetId()}); err != nil {
 					refused = err
 				}
-				continue
 			}
-			if _, err := cri.StopContainer(ctx, &runtimeapi.StopContainerRequest{
-				ContainerId: c.GetId(), Timeout: int64(stopGrace.Seconds()),
-			}); err != nil {
-				return fmt.Errorf("stop %s container %s: %w", c.GetMetadata().GetName(), c.GetId(), err)
-			}
+		} else if _, err := cri.StopContainer(ctx, &runtimeapi.StopContainerRequest{
+			ContainerId: c.GetId(), Timeout: int64(stopGrace.Seconds()),
+		}); err != nil {
+			return fmt.Errorf("stop %s container %s: %w", c.GetMetadata().GetName(), c.GetId(), err)
 		}
-		// Listed again rather than trusted.
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%s still running: %w", running[0].GetMetadata().GetName(), errors.Join(ctx.Err(), refused))
+			return fmt.Errorf("%s still running: %w", c.GetMetadata().GetName(), errors.Join(ctx.Err(), refused))
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
@@ -60,8 +72,7 @@ func StopStaticContainers(ctx context.Context, node string, names []string) erro
 // runningStaticContainers is the containers of the named static pods that have
 // not exited, ordered as names is. A pod counts only when kubelet read it from
 // a manifest file and it has the name kubelet gives one, <name>-<node>, so
-// another pod with a container of that name is left alone. A node of "", one
-// whose name is not known, matches by container name alone.
+// another pod with a container of that name is left alone.
 func runningStaticContainers(ctx context.Context, cri runtimeapi.RuntimeServiceClient, node string, names []string) ([]*runtimeapi.Container, error) {
 	ctx, cancel := context.WithTimeout(ctx, criTimeout)
 	defer cancel()
@@ -85,7 +96,7 @@ func runningStaticContainers(ctx context.Context, cri runtimeapi.RuntimeServiceC
 			state := c.GetState()
 			pod, ok := static[c.GetPodSandboxId()]
 			if ok && state != runtimeapi.ContainerState_CONTAINER_EXITED && c.GetMetadata().GetName() == name &&
-				(node == "" || pod == name+"-"+node) {
+				pod == name+"-"+node {
 				out = append(out, c)
 			}
 		}

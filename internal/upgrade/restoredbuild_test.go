@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -29,8 +30,34 @@ func rollbackWithConfig(t *testing.T, doc string) string {
 	swap(t, &unitArgv, func() ([]string, error) {
 		return []string{stratumInstallPath, "up", "--config", cfg}, nil
 	})
+	swap(t, &supervisorArgv, func() ([]string, string, error) {
+		return []string{stratumInstallPath, "up", "--config", cfg}, "/", nil
+	})
 	interruptedAt(t, "v1.37.8")
 	return cfg
+}
+
+// Which config the restored build will be started on, and whether it loads it,
+// decides whether the node comes back: not knowing is a refusal.
+func TestRollbackRefusesAConfigItCannotCheck(t *testing.T) {
+	lookup := errors.New("lookup failed")
+	for name, breakIt := range map[string]func(t *testing.T, cfg string){
+		"the unit cannot be read": func(t *testing.T, _ string) {
+			swap(t, &unitArgv, func() ([]string, error) { return nil, lookup })
+		},
+		"the running supervisor cannot be read": func(t *testing.T, _ string) {
+			swap(t, &supervisorArgv, func() ([]string, string, error) { return nil, "", lookup })
+		},
+		"the config does not load": func(t *testing.T, cfg string) {
+			writeFile(t, cfg, "spec: [", 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := rollbackWithConfig(t, "spec: {}\n")
+			breakIt(t, cfg)
+			refusedUntouched(t, RollbackNode(io.Discard, RollbackOptions{SoakSec: 1}), "cannot tell", "nothing was changed")
+		})
+	}
 }
 
 // tabled swaps in a table whose one key is the spec.vip.bgp block, first read
@@ -365,5 +392,17 @@ func TestAskEngineVersion(t *testing.T) {
 	}
 	if got := askEngineVersion(filepath.Join(dir, "absent")); got != "" {
 		t.Errorf("a missing binary = %q, want no answer", got)
+	}
+}
+
+// Every build starts on a --config that is not there, so it is no reason to
+// refuse.
+func TestRollbackAllowsAMissingConfig(t *testing.T) {
+	cfg := rollbackWithConfig(t, bgpBlockConfig)
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollbackConfigKeys(&nodestate.NodeState{Role: "controller"}, resumeTS); err != nil {
+		t.Errorf("err = %v, want a missing --config let through", err)
 	}
 }
