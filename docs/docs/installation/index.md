@@ -1049,6 +1049,22 @@ token or the Node, does not withdraw it. Unless you have confirmed that the
 intended machine joined with that request, treat the certificate as held by
 another host.
 
+First, whether or not you control that host, delete the join token that sent the
+request. While the token is valid, whoever holds it can get another machine
+approved under any unused node name. Read the token ID from the request, as in
+step 3 of
+[Check a request before you approve it](#check-a-request-before-you-approve-it),
+delete the token, then confirm that it is gone:
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id>
+
+# /usr/local/bin/stratum kubectl -n kube-system get secret bootstrap-token-<token-id>
+```
+
+The second command must answer `NotFound`. Deleting the token stops new
+requests from that token. It does not withdraw the certificate already issued.
+
 If you control that host:
 
 1. On that host, run `/usr/local/bin/stratum uninstall --yes`, which deletes its
@@ -1063,7 +1079,7 @@ If you control that host:
 
 3. Join the intended machine under a different hostname: stop the `stratum up`
    that is still waiting, set the hostname, uninstall Stratum, then join with a
-   new token.
+   new token from `stratum token create`, not the one you deleted.
 
 If you do not control the host, or its key may have been copied, these steps do
 not end its access. Its certificate keeps working until it expires or a cluster
