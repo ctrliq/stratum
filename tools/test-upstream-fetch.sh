@@ -137,6 +137,10 @@ expect "a 404 still fails, without retries"   1 "no .go-version" 1
 fault 503 0 none
 STUB_BASE=http://127.0.0.1:1 expect "an unreachable upstream is inconclusive" 3 "INCONCLUSIVE"
 
+echo '9.1 # maintenance' > "$WORK/tree/build/branches.txt"
+expect "a malformed branches.txt line fails"  1 "InvalidURL"
+echo 9.1 > "$WORK/tree/build/branches.txt"
+
 sed 's/<=4\.3/<=4.2/' "$WORK/good.json5" > "$WORK/tree/renovate.json5"
 expect "fence drift still fails"              1 "gen-fences: FAILED"
 fault 503 1 .go-version

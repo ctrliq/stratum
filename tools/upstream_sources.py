@@ -36,7 +36,7 @@ class Inconclusive(Exception):
 _cache = {}
 
 
-def fetch(url, timeout=30):
+def fetch(url, timeout=10):
     """GET a URL, returning None on 404 so callers can probe for existence.
 
     Results are memoised: deriving fences for several branches re-reads the same
@@ -67,6 +67,9 @@ def fetch(url, timeout=30):
             if e.code < 500:
                 raise
             error = e
+        # Our own bad input, not an outage, though it is an HTTPException.
+        except http.client.InvalidURL:
+            raise
         # A refused, reset, timed out or truncated connection.
         except (OSError, http.client.HTTPException) as e:
             error = e
