@@ -93,7 +93,12 @@ log "SELinux $mode on the first controller; ${#CONTROLLERS[@]} controller(s), ${
 # With CoreDNS still down the check runs once, for the diagnostics it collects;
 # the step fails on CoreDNS whatever the check says.
 recheck() {
-  kube "-n kube-system rollout status deploy/coredns --timeout=600s" >/dev/null \
+  # one controller waits: through kube, a failing rollout is waited out on each
+  local h cp=$CP1
+  for h in "${CONTROLLERS[@]}"; do
+    if on "$h" "$K get nodes --request-timeout=20s" >/dev/null 2>&1; then cp=$h; break; fi
+  done
+  on "$cp" "$K -n kube-system rollout status deploy/coredns --timeout=600s" >/dev/null \
     || { "$CHECK" || true; die "CoreDNS did not become available again after $1"; }
   log "check-selinux.sh after $1"
   "$CHECK" || die "the SELinux check failed after $1"
