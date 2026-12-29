@@ -1733,9 +1733,16 @@ func readPrivateKey(file string) (crypto.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	blk, _ := pem.Decode(b)
-	if blk == nil {
-		return nil, fmt.Errorf("%s: no PEM block", file)
+	// The first private-key block, as Go's TLS loader has it: openssl writes
+	// EC PARAMETERS ahead of an EC key.
+	var blk *pem.Block
+	for {
+		if blk, b = pem.Decode(b); blk == nil {
+			return nil, fmt.Errorf("%s: no PEM private key block", file)
+		}
+		if strings.HasSuffix(blk.Type, "PRIVATE KEY") {
+			break
+		}
 	}
 	switch blk.Type {
 	case "RSA PRIVATE KEY":
