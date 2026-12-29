@@ -1065,6 +1065,17 @@ delete the token, then confirm that it is gone:
 The second command must answer `NotFound`. Deleting the token stops new
 requests from that token. It does not withdraw the certificate already issued.
 
+Kubernetes deletes signed requests after about an hour. If the request is
+already gone, list the live tokens with `/usr/local/bin/stratum token list`, and
+delete every token you cannot rule out. Nodes that have already joined are not
+affected; a join still in progress needs a new token.
+
+The same token may have had other names approved. List the requests again, and
+read the node name of every approved one that this token sent. Then compare the
+registered Nodes and the name claims with the machines you know, as in step 5 of
+the same checks. Treat the certificate for any name you do not recognize in the
+same way.
+
 If you control that host:
 
 1. On that host, run `/usr/local/bin/stratum uninstall --yes`, which deletes its
