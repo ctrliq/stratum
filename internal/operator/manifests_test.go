@@ -1296,6 +1296,8 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 		{name: "departed node records a retired version, a live one the served one", nodes: []string{"cp1", "cp3"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", cp3GVK: "v1,ConfigMap"},
 		{name: "departed node records a retired version, a stack here declares it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", declared: "stack"},
 		{name: "departed node records a retired version, a loose file here declares it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", declared: "loose"},
+		{name: "departed node's record cannot be parsed, a live one records it", nodes: []string{"cp1", "cp3"}, stack: "myapp", exists: true, cp2GVK: "ConfigMap", cp3GVK: "v1,ConfigMap"},
+		{name: "departed node's record cannot be parsed, a stack here declares it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "ConfigMap", declared: "stack"},
 		{name: "departed node records a retired version, nobody else records it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", wantLogged: true},
 		{name: "live node", nodes: []string{"cp1", "cp2"}, stack: "myapp", exists: true},
 		{name: "departed node", nodes: []string{"cp1"}, stack: "myapp", exists: true, wantLogged: true},

@@ -716,18 +716,19 @@ func (d *manifestDeployer) resolveRef(r objRef) (objIdentity, schema.GroupVersio
 
 // recordedIn reports whether refs name the object that r resolved to as id. It
 // compares group, kind, namespace and name and resolves nothing, so a record
-// made under a retired version still counts. A record that cannot be parsed
-// counts whatever its kind: it is no proof that nobody records the object.
+// made under a retired version still counts. A record that cannot be parsed, r
+// or one of refs, matches whatever the kind: it is no proof that nobody records
+// the object.
 func recordedIn(refs []objRef, r objRef, id objIdentity) bool {
 	groupKind := func(r objRef) (schema.GroupKind, bool) {
 		apiVersion, kind, ok := strings.Cut(r.GVK, ",")
 		gv, err := schema.ParseGroupVersion(apiVersion)
 		return schema.GroupKind{Group: gv.Group, Kind: kind}, ok && err == nil
 	}
-	want, _ := groupKind(r)
+	want, known := groupKind(r)
 	return slices.ContainsFunc(refs, func(o objRef) bool {
 		gk, ok := groupKind(o)
-		return o.Name == id.name && (id.namespace == "" || cmp.Or(o.Namespace, "default") == id.namespace) && (!ok || gk == want)
+		return o.Name == id.name && (id.namespace == "" || cmp.Or(o.Namespace, "default") == id.namespace) && (!known || !ok || gk == want)
 	})
 }
 
