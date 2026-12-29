@@ -32,7 +32,8 @@ backend_ssh() {
       [[ -n ${STUB_PS:-} ]] || return 0
       echo >>"$STUB_PS.calls"
       ps() { cat "$STUB_PS.$(($(wc -l <"$STUB_PS.calls")))"; }
-      eval "$cmd" ;;
+      export -f ps
+      bash -c "$cmd" ;; # fresh, as the backends run it: no inherited pipefail
     *"get deploy coredns"*) echo busybox ;;
     *"jsonpath='{.spec.nodeName}'"*|*"hostname -s"*) echo node1 ;;
     *"get pvc probe"*) echo pv1 ;;
@@ -73,19 +74,27 @@ flagged() { # flagged <case> <snapshot 1> <snapshot 2> <processes the failure li
   grep -qxF "check-selinux: FAIL node1: container processes run unconfined: $4" <<<"$out" || fail "$1: want '$4': $out"
 }
 
-# a runc and earlier init stages gone by the second snapshot, and a runc init
-# that has since exec'd the entrypoint under the same PID, pass, as does an
-# unreaped runc
+# every runtime name gone by the second snapshot, and a runc init that has since
+# exec'd the entrypoint under the same PID, pass, as does an unreaped runc
 out=$(shim_run short "200 100 $rt runc"$'\n'"300 100 $rt runc:[2:INIT]"$'\n'\
-"500 100 $rt runc:[0:PARENT]"$'\n'"600 100 $rt runc:[1:CHILD]"$'\n'"700 100 $rt runc <defunct>" \
+"500 100 $rt runc:[0:PARENT]"$'\n'"600 100 $rt runc:[1:CHILD]"$'\n'"700 100 $rt runc <defunct>"$'\n'\
+"800 100 $rt 9"$'\n'"900 100 $rt exe" \
   "201 100 $rt runc"$'\n'"300 100 $ct pause") || fail "short-lived runtime processes failed the check: $out"
 
-flagged stuck-runc "200 100 $rt runc" "200 100 $rt runc" "200 runc $rt"
+for name in runc 9 exe 'runc:[0:PARENT]' 'runc:[1:CHILD]' 'runc:[2:INIT]'; do
+  flagged "stuck $name" "200 100 $rt $name" "200 100 $rt $name" "200 $name $rt"
+done
 flagged renamed "300 100 $rt runc:[2:INIT]" "300 100 $rt nginx" "300 nginx $rt"
 flagged restarted "410 100 $rt nginx" "411 100 $rt nginx" "410 nginx $rt; 411 nginx $rt"
 flagged second-only "200 100 $rt runc" "400 100 $rt nginx" "400 nginx $rt"
 flagged other-domain "200 100 system_u:system_r:unconfined_t:s0 runc" "" "200 runc system_u:system_r:unconfined_t:s0"
 flagged lookalike "200 100 $rt runc:[3:OTHER]" "" "200 runc:[3:OTHER] $rt"
 flagged spaced "200 100 $rt runc worker" "" "200 runc worker $rt"
+flagged near-miss "200 100 $rt 9a"$'\n'"300 100 $rt exec" "" "200 9a $rt; 300 exec $rt"
 flagged stays "400 100 $rt nginx" "400 100 $rt nginx" "400 nginx $rt"
+
+# a ps that fails on the second snapshot only fails the check
+printf '%s\n' "$shim" "200 100 $rt runc" >"$TEST_TMP/ps-fails.1"
+if out=$(export STUB_PS=$TEST_TMP/ps-fails; run release-1.35); then fail "passed a failed second ps: $out"; fi
+grep -q 'ps-fails.2' <<<"$out" || fail "want the second ps to be what failed: $out"
 echo "test-check-selinux: ok"
