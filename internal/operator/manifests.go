@@ -47,13 +47,13 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -714,6 +714,23 @@ func (d *manifestDeployer) resolveRef(r objRef) (objIdentity, schema.GroupVersio
 	}, mapping.Resource, nil
 }
 
+// recordedIn reports whether refs name the object that r resolved to as id. It
+// compares group, kind, namespace and name and resolves nothing, so a record
+// made under a retired version still counts. A record that cannot be parsed
+// counts whatever its kind: it is no proof that nobody records the object.
+func recordedIn(refs []objRef, r objRef, id objIdentity) bool {
+	groupKind := func(r objRef) (schema.GroupKind, bool) {
+		apiVersion, kind, ok := strings.Cut(r.GVK, ",")
+		gv, err := schema.ParseGroupVersion(apiVersion)
+		return schema.GroupKind{Group: gv.Group, Kind: kind}, ok && err == nil
+	}
+	want, _ := groupKind(r)
+	return slices.ContainsFunc(refs, func(o objRef) bool {
+		gk, ok := groupKind(o)
+		return o.Name == id.name && (id.namespace == "" || cmp.Or(o.Namespace, "default") == id.namespace) && (!ok || gk == want)
+	})
+}
+
 // readPruneRecord reads the local prune record <dir>/.applied.json. A missing
 // or unreadable record is an empty one: the caller contributes what it can and
 // never fails the pass over a corrupt file — a truncated record must not
@@ -905,12 +922,12 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	}
 	d.keepRefs(keep, kept)
 	// What another control plane's hand-dropped stacks record.
-	remote := map[objIdentity]bool{}
+	var remote []objRef
 	for node, entry := range inv.Nodes {
-		if node != d.node {
-			handDropped := maps.Clone(entry)
-			maps.DeleteFunc(handDropped, func(stack string, _ []objRef) bool { return bundled(stack) })
-			maps.Copy(remote, d.keepSet(handDropped, nil))
+		for stack, refs := range entry {
+			if node != d.node && !bundled(stack) {
+				remote = append(remote, refs...)
+			}
 		}
 	}
 	complete := true
@@ -939,7 +956,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// deleted this pass: the object is gone and this reference
 					// leaves the entry with it.
 				default:
-					gone, derr := d.pruneRef(ctx, stack, id, gvr, remote[id])
+					gone, derr := d.pruneRef(ctx, stack, id, gvr, recordedIn(remote, r, id))
 					if derr != nil {
 						log.Printf("manifests: prune %s %s/%s (node %s, stack %s): %v", r.GVK, r.Namespace, r.Name, node, stack, derr)
 						retained = append(retained, r)
@@ -1038,10 +1055,12 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 // is added to deleted, which drops its references.
 func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventory, controlPlane []string, bundled func(string) bool, keep, deleted map[objIdentity]bool) {
 	departed := func(node string) bool { return node != d.node && !slices.Contains(controlPlane, node) }
-	live := map[objIdentity]bool{}
+	var live []objRef
 	for node, entry := range inv.Nodes {
 		if !departed(node) {
-			maps.Copy(live, d.keepSet(entry, nil))
+			for _, refs := range entry {
+				live = append(live, refs...)
+			}
 		}
 	}
 	for _, node := range sortedStringKeys(inv.Nodes) {
@@ -1055,7 +1074,7 @@ func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventor
 			for _, r := range inv.Nodes[node][stack] {
 				id, gvr, err := d.resolveRef(r)
 				if err == nil {
-					if keep[id] || live[id] || deleted[id] {
+					if keep[id] || deleted[id] || recordedIn(live, r, id) {
 						continue
 					}
 					_, err = d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})

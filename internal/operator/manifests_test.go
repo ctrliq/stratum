@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1287,7 +1288,9 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 		wantDelete bool
 		wantForgot bool
 		wantLogged bool
+		cp3Retired bool // cp3 records the object under a retired version
 	}{
+		{name: "departed node, a live one records a retired version", nodes: []string{"cp1", "cp3"}, stack: "myapp", exists: true, cp3Retired: true},
 		{name: "live node", nodes: []string{"cp1", "cp2"}, stack: "myapp", exists: true},
 		{name: "departed node", nodes: []string{"cp1"}, stack: "myapp", exists: true, wantLogged: true},
 		{name: "departed node, object removed by hand", nodes: []string{"cp1"}, stack: "myapp", wantForgot: true},
@@ -1311,8 +1314,14 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 			if tc.cluster {
 				r.d.clusterStacks = []ClusterStack{{Name: tc.stack}}
 			}
+			nodes := map[string]map[string][]objRef{"cp1": {}, "cp2": {tc.stack: {kubeCM("data")}}}
+			if tc.cp3Retired {
+				retired := kubeCM("data")
+				retired.GVK = "v0,ConfigMap"
+				nodes["cp3"] = map[string][]objRef{tc.stack: {retired}}
+			}
 			seedInventory(t, r.fakeCs, pruneInventory{
-				Nodes:   map[string]map[string][]objRef{"cp1": {}, "cp2": {tc.stack: {kubeCM("data")}}},
+				Nodes:   nodes,
 				Desired: &desiredGeneration{Generation: 1, Stacks: []string{"beta"}},
 			})
 			for _, name := range tc.nodes {
@@ -1356,6 +1365,7 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		remote     string // stack cp2 records the object under, if any
+		remoteGVK  string // the GVK cp2 recorded, when not the served one
 		label      string // the live object's stack label
 		forbidden  bool
 		wantDelete bool
@@ -1364,6 +1374,8 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 	}{
 		{name: "another node's stack owns it", remote: "myapp", label: "myapp", wantRemote: true},
 		{name: "no label", remote: "myapp", wantRemote: true},
+		{name: "no label, recorded under a retired version", remote: "myapp", remoteGVK: "v0,ConfigMap", wantRemote: true},
+		{name: "no label, record cannot be parsed", remote: "myapp", remoteGVK: "ConfigMap", wantRemote: true},
 		{name: "cannot be read", remote: "myapp", label: "myapp", forbidden: true, wantOwn: true, wantRemote: true},
 		{name: "owner not recorded yet", label: "myapp"},
 		{name: "same stack on both nodes", remote: "old", label: "old", wantDelete: true},
@@ -1379,7 +1391,9 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 			}
 			cp2 := map[string][]objRef{}
 			if tc.remote != "" {
-				cp2[tc.remote] = []objRef{kubeCM("data")}
+				ref := kubeCM("data")
+				ref.GVK = cmp.Or(tc.remoteGVK, ref.GVK)
+				cp2[tc.remote] = []objRef{ref}
 			}
 			seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {"old": {kubeCM("data")}}, "cp2": cp2}})
 			for _, name := range []string{"cp1", "cp2"} {
@@ -1403,6 +1417,32 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 				t.Errorf("cp2 records its ref = %v, want %v", got, tc.wantRemote)
 			}
 		})
+	}
+}
+
+// Another control plane's record matches on everything but the version, and
+// only on that.
+func TestRecordedIn(t *testing.T) {
+	ref := objRef{GVK: "example.com/v1,Widget", Name: "w"}
+	namespaced := objIdentity{namespace: "default", name: "w"}
+	for _, tc := range []struct {
+		name  string
+		other objRef
+		id    objIdentity
+		want  bool
+	}{
+		{"another version", objRef{GVK: "example.com/v1beta1,Widget", Name: "w"}, namespaced, true},
+		{"namespace made explicit", objRef{GVK: ref.GVK, Namespace: "default", Name: "w"}, namespaced, true},
+		{"cluster-scoped", objRef{GVK: ref.GVK, Namespace: "ignored", Name: "w"}, objIdentity{name: "w"}, true},
+		{"another group", objRef{GVK: "example.org/v1,Widget", Name: "w"}, namespaced, false},
+		{"another kind", objRef{GVK: "example.com/v1,Gadget", Name: "w"}, namespaced, false},
+		{"another namespace", objRef{GVK: ref.GVK, Namespace: "other", Name: "w"}, namespaced, false},
+		{"another name", objRef{GVK: ref.GVK, Name: "x"}, namespaced, false},
+		{"unparsable", objRef{GVK: "a/b/c,Widget", Name: "w"}, namespaced, true},
+	} {
+		if got := recordedIn([]objRef{tc.other}, ref, tc.id); got != tc.want {
+			t.Errorf("%s: recordedIn = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
