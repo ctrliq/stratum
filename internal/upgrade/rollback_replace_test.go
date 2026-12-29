@@ -40,6 +40,8 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 			name               string
 			etcd, apiserver    string // the live manifests, "" for none
 			kubeletErr, podErr error
+			startErr           error // kubelet does not come back
+			noStatus           bool  // the supervisor cannot be asked
 			wantStopped        []string
 		}{
 			{name: "upgraded", etcd: "new etcd", apiserver: "new api",
@@ -51,6 +53,10 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 			{name: "a pod does not stop", etcd: "new etcd", apiserver: "new api", podErr: errors.New("still running"),
 				wantStopped: []string{"kube-apiserver", "etcd"}},
 			{name: "kubelet does not stop", etcd: "new etcd", apiserver: "new api", kubeletErr: errors.New("still running")},
+			{name: "the supervisor cannot be asked about kubelet", etcd: "new etcd", apiserver: "new api",
+				noStatus: true, kubeletErr: errors.New("connection refused")},
+			{name: "kubelet does not come back", etcd: "new etcd", apiserver: "new api",
+				startErr: errors.New("start limit"), wantStopped: []string{"kube-apiserver", "etcd"}},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
 				rollbackRestartFixture(t, "")
@@ -95,6 +101,9 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 				swap(t, &restartUnit, func(name string) error {
 					if name == "kubelet" {
 						steps = append(steps, "start kubelet")
+						if tc.startErr != nil {
+							return tc.startErr
+						}
 					}
 					return restart(name)
 				})
@@ -113,6 +122,11 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 					return tc.podErr
 				})
 
+				if tc.noStatus {
+					// What comps.UnitExists says when the status request fails.
+					swap(t, &unitExists, func(string) bool { return false })
+				}
+
 				err := rollback()
 
 				if !slices.Equal(stopped, tc.wantStopped) {
@@ -122,8 +136,21 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 				if i := slices.Index(steps, "stop kubelet"); i < 0 || steps[len(steps)-1] != "start kubelet" {
 					t.Errorf("steps = %q, want kubelet stopped and then started", steps)
 				}
-				if recorded() {
-					t.Error("the record of the stopped kubelet outlived its restart")
+				if recorded() != (tc.startErr != nil) {
+					t.Errorf("record of the stopped kubelet kept = %v, want it kept only while kubelet is down", recorded())
+				}
+				if tc.startErr != nil {
+					// The new build stays, so that running the rollback again runs this one.
+					for _, want := range []string{"INCOMPLETE — stratum still", "start limit"} {
+						if err == nil || !strings.Contains(err.Error(), want) {
+							t.Errorf("err = %v, want it to say %q", err, want)
+						}
+					}
+					if live("etcd") != "old etcd" || readTestFile(t, stratumInstallPath) != "new stratum" {
+						t.Errorf("etcd %q, stratum %q, want the manifests restored and the new stratum kept",
+							live("etcd"), readTestFile(t, stratumInstallPath))
+					}
+					return
 				}
 				if tc.kubeletErr != nil || tc.podErr != nil {
 					if err == nil || !strings.Contains(err.Error(), "INCOMPLETE") {
@@ -234,5 +261,21 @@ func TestUpgradeRefusalPointsAtTheUnfinishedRollback(t *testing.T) {
 	}
 	if err != nil && strings.Contains(err.Error(), "bootstrapping") {
 		t.Errorf("a kubelet a rollback stopped is not a node still starting: %v", err)
+	}
+}
+
+// A kubelet that is down cannot act on etcd's removed manifest, so etcd, alive
+// but not answering, is stopped through the container runtime.
+func TestStoppingEtcdWithoutKubeletUsesTheRuntime(t *testing.T) {
+	var stopped []string
+	swap(t, &unitActive, func(context.Context, string) bool { return false })
+	refused := errors.New("containerd says no")
+	swap(t, &stopStaticContainers, func(_ context.Context, names []string) error {
+		stopped = names
+		return refused
+	})
+
+	if err := rollbackStopEtcd(); !errors.Is(err, refused) || !slices.Equal(stopped, []string{"etcd"}) {
+		t.Errorf("err = %v, stopped %q, want etcd stopped through the runtime", err, stopped)
 	}
 }

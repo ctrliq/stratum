@@ -23,6 +23,8 @@ mkdir -p "$BAK"
 cp "$MANIFESTS"/*.yaml "$BAK"/
 cp "$ROOT/bin/kubelet" "$ROOT/bin/kubelet.real"
 
+etcd_logs() { find /var/log/pods/kube-system_etcd-*/etcd -name '*.log' | sort; }
+
 replaced() { local now; now=$(pgrep -f "^$1 ") && [[ $now != "${before[$1]}" ]]; }
 declare -A before
 
@@ -42,6 +44,8 @@ exec $ROOT/bin/kubelet.real "\$@"
 SH
   chmod 0755 "$ROOT/bin/kubelet.bak-$TS"
 
+  etcd_before=$(etcd_logs) || { fail "etcd's logs could not be listed"; done_testing; exit 1; }
+
   if out=$("$STRATUM" rollback --soak 5 2>&1); then pass "rollback finished (kubelet ${delay}s late)"; else
     echo "$out" | tail -40; fail "rollback failed (kubelet ${delay}s late)"; done_testing; exit 1
   fi
@@ -50,10 +54,18 @@ SH
 
   for c in $PODS; do
     if cmp -s "$MANIFESTS/$c.yaml" "$BAK/$c.yaml"; then pass "$c manifest restored"; else fail "$c manifest not restored"; fi
-    clashes=$(cat /var/log/pods/kube-system_"$c"-*/"$c"/*.log | grep -c "address already in use" || true)
-    assert_eq "$c found its ports free" 0 "$clashes"
+    if logs=$(cat /var/log/pods/kube-system_"$c"-*/"$c"/*.log); then
+      assert_eq "$c found its ports free" 0 "$(grep -c "address already in use" <<<"$logs" || true)"
+    else
+      fail "$c logs could not be read"
+    fi
   done
+  # A container's log is <restart count>.log. The restored pod has its old UID
+  # back, so its first may be 1.log: counted are the new files, one per start.
+  if etcd_after=$(etcd_logs); then
+    assert_eq "etcd started once" 1 "$(comm -13 <(echo "$etcd_before") <(echo "$etcd_after") | grep -c . || true)"
+  else
+    fail "etcd's logs could not be listed"
+  fi
 done
-# A container's log is <restart count>.log, so only 0.log means never restarted.
-assert_eq "no etcd restarted" "" "$(find /var/log/pods/kube-system_etcd-*/etcd -name '*.log' ! -name 0.log)"
 done_testing

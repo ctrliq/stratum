@@ -196,23 +196,26 @@ func StopAllIfPresent() error {
 }
 
 // StopAndWait is Stop that returns once the component's process has exited.
+// timeout covers the request and every poll, a supervisor that hangs included.
 func StopAndWait(name string, timeout time.Duration) error {
-	if err := Stop(name); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if _, err := supervisor.DialContext(ctx, version.ControlSocket, "stop", Normalize(name)); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(timeout)
 	for {
-		p, err := lookup(name)
+		p, err := lookupContext(ctx, name)
 		if err != nil {
 			return err
 		}
 		if !p.Running {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-ctx.Done():
 			return fmt.Errorf("%s (pid %d) is still running %v after being stopped", Normalize(name), p.Pid, timeout)
+		case <-time.After(500 * time.Millisecond):
 		}
-		time.Sleep(500 * time.Millisecond)
 	}
 }
 

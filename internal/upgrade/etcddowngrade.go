@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -31,7 +32,7 @@ var (
 	rollbackEtcdTarget       = backedUpEtcdMinor
 	rollbackEtcdStorage      = ha.EtcdStorageAt
 	rollbackEtcdOffline      = offlineEtcdStorageVersion
-	rollbackStopEtcd         = func() error { return staticpod.Stop("etcd", 90*time.Second) }
+	rollbackStopEtcd         = stopEtcdForRollback
 	rollbackReadEtcdManifest = func() ([]byte, error) { return staticpod.Read("etcd") }
 	rollbackPutEtcdManifest  = func(b []byte) error { return staticpod.Put("etcd", b) }
 	rollbackEtcdDowngrade    = ha.DowngradeEtcd
@@ -39,6 +40,19 @@ var (
 	etcdDowngradePollEvery   = 2 * time.Second
 	etcdDowngradeSleep       = time.Sleep
 )
+
+// stopEtcdForRollback stops the etcd static pod. kubelet acts on the removed
+// manifest; with kubelet down, the containers are stopped first.
+func stopEtcdForRollback() error {
+	ctx, cancel := context.WithTimeout(context.Background(), componentGateTimeout)
+	defer cancel()
+	if !unitActive(ctx, "kubelet") {
+		if err := stopStaticContainers(ctx, []string{"etcd"}); err != nil {
+			return err
+		}
+	}
+	return staticpod.Stop("etcd", 90*time.Second)
+}
 
 // stoppedEtcdManifest is where a rollback keeps etcd's manifest while it has
 // etcd stopped: from just before the stop until the restore replaces it, so a

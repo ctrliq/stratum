@@ -400,9 +400,9 @@ rollback was INCOMPLETE — <names> still on the new version (backups: *.bak-<st
 ```
 
 The node is running a mix of versions. The error names what was not restored;
-`manifests` means the control-plane manifests. While they are not restored, the
-`stratum` binary stays on the new version too, and the error names it, so that
-the rerun uses the same build.
+`manifests` means the control-plane manifests. While they are not restored, or
+when a host process did not come back, the `stratum` binary stays on the new
+version too, and the error names it, so that the rerun uses the same build.
 A `WARN` line above the error gives the cause. If kubelet or a static pod does
 not stop in time, for example, the rollback leaves the manifests as they were
 and starts kubelet again.
