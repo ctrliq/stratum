@@ -37,8 +37,9 @@ upstream Kubernetes and etcd patches that carry their own CVE fixes.
 [Releases & Support](docs/docs/releases/index.md) describes the version scheme
 and the support model.
 
-Until the first tagged release, every build is a development snapshot with no
-support window. Report a vulnerability against the newest build or `main`.
+Release candidates (`-rc.N`) and builds that are not a tagged release are
+development snapshots with no support window. Report a vulnerability against the
+newest release or `main`.
 
 ## Dashboard authentication: ServiceAccount bearer-token passthrough
 

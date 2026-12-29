@@ -89,12 +89,12 @@ var allowlist = map[string]allowEntry{
 	// is ever written raw.
 	"internal/upgrade/node.go": {reason: "writes only inside the CIS-config backup's hidden staging directory, deliberately not start-critical: one rename publishes the backup whole, and no live node path is written raw", want: 1},
 
-	// The image-import stamp marker is best-effort by design: writeStamp
-	// discards the error because the marker only makes the next kubelet
+	// The image-import stamp marker is best-effort by design: a failed
+	// writeStamp is only a warning because the marker only makes the next kubelet
 	// restart's import re-check cheap (stampCurrent compares it to skip the
 	// re-import), and a stale or torn marker costs one re-import of the
 	// archive, never a bring-up.
-	"internal/cluster/run.go": {reason: "the image-import stamp marker is best-effort, deliberately not start-critical: it only makes the next kubelet restart's import re-check cheap, its writer already discards the error, and a torn marker costs one re-import of the archive", want: 1},
+	"internal/cluster/run.go": {reason: "the image-import stamp marker is best-effort, deliberately not start-critical: it only makes the next kubelet restart's import re-check cheap, a failed write is only a warning, and a torn marker costs one re-import of the archive", want: 1},
 
 	// SuppressRestart's runtime drop-in lives under /run, is written only
 	// during uninstall's teardown of the unit it disarms Restart= for, and is

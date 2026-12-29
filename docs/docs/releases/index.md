@@ -39,11 +39,11 @@ shipping on the upstream date without it.
 Within a supported minor, patch releases pick up upstream Kubernetes and etcd
 patches including CVE fixes, and correct defects in Stratum's own code.
 
-!!! warning "Pre-release"
-    Stratum has not cut its first tagged release. The version scheme and support
-    model described here apply **from the first tagged release onward**. Until
-    then, treat every build as a development snapshot with no support window and
-    no upgrade guarantee.
+!!! warning "Release candidates and development builds"
+    The support model described here applies to **final releases**, whose version
+    ends in `-stratum.N`. Treat a release candidate, whose version ends in
+    `-rc.N`, and any build that is not a tagged release as a development snapshot
+    with no support window and no upgrade guarantee.
 
 ## Upgrading between releases
 
