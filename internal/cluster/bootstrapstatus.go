@@ -25,7 +25,9 @@ var (
 
 const (
 	maxStatusTextLen = 512
-	statusDocsHint   = `See "If a worker's certificate request stays pending" in the installation guide.`
+	// A request's creator picks the reason code, so no advice to delete or approve comes without this.
+	checkRequestFirst = " Before you delete or approve anything, check on a control plane that the request comes from this machine."
+	statusDocsHint    = `See "If a worker's certificate request stays pending" in the installation guide.`
 )
 
 func addBootstrapStatus(tasks *runGroup, node string) {
@@ -80,7 +82,7 @@ func bootstrapStatus(node string, csrs []k8sutil.BootstrapCSR, cutOff bool, err 
 	case err != nil:
 		return "stratum: cannot list certificate signing requests to see why TLS bootstrap waits: " + cleanStatusText(err.Error()) + "; still checking"
 	}
-	var parts, unanswered []string
+	var parts, unanswered, unaged []string
 	var waiting []k8sutil.BootstrapCSR
 	for _, c := range csrs {
 		switch {
@@ -100,7 +102,13 @@ func bootstrapStatus(node string, csrs []k8sutil.BootstrapCSR, cutOff bool, err 
 			waiting = append(waiting, c)
 		case aged(c.Name + "/pending"):
 			unanswered = append(unanswered, c.Name)
+		default:
+			unaged = append(unaged, c.Name)
 		}
+	}
+	// This host's own request may be the one with no reason, so it is listed at once beside one that has.
+	if len(waiting) > 0 {
+		unanswered = append(unanswered, unaged...)
 	}
 	switch {
 	case len(waiting) == 1:
@@ -114,7 +122,8 @@ func bootstrapStatus(node string, csrs []k8sutil.BootstrapCSR, cutOff bool, err 
 		}
 		parts = append(parts, fmt.Sprintf("stratum: %d requests for node %s from this join token are waiting: %s.",
 			len(waiting), node, strings.Join(each, "; "))+pendingFix(waiting[0].Code, node, strings.Join(names, " "))+" "+statusDocsHint)
-	case len(unanswered) > 0:
+	}
+	if len(unanswered) > 0 {
 		parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s is waiting and the operator has not acted on it: "+
 			"no control plane may be running the operator. %s", strings.Join(unanswered, ", "), node, statusDocsHint))
 	}
@@ -149,19 +158,19 @@ func pendingReason(code, node string) string {
 func pendingFix(code, node, csrs string) string {
 	switch code {
 	case k8sutil.NodeClientPendingRegistered:
-		return fmt.Sprintf(" If another host already uses the name %[1]s, give this host a unique hostname (hostnamectl set-hostname <new-name>), "+
+		return fmt.Sprintf(checkRequestFirst+" If another host already uses the name %[1]s, give this host a unique hostname (hostnamectl set-hostname <new-name>), "+
 			"run stratum uninstall --yes, join again, and delete %[2]s on a control plane (stratum kubectl delete csr %[2]s)."+uninstallNodeWarning(node)+
 			" Approve it by hand only if it comes from this machine being re-provisioned, never to let a different host take the name %[1]s.", node, csrs)
 	case k8sutil.NodeClientPendingClaimedByRequest:
-		return fmt.Sprintf(" Another certificate request claims the name %[1]s: either another host is joining under it, "+
+		return fmt.Sprintf(checkRequestFirst+" Another certificate request claims the name %[1]s: either another host is joining under it, "+
 			"or this machine's earlier join. If another host, give one of them a unique hostname "+
 			"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes on it, join it again, and delete its request on a control plane "+
 			"(stratum kubectl delete csr <csr>).", node) + uninstallNodeWarning(node) +
 			fmt.Sprintf(" If this machine was re-provisioned, delete its earlier request and follow what this host prints next: "+
 				"approve by hand only for this same machine, never to let a different host take the name %s.", node)
 	case k8sutil.NodeClientPendingHeldByClaim:
-		return fmt.Sprintf(" Only if this is the same machine re-provisioned and its old credential is unusable, delete ConfigMap "+
-			"kube-system/%[2]s on a control plane and approve this host's request by hand; "+
+		return fmt.Sprintf(checkRequestFirst+" Only if this is the same machine re-provisioned and its old credential is unusable, delete ConfigMap "+
+			"kube-system/%[2]s on a control plane and approve the request by hand; "+
 			"if another host holds the name %[1]s, give this host a unique hostname (hostnamectl set-hostname <new-name>), "+
 			"run stratum uninstall --yes, and join again.", node, k8sutil.NodeClientClaimName(node)) + uninstallNodeWarning(node)
 	case k8sutil.NodeClientPendingTokenLookup:

@@ -316,9 +316,9 @@ func TestBootstrapStatusPrintsOnlyItsOwnSentencesForAPendingRequest(t *testing.T
 			"only for this same machine, never to let a different host take the name ubuntu"}, []string{describe}},
 		{k8sutil.NodeClientPendingHeldByClaim, []string{"held by an earlier certificate", "old credential is unusable", "re-provisioned",
 			"ConfigMap kube-system/" + k8sutil.NodeClientClaimName("ubuntu")}, []string{describe}},
-		{k8sutil.NodeClientPendingTokenLookup, []string{"could not look up the join token", "temporary"}, []string{"hostnamectl", describe}},
-		{"", []string{"is waiting: it has not been approved.", describe}, []string{"hostnamectl", "temporary"}},
-		{"forged-code", []string{"is waiting: it has not been approved.", describe}, []string{"forged-code", "hostnamectl"}},
+		{k8sutil.NodeClientPendingTokenLookup, []string{"could not look up the join token", "temporary"}, []string{"hostnamectl", describe, "Before you delete"}},
+		{"", []string{"is waiting: it has not been approved.", describe}, []string{"hostnamectl", "temporary", "Before you delete"}},
+		{"forged-code", []string{"is waiting: it has not been approved.", describe}, []string{"forged-code", "hostnamectl", "Before you delete"}},
 	}
 	for _, c := range cases {
 		t.Run("code="+c.code, func(t *testing.T) {
@@ -327,6 +327,37 @@ func TestBootstrapStatusPrintsOnlyItsOwnSentencesForAPendingRequest(t *testing.T
 			wantNone(t, out, append([]string{forged}, c.none...)...)
 		})
 	}
+}
+
+func TestBootstrapStatusSaysToCheckTheRequestBeforeDeletingOrApproving(t *testing.T) {
+	const check = "Before you delete or approve anything, check on a control plane that the request comes from this machine."
+	for _, code := range []string{k8sutil.NodeClientPendingRegistered, k8sutil.NodeClientPendingClaimedByRequest, k8sutil.NodeClientPendingHeldByClaim} {
+		t.Run(code, func(t *testing.T) {
+			out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("forged", code)))
+			before, advice, found := strings.Cut(out, check)
+			if !found {
+				t.Fatalf("output lacks %q:\n%s", check, out)
+			}
+			wantNone(t, before, "delete", "pprove")
+			wantAll(t, advice, "delete", "pprove")
+			wantNone(t, out, "this host's request")
+		})
+	}
+}
+
+func TestBootstrapStatusListsARequestWithNoReasonBesideOneThatHasOne(t *testing.T) {
+	own := kubeletCSR(t, "csr-own", "system:bootstrap:abcdef", "ubuntu", nil)
+	other := kubeletCSR(t, "csr-other", "system:bootstrap:abcdef", "ubuntu", pendingAnn("forged", k8sutil.NodeClientPendingHeldByClaim))
+	// Inside the grace too: the other request's advice is already on screen.
+	for _, grace := range []time.Duration{0, time.Hour} {
+		t.Run(grace.String(), func(t *testing.T) {
+			setGrace := func(*fake.Clientset) { bootstrapStatusGrace = grace }
+			out := runBootstrapStatus(t, 1, setGrace, own.DeepCopy(), other.DeepCopy())
+			wantAll(t, out, "csr-other", "csr-own", "operator has not acted")
+		})
+	}
+	out := runBootstrapStatus(t, 1, func(*fake.Clientset) { bootstrapStatusGrace = time.Hour }, own)
+	wantNone(t, out, "csr-own")
 }
 
 func TestBootstrapStatusReportsDenialsAndSigningFailuresAtOnce(t *testing.T) {
