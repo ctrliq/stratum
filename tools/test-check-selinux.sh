@@ -351,6 +351,19 @@ plain=$(printf '%s\n' "$k \"SyncLoop ADD\" source=\"api\" pods=[\"kube-system/co
   'tokens: 2' 'type=AVC msg=audit(1.1:1): avc: denied { read } for pid=1' '-----BEGIN CERTIFICATE-----')
 out=$(redact <<<"$plain" | redact)
 [[ $out == "$plain" ]] || fail "ordinary lines were changed: $out"
+# Two ids of 64 hex can still be told apart, a certificate key is never shown
+# past its first 12 however it is written, and a second pass changes nothing.
+id1=$(printf 'a1%.0s' {1..32}) id2=$(printf 'b2%.0s' {1..32})
+once=$(printf '%s\n' "container=$id1" "container=$id2" | redact)
+[[ $once == "container=${id1:0:12}-REDACTED"$'\n'"container=${id2:0:12}-REDACTED" ]] || fail "two ids: $once"
+[[ $(redact <<<"$once") == "$once" ]] || fail "a second pass changed the ids: $(redact <<<"$once")"
+key=$(printf '0123456789abcdef%.0s' {1..4})
+for line in "$key" "certificate key $key" "--certificate-key $key" "--certificate-key=$key" $'--certificate-key \\\n'"$key" \
+  "\"--certificate-key\", \"$key\""; do
+  once=$(redact <<<"$line")
+  [[ $once == *REDACTED* && $once != *${key:0:13}* && $once != *${key:12}* ]] || fail "certificate key in '$line': $once"
+  [[ $(redact <<<"$once") == "$once" ]] || fail "a second pass changed '$once'"
+done
 # Two private keys interleaved: the first END does not end the redaction while
 # the other block is open, on separate lines or on one.
 b='-----BEGIN RSA PRIVATE KEY-----' e='-----END RSA PRIVATE KEY-----'

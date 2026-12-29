@@ -77,8 +77,10 @@ done <"$OUT/nodes"
 # `stratum up`'s argv, or a kubeconfig, service-account token, Authorization
 # header or private key from a describe or a log line. Same two layers as
 # provision.sh's token dump: flag- and key-keyed rules, then the secrets' own
-# shapes (bootstrap token, 64-hex key, JWT, PEM block). Plain awk and sed -E
-# only, so GNU and BSD read them alike. After a credential key and its colon the
+# shapes (bootstrap token, 64-hex key, JWT, PEM block). A container or image id
+# has the key's shape, so 64 hex keep their first 12, enough to match log lines
+# and too few to use as a key. Plain awk and sed -E only, so GNU and BSD read
+# them alike. After a credential key and its colon the
 # rest of the line goes, whatever it holds: a value's quoting cannot be relied
 # on. A PEM block is several lines, and logs can interleave two: the awk stage
 # counts the open ones, leaves a marker where the first began and drops every
@@ -127,7 +129,7 @@ redact() {
          -e 's/[Bb][Ee][Aa][Rr][Ee][Rr] +[^ "'"'"',]+/Bearer REDACTED/g' \
          -e 's/eyJ[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]*)*/REDACTED/g' \
          -e 's/[a-z0-9]{6}\.[a-z0-9]{16}/REDACTED/g' \
-         -e 's/[0-9a-f]{64}/REDACTED/g'
+         -e 's/([0-9a-f]{12})[0-9a-f]{52}/\1-REDACTED/g'
 }
 
 # last_lines <n> <command>: a node command that redacts the whole output of
