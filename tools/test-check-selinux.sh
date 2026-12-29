@@ -428,7 +428,7 @@ rechecked() {
       limit=${limit%s}
       echo "$1 $limit" >>"$waits"
       [[ $took != all ]] || took=$limit
-      SECONDS=$((SECONDS + took))
+      end=$((end - took)) # time passing, as recheck's deadline sees it
       n=$((n + 1))
       return "${attempts[n - 1]#*:}"
     }
