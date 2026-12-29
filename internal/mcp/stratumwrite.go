@@ -550,6 +550,11 @@ func RegistryApplyHandler() sdk.ToolHandlerFor[RegistryApplyIn, RegistryApplyOut
 		// registry.Apply prints nothing; the result goes through bare.
 		res, err := registry.Apply()
 		if err != nil {
+			if res.Changed {
+				// A repeat of this call finds the drop-in unchanged, so this is
+				// the only chance to say the restart is owed.
+				err = fmt.Errorf("%w; the containerd drop-in was written, so run `stratum runtime restart` to load it", err)
+			}
 			return nil, RegistryApplyOut{}, fmt.Errorf("apply registry configuration: %w", err)
 		}
 

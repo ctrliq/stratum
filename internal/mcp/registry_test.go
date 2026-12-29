@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/registry"
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -213,5 +215,23 @@ func TestRegistryConfiguredSchemaStrings(t *testing.T) {
 		if got := configuredSchemaTag(t, row.out); got != row.want {
 			t.Errorf("%s.Configured jsonschema = %q, want %q", row.typeName, got, row.want)
 		}
+	}
+}
+
+// registry_apply never restarts containerd, so when the drop-in is replaced but
+// the folder sync fails, its error has to say the restart is still owed.
+func TestRegistryApplyNamesTheRestartWhenTheDropinSyncFails(t *testing.T) {
+	fakeStratumHost(t)
+	_, regYaml := redirectRegistryPaths(t)
+	if err := os.WriteFile(regYaml, []byte("mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := registry.SyncDir
+	t.Cleanup(func() { registry.SyncDir = old })
+	registry.SyncDir = func(string) error { return errors.New("input/output error") }
+
+	_, _, err := RegistryApplyHandler()(context.Background(), nil, RegistryApplyIn{})
+	if !errors.Is(err, atomicfile.ErrNotDurable) || !strings.Contains(err.Error(), "stratum runtime restart") {
+		t.Errorf("registry_apply = %v, want ErrNotDurable naming the restart to run", err)
 	}
 }

@@ -23,6 +23,7 @@ package registry
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -408,12 +409,18 @@ func Apply() (Result, error) {
 
 	// The conf.d drop-in enables config_path; writing/updating it needs a restart.
 	changed, err := writeConfd()
+	// Set before the error check: a replacement that is not durable is still in
+	// place and still has to be loaded.
+	r.Changed = changed
 	if err != nil {
 		return r, err
 	}
-	r.Changed = changed
 	return r, nil
 }
+
+// SyncDir is the folder sync of the drop-in write, a var so tests here and in
+// Apply's callers can fail it.
+var SyncDir = atomicfile.SyncDir
 
 // writeConfd writes the config_path drop-in idempotently, reporting whether it
 // changed (an unchanged file must NOT trigger a needless containerd restart).
@@ -424,8 +431,8 @@ func writeConfd() (bool, error) {
 	if b, err := os.ReadFile(version.ContainerdConfD); err == nil && string(b) == confdDropin() {
 		return false, nil
 	}
-	if err := atomicfile.WriteFile(version.ContainerdConfD, []byte(confdDropin()), 0o644); err != nil {
-		return false, fmt.Errorf("write %s: %w", version.ContainerdConfD, err)
+	if err := atomicfile.WriteFileWith(version.ContainerdConfD, []byte(confdDropin()), 0o644, atomicfile.Seams{SyncDir: SyncDir}); err != nil {
+		return errors.Is(err, atomicfile.ErrNotDurable), fmt.Errorf("write %s: %w", version.ContainerdConfD, err)
 	}
 	return true, nil
 }

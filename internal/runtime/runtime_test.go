@@ -25,6 +25,7 @@ import (
 	"github.com/ctrliq/stratum/internal/netcfg/netdefault"
 	"github.com/ctrliq/stratum/internal/nodestate"
 	"github.com/ctrliq/stratum/internal/profile/profiletest"
+	"github.com/ctrliq/stratum/internal/registry"
 	"github.com/ctrliq/stratum/internal/supervisor"
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -1268,6 +1269,22 @@ func TestApplyRegistry_ReportsWhetherItRestarted(t *testing.T) {
 		}
 		if n := restarts(); n != 1 {
 			t.Errorf("the supervisor served %d restart ops, want 1", n)
+		}
+	})
+
+	t.Run("drop-in replaced but not durable: restarts and still reports the error", func(t *testing.T) {
+		restarts := fakeSupervisor(t, false)
+		registryFixture(t)
+		old := registry.SyncDir
+		t.Cleanup(func() { registry.SyncDir = old })
+		registry.SyncDir = func(string) error { return errors.New("input/output error") }
+
+		res, err := ApplyRegistry()
+		if !errors.Is(err, atomicfile.ErrNotDurable) {
+			t.Fatalf("ApplyRegistry = %v, want ErrNotDurable", err)
+		}
+		if !res.Restarted || restarts() != 1 {
+			t.Errorf("Restarted=%v after %d restart ops, want the new drop-in loaded", res.Restarted, restarts())
 		}
 	})
 
