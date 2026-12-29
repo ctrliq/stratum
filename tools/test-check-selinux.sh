@@ -407,21 +407,30 @@ grep -q 'timeout 60 .*describe pods' "$cmds" || fail "the pod description was no
 logs='logs -l k8s-app=kube-dns --all-containers --prefix --ignore-errors --tail=200'
 grep -qF -- "$logs 2>&1" "$cmds" || fail "the CoreDNS logs were not asked for"
 grep -qF -- "$logs --previous 2>&1" "$cmds" || fail "the previous CoreDNS logs were not asked for"
-# check-selinux-lifecycle.sh's recheck: one controller waits for the rollout,
-# with CoreDNS down the check still runs, under a deadline, and the step fails
-# the same way whatever it returns.
+# check-selinux-lifecycle.sh's recheck: the controllers share one 600s rollout
+# wait, with CoreDNS down the check still runs, under a deadline, and the step
+# fails the same way whatever it returns.
 waits=$TEST_TMP/waits
-rechecked() { # <rollout status> <check status> [unreachable controller] -> recheck's output and status
+# rechecked <check status> <attempt…>: recheck with three controllers, the nth
+# rollout wait taking <seconds> of a simulated clock and ending with <status>,
+# given as <seconds>:<status>, "all" being the whole --timeout. Leaves the
+# controller and --timeout of each wait in $waits.
+rechecked() {
   : >"$waits"
   # shellcheck disable=SC2329,SC2034  # the eval'd recheck uses these
   (
     eval "$(sed -n '/^recheck() {/,/^}/p' tools/ostests/check-selinux-lifecycle.sh)"
-    rollout=$1 verdict=$2 down=${3:-} CONTROLLERS=(c1 c2 c3) CP1=c1 K=kubectl
+    verdict=$1 CONTROLLERS=(c1 c2 c3) K=kubectl
+    shift
+    attempts=("$@") n=0
     on() {
-      [[ $1 != "$down" ]] || return 255
-      [[ $2 == *"rollout status"* ]] || return 0
-      echo "$1" >>"$waits"
-      return "$rollout"
+      local limit=${2##*--timeout=} took=${attempts[n]%:*}
+      limit=${limit%s}
+      echo "$1 $limit" >>"$waits"
+      [[ $took != all ]] || took=$limit
+      SECONDS=$((SECONDS + took))
+      n=$((n + 1))
+      return "${attempts[n - 1]#*:}"
     }
     bounded() { echo "deadline $1"; shift; "$@"; }
     log() { echo "log: $*"; }
@@ -431,19 +440,42 @@ rechecked() { # <rollout status> <check status> [unreachable controller] -> rech
     recheck "the step"
   )
 }
+# waited <controller:seconds…>: exactly these waits, in order; the real clock
+# may take a few seconds off each.
+waited() {
+  local h limit want got=()
+  while read -r h limit; do got+=("$h $limit"); done <"$waits"
+  [[ ${#got[@]} == "$#" ]] || return 1
+  for want; do
+    read -r h limit <<<"${got[0]}"
+    [[ $h == "${want%:*}" ]] && ((limit <= ${want#*:} && limit > ${want#*:} - 30)) || return 1
+    got=("${got[@]:1}")
+  done
+}
 died="die: CoreDNS did not become available again after the step"
+down="deadline 1500"$'\n'"check ran"$'\n'"$died"
 passed="log: check-selinux.sh after the step"$'\n'"check ran"
 for verdict in 0 1; do
-  rc=0; out=$(rechecked 1 $verdict) || rc=$?
-  [[ $rc == 1 && $out == "deadline 1500"$'\n'"check ran"$'\n'"$died" ]] \
-    || fail "CoreDNS down, check exits $verdict: status $rc: $out"
-  [[ $(<"$waits") == c1 ]] || fail "a failed rollout was not waited for exactly once: $(<"$waits")"
+  rc=0; out=$(rechecked $verdict all:1) || rc=$?
+  [[ $rc == 1 && $out == "$down" ]] || fail "CoreDNS down, check exits $verdict: status $rc: $out"
+  waited c1:600 || fail "a rollout that never finishes was not waited for once, 600s in all: $(<"$waits")"
 done
-rc=0; out=$(rechecked 0 0) || rc=$?
-[[ $rc == 0 && $out == "$passed" && $(<"$waits") == c1 ]] || fail "a passing recheck: status $rc: $out"
-rc=0; out=$(rechecked 0 0 c1) || rc=$?
-[[ $rc == 0 && $out == "$passed" && $(<"$waits") == c2 ]] || fail "first controller unreachable: status $rc: $out"
-rc=0; out=$(rechecked 0 1) || rc=$?
+rc=0; out=$(rechecked 0 all:0) || rc=$?
+[[ $rc == 0 && $out == "$passed" ]] || fail "a passing recheck: status $rc: $out"
+waited c1:600 || fail "a passing recheck: status $rc: $out waits: $(<"$waits")"
+rc=0; out=$(rechecked 0 10:255 100:0) || rc=$?
+[[ $rc == 0 && $out == "$passed" ]] || fail "first controller unreachable: status $rc: $out"
+waited c1:600 c2:590 || fail "first controller unreachable: status $rc: $out waits: $(<"$waits")"
+rc=0; out=$(rechecked 0 200:255 100:0) || rc=$?
+[[ $rc == 0 && $out == "$passed" ]] || fail "a controller dropped mid-wait: status $rc: $out"
+waited c1:600 c2:400 || fail "a controller dropped mid-wait: status $rc: $out waits: $(<"$waits")"
+rc=0; out=$(rechecked 0 200:255 all:1) || rc=$?
+[[ $rc == 1 && $out == "$down" ]] || fail "never finishes after a drop: status $rc: $out"
+waited c1:600 c2:400 || fail "never finishes after a drop: status $rc: $out waits: $(<"$waits")"
+rc=0; out=$(rechecked 0 1:1 1:1 1:1) || rc=$?
+[[ $rc == 1 && $out == "$down" ]] || fail "every controller failing at once: status $rc: $out"
+waited c1:600 c2:599 c3:598 || fail "every controller failing at once: status $rc: $out waits: $(<"$waits")"
+rc=0; out=$(rechecked 1 all:0) || rc=$?
 [[ $rc == 1 && $out == *$'\n'"die: the SELinux check failed after the step" ]] || fail "a failing check: status $rc: $out"
 
 # A check that hangs is killed with everything it started, both a plain command
@@ -464,7 +496,7 @@ for mode in plain dump; do
     eval "real_$(declare -f bounded)"
     # shellcheck disable=SC2329,SC2034  # the eval'd recheck uses these
     {
-      CONTROLLERS=(c1) CP1=c1 K=kubectl CHECK=$TEST_TMP/hang
+      CONTROLLERS=(c1) K=kubectl CHECK=$TEST_TMP/hang
       on() { [[ $2 != *"rollout status"* ]]; }
       bounded() { shift; real_bounded 2 "$@"; }
       die() { echo "die: $*"; exit 1; }
