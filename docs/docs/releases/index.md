@@ -165,6 +165,15 @@ does not read, naming the key and both releases, instead of restoring a
 that reads the key is not refused. A backup set that restores a release from
 before this one has no record, and is refused for any such key.
 
+A worker's certificate request could stay pending with its node name reserved
+when the operator failed to save its approval. If a Node then registered under
+that name and was later deleted, the operator could approve the old request
+while the deleted node's certificate was still valid. The operator now moves the
+reservation to the registered Node, so the old request waits for you to approve
+it by hand; if the operator cannot save that move before the Node is deleted, it
+can still approve the request. See
+[Reusing a node name](../installation/configuration.md#reusing-a-node-name).
+
 With the operator on, a cluster now carries a minimal `CiliumNetworkPolicy`
 for each of its own services that it runs: CoreDNS, the `local-path`
 provisioner and the dashboard. They only
