@@ -31,8 +31,12 @@ bounded() {
   { sleep "$secs"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid"; } >/dev/null 2>&1 &
   wd=$!
   set +m
+  # A bounded inside this one has groups of its own, which an outer deadline's
+  # signal does not reach, so each passes it on.
+  trap 'kill -KILL -- "-$pid" "-$wd" 2>/dev/null; exit 143' INT TERM
   wait "$pid"
   rc=$?
+  trap - INT TERM
   kill -TERM -- "-$wd" >/dev/null 2>&1 || true
   { wait "$wd"; } 2>/dev/null || true # reaps it quietly: bash reports a killed job
   kill -KILL -- "-$pid" >/dev/null 2>&1 || true

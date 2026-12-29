@@ -408,8 +408,8 @@ logs='logs -l k8s-app=kube-dns --all-containers --prefix --ignore-errors --tail=
 grep -qF -- "$logs 2>&1" "$cmds" || fail "the CoreDNS logs were not asked for"
 grep -qF -- "$logs --previous 2>&1" "$cmds" || fail "the previous CoreDNS logs were not asked for"
 # check-selinux-lifecycle.sh's recheck: one controller waits for the rollout,
-# with CoreDNS down the check still runs, and the step fails the same way
-# whatever it returns.
+# with CoreDNS down the check still runs, under a deadline, and the step fails
+# the same way whatever it returns.
 waits=$TEST_TMP/waits
 rechecked() { # <rollout status> <check status> [unreachable controller] -> recheck's output and status
   : >"$waits"
@@ -423,6 +423,7 @@ rechecked() { # <rollout status> <check status> [unreachable controller] -> rech
       echo "$1" >>"$waits"
       return "$rollout"
     }
+    bounded() { echo "deadline $1"; shift; "$@"; }
     log() { echo "log: $*"; }
     die() { echo "die: $*"; exit 1; }
     checker() { echo "check ran"; return "$verdict"; }
@@ -434,7 +435,7 @@ died="die: CoreDNS did not become available again after the step"
 passed="log: check-selinux.sh after the step"$'\n'"check ran"
 for verdict in 0 1; do
   rc=0; out=$(rechecked 1 $verdict) || rc=$?
-  [[ $rc == 1 && $out == "check ran"$'\n'"$died" ]] \
+  [[ $rc == 1 && $out == "deadline 1500"$'\n'"check ran"$'\n'"$died" ]] \
     || fail "CoreDNS down, check exits $verdict: status $rc: $out"
   [[ $(<"$waits") == c1 ]] || fail "a failed rollout was not waited for exactly once: $(<"$waits")"
 done
@@ -444,6 +445,38 @@ rc=0; out=$(rechecked 0 0 c1) || rc=$?
 [[ $rc == 0 && $out == "$passed" && $(<"$waits") == c2 ]] || fail "first controller unreachable: status $rc: $out"
 rc=0; out=$(rechecked 0 1) || rc=$?
 [[ $rc == 1 && $out == *$'\n'"die: the SELinux check failed after the step" ]] || fail "a failing check: status $rc: $out"
+
+# A check that hangs is killed with everything it started, both a plain command
+# and one in a process group of its own, as a diagnostic dump is.
+cat >"$TEST_TMP/hang" <<'HANG'
+#!/usr/bin/env bash
+source tools/ostests/selinux-lib.sh
+hang() { sh -c 'echo $$ >>"$0"; exec sleep 60' "$PIDS"; }
+if [[ $HANG == dump ]]; then { bounded 90 hang; } | cat; else hang; fi
+HANG
+chmod +x "$TEST_TMP/hang"
+for mode in plain dump; do
+  : >"$TEST_TMP/pids"
+  rc=0
+  out=$(
+    eval "$(sed -n '/^recheck() {/,/^}/p' tools/ostests/check-selinux-lifecycle.sh)"
+    source tools/ostests/selinux-lib.sh
+    eval "real_$(declare -f bounded)"
+    # shellcheck disable=SC2329,SC2034  # the eval'd recheck uses these
+    {
+      CONTROLLERS=(c1) CP1=c1 K=kubectl CHECK=$TEST_TMP/hang
+      on() { [[ $2 != *"rollout status"* ]]; }
+      bounded() { shift; real_bounded 2 "$@"; }
+      die() { echo "die: $*"; exit 1; }
+    }
+    HANG=$mode PIDS=$TEST_TMP/pids
+    export HANG PIDS
+    recheck "the step"
+  ) || rc=$?
+  [[ $rc == 1 && $out == "$died" ]] || fail "a hung check ($mode): status $rc: $out"
+  [[ -s $TEST_TMP/pids ]] || fail "the hung check ($mode) never started"
+  ! kill -0 "$(<"$TEST_TMP/pids")" 2>/dev/null || fail "a hung check ($mode) left a process running"
+done
 # upload-diag.sh, run from a copy of the tree against a fake gcloud. It must
 # exit 0 whatever gcloud does, because teardown is the next step.
 u=$TEST_TMP/upload
