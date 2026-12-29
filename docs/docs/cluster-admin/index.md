@@ -75,8 +75,9 @@ How a file is treated depends on where it sits:
 
 A first-level subdirectory is a *stack*. Every object applied from it is
 labeled `stratum.ciq.com/stack=<stack>`. When an object disappears from a
-stack's files, the operator deletes it from the cluster. Loose files are only
-applied, never pruned.
+stack's files, the operator deletes it from the cluster, with
+[two exceptions](#objects-the-operator-keeps). Loose files are only applied,
+never pruned.
 
 The directory name becomes a label value, so a stack name must be a valid
 Kubernetes label value: at most 63 characters, made of letters, digits, `-`,
@@ -143,11 +144,12 @@ a stack you added, that decides what a leader without the files does:
 - **It never applied the stack:** it leaves the stack's objects running, and
   neither updates nor deletes them.
 - **It applied the stack before:** it deletes the stack's objects, even if
-  another control plane still has the files.
+  another control plane still has the files. The only objects it leaves are
+  [the two kinds below](#objects-the-operator-keeps).
 
 To delete a stack, remove its directory from every control plane. The objects go
-when a control plane that applied the stack leads. If the current leader never
-applied it, they stay until then.
+when a control plane that applied the stack leads, except the ones the operator
+keeps. If the current leader never applied the stack, they stay until then.
 
 If the only control plane that applied the stack has left the cluster, nothing
 deletes its objects. On each pass the leader logs them to
@@ -163,9 +165,9 @@ stops once they are gone.
 !!! warning "Put your stacks back before a reinstalled control plane rejoins"
     A control plane that is reinstalled and joins again under the same name
     keeps its record, but `stratum uninstall` deleted its files. When it leads,
-    it deletes every stack it had applied, including any PersistentVolumeClaims
-    and namespaces in them, and their data with them. Copies on other control
-    planes do not prevent this.
+    it can delete every stack it had applied, including any
+    PersistentVolumeClaims and namespaces in them, and their data with them.
+    Copies on other control planes do not prevent this.
 
     Before you uninstall it, copy your own stack directories from
     `/var/lib/stratum/manifests/` to another machine. If the node is already
@@ -174,6 +176,25 @@ stops once they are gone.
 
 Do not confuse this directory with `/var/lib/stratum/config/manifests`, which
 holds the control-plane static pod manifests that the kubelet runs.
+
+#### Objects the operator keeps
+
+When a stack's files no longer declare an object, the operator still keeps it in
+two cases:
+
+- **Its `stratum.ciq.com/stack` label names another stack.** This applies on a
+  single-node cluster too. If no stack records the object afterwards, nothing
+  deletes it later, so delete it by hand.
+- **It has no `stratum.ciq.com/stack` label, and another control plane recorded
+  it for a stack you added.** That control plane can still delete it when it
+  leads without the files.
+
+In both cases the operator drops its record of the object for the old stack and
+logs this once:
+
+```text
+manifests: <resource> <namespace>/<name> is recorded for stack <stack> and does not carry its label, so it is left in place
+```
 
 ## The dashboard
 

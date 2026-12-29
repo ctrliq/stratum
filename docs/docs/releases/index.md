@@ -267,8 +267,10 @@ on only some control planes. Before, a new leader without the files deleted the
 stack's objects, PersistentVolumeClaims and their data included. Now only a
 control plane that applied the stack deletes it. If that control plane has left
 the cluster, the objects stay, and the leader logs them so you can delete them
-by hand. A control plane reinstalled under the same name still needs its stacks
-put back before it rejoins.
+by hand. On any cluster, the operator now also keeps an object whose
+`stratum.ciq.com/stack` label names another stack; if no stack records it, delete
+it by hand. A control plane reinstalled under the same name still needs its
+stacks put back before it rejoins.
 
 **Before you upgrade an HA cluster**, copy every stack you added to
 `/var/lib/stratum/manifests/` on every control plane, with the same files on
