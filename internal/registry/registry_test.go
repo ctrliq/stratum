@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/ctrliq/stratum/internal/atomicfile"
@@ -835,5 +837,113 @@ func TestApplyReportsTheDropinChangedWhenItsFolderSyncFails(t *testing.T) {
 	}
 	if !r.Changed {
 		t.Error("the drop-in was replaced, but Apply reported Changed=false")
+	}
+}
+
+// plant writes a file the way an earlier, interrupted or operator, write left it.
+func plant(t *testing.T, path, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func exists(t *testing.T, path string) bool {
+	t.Helper()
+	_, err := os.Lstat(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+// A write cut short leaves its temp file behind. It can hold a credential, and
+// its folder, even with no hosts.toml, shadows _default in containerd.
+func TestApplyRemovesLeftoverTempFiles(t *testing.T) {
+	for _, tc := range []struct{ name, registries string }{
+		{"configured", "mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n"},
+		{"nothing configured", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certsDir, confd, regYaml := redirect(t)
+			if tc.registries != "" {
+				plant(t, regYaml, tc.registries)
+			}
+			at := func(reg, name string) string { return filepath.Join(certsDir, reg, name) }
+			// docker.io is kept in the first case and removed in the second.
+			plant(t, at("docker.io", "hosts.toml"), generatedMarker)
+			gone := []string{
+				plant(t, at("docker.io", ".hosts.toml.tmp-1"), "secret"),
+				plant(t, at("old.example", ".hosts.toml.tmp-2"), "secret"),
+				plant(t, at("mine.example", ".hosts.toml.tmp-3"), "secret"),
+				plant(t, filepath.Join(filepath.Dir(confd), ".stratum-registry.toml.tmp-4"), "x"),
+			}
+			plant(t, at("old.example", "hosts.toml"), generatedMarker)
+			// A crash on the first write: nothing but the temp file. The brackets
+			// of an IPv6 registry are glob syntax.
+			plant(t, at("[fd00::1]:5000", ".hosts.toml.tmp-5"), "secret")
+			authored := plant(t, at("mine.example", "hosts.toml"), "server = \"https://mine.example\"\n")
+
+			if _, err := Apply(); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range gone {
+				if exists(t, p) {
+					t.Errorf("%s is still there", p)
+				}
+			}
+			for _, reg := range []string{"old.example", "[fd00::1]:5000"} {
+				if exists(t, filepath.Join(certsDir, reg)) {
+					t.Errorf("the folder of %s is still there", reg)
+				}
+			}
+			if !exists(t, authored) {
+				t.Error("a hand-authored hosts.toml was removed")
+			}
+			if got := exists(t, at("docker.io", "hosts.toml")); got != (tc.registries != "") {
+				t.Errorf("docker.io/hosts.toml present = %v", got)
+			}
+		})
+	}
+}
+
+// A second apply must not sweep the temp file the first is still writing.
+func TestApplyWaitsForAnotherApplyBeforeSweeping(t *testing.T) {
+	certsDir, _, regYaml := redirect(t)
+	plant(t, regYaml, "mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n")
+	tmp := plant(t, filepath.Join(certsDir, "docker.io", ".hosts.toml.tmp-1"), "in flight")
+	// Another apply, standing in as the holder of its lock.
+	held, err := os.Open(certsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := Apply()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("Apply did not wait for the lock: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !exists(t, tmp) {
+		t.Fatal("the temp file was removed while its writer held the lock")
+	}
+	held.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if exists(t, tmp) {
+		t.Error("the leftover is still there after the lock was free")
 	}
 }

@@ -25,11 +25,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"sigs.k8s.io/yaml"
 
@@ -364,6 +366,11 @@ func Apply() (Result, error) {
 	if c == nil || len(regs) == 0 {
 		// Nothing configured: prune any stale stratum drop-in/entries so a removed
 		// registries.yaml fully reverts, then report a no-op.
+		unlock, err := lockCertsDir()
+		if err != nil {
+			return r, err
+		}
+		defer unlock()
 		changed, err := prune(nil)
 		if err != nil {
 			return r, err
@@ -376,6 +383,11 @@ func Apply() (Result, error) {
 	if err := os.MkdirAll(version.CertsDir, 0o755); err != nil {
 		return r, err
 	}
+	unlock, err := lockCertsDir()
+	if err != nil {
+		return r, err
+	}
+	defer unlock()
 	keep := map[string]bool{}
 	for _, reg := range regs {
 		// A configs-only reg has no Mirror entry, so hostsToml renders just the
@@ -418,6 +430,24 @@ func Apply() (Result, error) {
 	return r, nil
 }
 
+// lockCertsDir holds an exclusive flock on the certs.d folder until unlock is
+// called. prune sweeps temp files, so one Apply must not run while another is
+// still writing one. With no folder there is nothing to lock or to sweep.
+func lockCertsDir() (unlock func(), err error) {
+	d, err := os.Open(version.CertsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX); err != nil {
+		_ = d.Close()
+		return nil, fmt.Errorf("lock %s: %w", version.CertsDir, err)
+	}
+	return func() { _ = d.Close() }, nil // closing releases the flock
+}
+
 // SyncDir is the folder sync of the drop-in write, a var so tests here and in
 // Apply's callers can fail it.
 var SyncDir = atomicfile.SyncDir
@@ -440,26 +470,41 @@ func writeConfd() (bool, error) {
 // prune removes stratum-generated certs.d/<reg>/hosts.toml files whose registry is
 // not in keep (nil keep = remove all stratum-generated ones), and the conf.d
 // drop-in when keep is empty. It identifies stratum files by the generated header,
-// so hand-authored certs.d entries are never touched. Returns whether the conf.d
-// drop-in was removed (→ restart).
+// so hand-authored certs.d entries are never touched. It also removes the temp
+// files interrupted writes left, in kept folders too; the caller holds
+// lockCertsDir. Returns whether the conf.d drop-in was removed (→ restart).
 func prune(keep map[string]bool) (confdRemoved bool, err error) {
+	if _, err := atomicfile.RemoveLeftovers(version.ContainerdConfD); err != nil {
+		return false, err
+	}
 	entries, err := os.ReadDir(version.CertsDir)
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
 	for _, e := range entries {
-		if !e.IsDir() || keep[e.Name()] {
+		// A kept folder may be a symlink to one, which MkdirAll followed.
+		if !e.IsDir() && !keep[e.Name()] {
 			continue
 		}
-		f := filepath.Join(version.CertsDir, e.Name(), "hosts.toml")
-		b, rerr := os.ReadFile(f)
-		if rerr != nil || !strings.HasPrefix(string(b), generatedMarker) {
-			continue // absent or not ours — leave it
-		}
-		if err := os.Remove(f); err != nil {
+		dir := filepath.Join(version.CertsDir, e.Name())
+		f := filepath.Join(dir, "hosts.toml")
+		swept, err := atomicfile.RemoveLeftovers(f)
+		if err != nil {
 			return false, err
 		}
-		_ = os.Remove(filepath.Join(version.CertsDir, e.Name())) // rmdir if now empty
+		if keep[e.Name()] {
+			continue
+		}
+		b, rerr := os.ReadFile(f)
+		switch {
+		case rerr == nil && strings.HasPrefix(string(b), generatedMarker):
+			if err := os.Remove(f); err != nil {
+				return false, err
+			}
+		case !swept:
+			continue // absent or not ours — leave it
+		}
+		_ = os.Remove(dir) // rmdir if now empty
 	}
 	if len(keep) == 0 {
 		if b, rerr := os.ReadFile(version.ContainerdConfD); rerr == nil && strings.HasPrefix(string(b), generatedMarker) {
