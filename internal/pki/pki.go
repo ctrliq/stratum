@@ -1778,11 +1778,28 @@ func SignNewResumable() bool {
 }
 
 // FinishPromotion completes a sign-new that promoted the root and stopped: it
-// promotes the front-proxy CA and the SA keypair if they are still staged.
+// promotes the front-proxy CA, a split node's kubelet-client CA and the SA
+// keypair if they are still staged.
 func FinishPromotion() error {
+	split, err := KubeletClientSplit()
+	if err != nil {
+		return err
+	}
+	kubeletStaged := split && exists(KubeletClientCAName+"-new")
+	// Before anything is renamed, as PromoteCA does.
+	if kubeletStaged {
+		if err := ensureKubeletClientStaged(); err != nil {
+			return err
+		}
+	}
 	if exists("front-proxy-ca-new") {
 		if err := promotePair("front-proxy-ca"); err != nil {
 			return fmt.Errorf("promote front-proxy CA: %w", err)
+		}
+	}
+	if kubeletStaged {
+		if err := promotePair(KubeletClientCAName); err != nil {
+			return fmt.Errorf("promote kubelet-client CA: %w", err)
 		}
 	}
 	if fileExists(path("sa-new", "key")) && fileExists(filepath.Join(version.PKIDir, "sa-new.pub")) {
