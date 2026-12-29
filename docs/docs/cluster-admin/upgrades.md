@@ -374,6 +374,53 @@ process on them. It restores the newest backup set the last upgrade left; see
 
 3. Check the installed versions with `sudo /usr/local/bin/stratum version --components`.
 
+### What stops during a rollback
+
+Every rollback that restores a backup set restarts containerd and kubelet.
+
+On a control plane, a rollback that changes a control-plane manifest then stops
+kubelet a second time. It stops the static pods it is about to replace, such as
+the API server and etcd, and waits for them to exit. Only then does it restore
+the manifests and start kubelet, which starts the previous versions. Until they
+are up, this node's API server and etcd do not answer. On a single control
+plane, that is the whole cluster's API.
+
+This step does not stop your workload containers or the static pods whose
+manifests do not change. The automatic rollback after a failed upgrade works
+the same way.
+
+### If a rollback is INCOMPLETE
+
+A rollback that could not restore everything exits with an error such as:
+
+```text
+rollback was INCOMPLETE — manifests still on the new version (backups: *.bak-<stamp>)
+```
+
+The node is running a mix of versions. The error names what was not restored;
+`manifests` means the control-plane manifests. A `WARN` line above it gives the
+cause. If kubelet or a static pod does not stop in time, for example, the
+rollback leaves the manifests as they were and starts kubelet again.
+
+After a failed upgrade, the error starts with
+`upgrade failed and rollback was INCOMPLETE`. It can also say that every backup
+was restored but a host process did not come back.
+
+Fix the cause, then run `sudo /usr/local/bin/stratum rollback` again. Keep the
+`*.bak-<stamp>` backups: the rerun restores from them.
+
+!!! warning "Do not interrupt a rollback"
+    A rollback killed partway, by Ctrl-C or a lost SSH session for example, can
+    leave kubelet stopped. The supervisor does not start it again on its own.
+    The replaced static pods can be stopped too. Run
+    `sudo /usr/local/bin/stratum rollback` again: it starts kubelet and
+    finishes the restore.
+
+    The rerun refuses with `kubelet is not active` if the upgrade you are
+    rolling back was interrupted before its host binaries were swapped.
+
+### Before you roll back
+
 A release from before node labels, taints and runtime handlers drops them from
 `/var/lib/stratum/config/node.yaml` when it rewrites that file, and a worker restart
 never reads `spec.node`. After you roll a worker back to such a release and
