@@ -75,7 +75,9 @@ example after a crash part way through a reissue, repairs itself: the control
 plane reissues both files the next time Stratum starts there, and logs
 `<leaf>.key does not match <leaf>.crt; reissuing both`. `certs check` reads only
 the certificate, so it does not report this. To repair the leaf at once, run
-`sudo systemctl restart stratum`.
+`sudo systemctl restart stratum`. If a directory stands where the `.key` file
+belongs, the repair cannot replace it and every start fails. Move the directory
+aside first, then restart Stratum.
 
 `certs check` also lists the root CAs, which are valid for 10 years. Stratum
 never renews a CA automatically. To replace one, run `rotate-ca`.
