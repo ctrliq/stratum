@@ -273,10 +273,28 @@ func (ca *CA) Reissue(s CertSpec) error { return ca.issue(s, true) }
 func (ca *CA) issue(s CertSpec, force bool) error { return ca.issueWithWriter(os.Stdout, s, force) }
 
 func (ca *CA) issueWithWriter(w io.Writer, s CertSpec, force bool) error {
-	if exists(s.Name) && !force {
+	if !force {
+		if current, err := leafCurrent(w, s); err != nil || current {
+			return err
+		}
+	}
+	der, key, err := ca.signLeaf(s)
+	if err != nil {
+		return err
+	}
+	return writePair(
+		func() error { return writeCertPEM(s.Name, der) },
+		func() error { return writeKeyPEM(s.Name, key) },
+	)
+}
+
+// leafCurrent reports whether the leaf on disk needs no issuing, and says on w
+// why an existing one does.
+func leafCurrent(w io.Writer, s CertSpec) (bool, error) {
+	if exists(s.Name) {
 		missing, err := missingSANs(s)
 		if err != nil {
-			return err
+			return false, err
 		}
 		// An existing leaf that no longer covers what its spec requires is
 		// reissued. Skip-if-exists alone meant a SAN added to
@@ -296,17 +314,10 @@ func (ca *CA) issueWithWriter(w io.Writer, s CertSpec, force bool) error {
 		case !keyMatches(path(s.Name, "crt"), path(s.Name, "key")):
 			fmt.Fprintf(w, "stratum: %s.key does not match %s.crt; reissuing both\n", s.Name, s.Name)
 		default:
-			return nil
+			return true, nil
 		}
 	}
-	der, key, err := ca.signLeaf(s)
-	if err != nil {
-		return err
-	}
-	return writePair(
-		func() error { return writeCertPEM(s.Name, der) },
-		func() error { return writeKeyPEM(s.Name, key) },
-	)
+	return false, nil
 }
 
 // missingSANs lists the IP and DNS SANs the spec requires that the existing
@@ -614,15 +625,22 @@ func GenerateAllWithWriter(w io.Writer, host, nodeIP string, sans *APISANs) erro
 	if err := ensureKubeletClientTrust(); err != nil {
 		return fmt.Errorf("kubelet client-CA bundle: %w", err)
 	}
-	// Reissuer, so that repairing a damaged leaf keeps the CA that signed it.
-	kubeletClientCA, err := kubeletClientReissuer(ca)
-	if err != nil {
-		return err
-	}
 	for _, l := range rootLeaves {
 		signer := ca
 		if l.Name == "apiserver-kubelet-client" {
-			signer = kubeletClientCA
+			// Its CA is loaded only to issue: a start with nothing to repair
+			// must not need that key.
+			current, err := leafCurrent(io.Discard, l)
+			if err != nil {
+				return fmt.Errorf("issue %s: %w", l.Name, err)
+			}
+			if current {
+				continue
+			}
+			// Reissuer, so that repairing a damaged leaf keeps the CA that signed it.
+			if signer, err = kubeletClientReissuer(ca); err != nil {
+				return err
+			}
 		}
 		if err := signer.issueWithWriter(w, l, false); err != nil {
 			return fmt.Errorf("issue %s: %w", l.Name, err)

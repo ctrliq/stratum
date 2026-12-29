@@ -101,7 +101,7 @@ func kubeletClientSigner(root *CA) (*CA, error) {
 	}
 	ca, err := loadCA(KubeletClientCAName)
 	if err != nil {
-		return nil, fmt.Errorf("pki: the kubelets trust only %s for clients, but it cannot sign apiserver-kubelet-client here: %w", KubeletClientCAName, err)
+		return nil, fmt.Errorf("pki: the kubelets trust only %s for clients, but it cannot sign apiserver-kubelet-client here (copy %[1]s.crt and %[1]s.key from another control plane): %[2]w", KubeletClientCAName, err)
 	}
 	return ca, nil
 }
@@ -123,7 +123,11 @@ func kubeletClientReissuer(root *CA) (*CA, error) {
 	case err != nil:
 		return nil, fmt.Errorf("pki: tell which CA signed apiserver-kubelet-client: %w", err)
 	case signed:
-		return loadCA(KubeletClientCAName)
+		ca, err := loadCA(KubeletClientCAName)
+		if err != nil {
+			return nil, fmt.Errorf("pki: %[1]s signed apiserver-kubelet-client, but it cannot reissue it here (copy %[1]s.crt and %[1]s.key from another control plane): %[2]w", KubeletClientCAName, err)
+		}
+		return ca, nil
 	}
 	return root, nil
 }
