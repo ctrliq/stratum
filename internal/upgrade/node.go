@@ -96,6 +96,7 @@ var (
 	unitExists        = comps.UnitExists
 	restartUnit       = comps.Restart
 	stopUnit          = comps.StopAndWait
+	unitStopped       = comps.IsStopped
 	reloadUnit        = comps.Reload
 	// stampNode is how an upgraded controller re-asserts its version
 	// annotations. The supervisor's own kubelet-start hook cannot be relied on
@@ -357,17 +358,38 @@ func configFlag(argv []string) (path string, given bool) {
 // nothing to stand on while one is down. Rollback needs only the supervisor:
 // a host process crash-looping on an interrupted upgrade's binaries is the
 // state it exists to recover, so the refusal says so.
-func ensureNodeUp(cmd string) error {
+func ensureNodeUp(cmd string, excused ...string) error {
 	if err := ensureSupervisor(cmd); err != nil {
 		return err
 	}
 	for _, u := range hostProcs {
-		if !unitActive(context.Background(), u) {
+		if !slices.Contains(excused, u) && !unitActive(context.Background(), u) {
 			return fmt.Errorf("stratum %s: %s is not active; if `stratum up` is still bootstrapping, wait for it to finish and retry%s; nothing was changed",
 				cmd, u, rollbackHint())
 		}
 	}
 	return nil
+}
+
+// stoppedKubeletRecord marks that a rollback has kubelet stopped. It is under
+// the run directory, so a reboot, which starts kubelet again, clears it.
+func stoppedKubeletRecord() string { return filepath.Join(version.RunDir, "rollback-stopped-kubelet") }
+
+func clearStoppedKubeletRecord(w io.Writer) {
+	if err := os.Remove(stoppedKubeletRecord()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(w, "  WARN: could not remove %s: %v\n", stoppedKubeletRecord(), err)
+	}
+}
+
+// kubeletStoppedByRollback reports whether kubelet is down because a rollback
+// that never finished stopped it: that rollback's record, and a supervisor that
+// holds kubelet stopped on request.
+func kubeletStoppedByRollback() bool {
+	if _, err := os.Stat(stoppedKubeletRecord()); err != nil {
+		return false
+	}
+	stopped, err := unitStopped("kubelet")
+	return err == nil && stopped
 }
 
 // rollbackHint offers rollback only when it can recover this node: an
@@ -1326,6 +1348,33 @@ func (r replaced) wait(name string, mark staticpod.Mark) error {
 	return waitComponentReplace(name, mark, componentGateTimeout)
 }
 
+// splitStratum separates the stratum binary, which restoreStratum puts back
+// once the manifests are.
+func splitStratum(items []backupItem) (rest, stratum []backupItem) {
+	for _, it := range items {
+		if it.dst == stratumInstallPath {
+			stratum = append(stratum, it)
+		} else {
+			rest = append(rest, it)
+		}
+	}
+	return rest, stratum
+}
+
+// restoreStratum restores the stratum binary after the manifests, and adds what
+// it did not restore to failed. While the manifests are not back the installed
+// build stays, so that running the rollback again runs this one: it stops the
+// pods it replaces, and continues past a kubelet it stopped itself.
+func restoreStratum(w io.Writer, items []backupItem, failed []string) []string {
+	if slices.Contains(failed, manifestsItem) {
+		for _, it := range items {
+			failed = append(failed, it.name)
+		}
+		return failed
+	}
+	return append(failed, restoreAll(w, items)...)
+}
+
 // restoreManifests puts the backed-up manifests in place. Where that replaces
 // static pods, kubelet is stopped first and started afterwards, and the old
 // containers have exited before anything is written, so that no restored
@@ -1345,10 +1394,21 @@ func restoreManifests(w io.Writer, items []backupItem, replacing replaced) (fail
 		return []string{manifestsItem}
 	}
 	if unitExists("kubelet") {
+		// Written before the stop, so that a run killed after it can be told
+		// from any other reason kubelet is down.
+		werr := os.MkdirAll(version.RunDir, 0o755)
+		if werr == nil {
+			werr = atomicfile.WriteFile(stoppedKubeletRecord(), nil, 0o600)
+		}
+		if werr != nil {
+			return notStopped(fmt.Errorf("record that kubelet is about to be stopped: %w", werr)), nil
+		}
 		// Deferred before the stop: a stop that failed still asked for it.
 		defer func() {
 			if rerr := restartUnit("kubelet"); rerr != nil {
 				err = fmt.Errorf("kubelet: %w", rerr)
+			} else {
+				clearStoppedKubeletRecord(w)
 			}
 		}()
 		if serr := stopUnit("kubelet", kubeletStopTimeout); serr != nil {
@@ -1508,6 +1568,7 @@ func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bo
 			"(backups: *.bak-%s): %w", err, ts, cause)
 	}
 	hostItems, manifestItems := splitManifests(backups)
+	hostItems, stratumItems := splitStratum(hostItems)
 	failed := restoreAll(w, hostItems)
 	var notBack []string
 	if hostSwapped {
@@ -1530,6 +1591,7 @@ func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bo
 			notBack = append(notBack, kerr.Error())
 		}
 	}
+	failed = restoreStratum(w, stratumItems, failed)
 	if err := settleStoppedEtcdManifest(); err != nil {
 		fmt.Fprintf(w, "  WARN: %v\n", err)
 	}
@@ -2636,8 +2698,14 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 	// down unit with, and an etcd restore needs kubelet to cycle the etcd pod.
 	// Those keep the upgrade's full guard and refuse up front, rather than
 	// failing part-way.
+	// A kubelet that an unfinished rollback stopped is one this run starts
+	// again, which it does only with a backup set to restore.
 	if !hasHostBackup(items) && !o.DryRun {
-		if err := ensureNodeUp("rollback"); err != nil {
+		var excused []string
+		if len(items) > 0 && kubeletStoppedByRollback() {
+			excused = []string{"kubelet"}
+		}
+		if err := ensureNodeUp("rollback", excused...); err != nil {
 			return err
 		}
 	}
@@ -2689,6 +2757,7 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 		}
 	} else if len(items) > 0 {
 		k8sutil.Step(w, "Restore backup set "+ts)
+		hostItems, stratumItems := splitStratum(hostItems)
 		failed := restoreAll(w, hostItems)
 		unconfineErr := unconfineForOldManifests(w, manifestBackup(items))
 		if unconfineErr != nil {
@@ -2711,6 +2780,8 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 			}
 			if err := restartUnit(u); err != nil {
 				restartErrs = append(restartErrs, fmt.Errorf("%s: %w", u, err))
+			} else if u == "kubelet" {
+				clearStoppedKubeletRecord(w)
 			}
 		}
 		var mark staticpod.Mark
@@ -2730,6 +2801,7 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 				}
 			}
 		}
+		failed = restoreStratum(w, stratumItems, failed)
 		if err := settleStoppedEtcdManifest(); err != nil {
 			fmt.Fprintf(w, "  WARN: %v\n", err)
 		}

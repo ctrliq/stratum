@@ -150,6 +150,16 @@ func checkedPID(name string) (int, error) {
 	return 0, nil
 }
 
+// IsStopped reports whether name is down because the supervisor was asked to
+// stop it. One that crashed, or has yet to start, is still wanted.
+func IsStopped(name string) (bool, error) {
+	p, err := lookup(name)
+	if err != nil {
+		return false, err
+	}
+	return !p.Wanted && !p.Running, nil
+}
+
 // Stop takes a component down and keeps it down until Start.
 func Stop(name string) error { return dial("stop", name) }
 

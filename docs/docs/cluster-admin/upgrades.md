@@ -394,13 +394,16 @@ the same way.
 A rollback that could not restore everything exits with an error such as:
 
 ```text
-rollback was INCOMPLETE — manifests still on the new version (backups: *.bak-<stamp>)
+rollback was INCOMPLETE — <names> still on the new version (backups: *.bak-<stamp>)
 ```
 
 The node is running a mix of versions. The error names what was not restored;
-`manifests` means the control-plane manifests. A `WARN` line above it gives the
-cause. If kubelet or a static pod does not stop in time, for example, the
-rollback leaves the manifests as they were and starts kubelet again.
+`manifests` means the control-plane manifests. While they are not restored, the
+`stratum` binary stays on the new version too, and the error names it, so that
+the rerun uses the same build.
+A `WARN` line above the error gives the cause. If kubelet or a static pod does
+not stop in time, for example, the rollback leaves the manifests as they were
+and starts kubelet again.
 
 After a failed upgrade, the error starts with
 `upgrade failed and rollback was INCOMPLETE`. It can also say that every backup
@@ -415,9 +418,6 @@ Fix the cause, then run `sudo /usr/local/bin/stratum rollback` again. Keep the
     The replaced static pods can be stopped too. Run
     `sudo /usr/local/bin/stratum rollback` again: it starts kubelet and
     finishes the restore.
-
-    The rerun refuses with `kubelet is not active` if the upgrade you are
-    rolling back was interrupted before its host binaries were swapped.
 
 ### Before you roll back
 

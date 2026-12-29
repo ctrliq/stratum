@@ -86,6 +86,7 @@ func backupFixture(t *testing.T) (stratumDir, binDir, dataDir string) {
 	redirect(t, &stratumInstallPath, filepath.Join(stratumDir, "stratum"))
 	redirect(t, &version.BinDir, binDir)
 	redirect(t, &version.DataDir, dataDir)
+	redirect(t, &version.RunDir, t.TempDir())
 	return stratumDir, binDir, dataDir
 }
 
