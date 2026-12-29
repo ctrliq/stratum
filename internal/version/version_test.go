@@ -170,6 +170,7 @@ func TestSetRootsRecomputesEveryDerivedPath(t *testing.T) {
 		{"StartLockPath", StartLockPath, run + "-start.lock"},
 		{"NodeUpgradeLockPath", NodeUpgradeLockPath, run + "-upgrade.lock"},
 		{"RuntimeHandlersLockPath", RuntimeHandlersLockPath, run + "-runtime-handlers.lock"},
+		{"RegistryLockPath", RegistryLockPath, run + "-registry.lock"},
 		{"ControllerManagerManifest", ControllerManagerManifest,
 			filepath.Join(data, "config", "manifests", "kube-controller-manager.yaml")},
 		// Everything else derived from the three roots.

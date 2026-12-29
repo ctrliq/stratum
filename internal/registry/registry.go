@@ -22,16 +22,17 @@
 package registry
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"sigs.k8s.io/yaml"
 
@@ -353,8 +354,18 @@ type Result struct {
 // re-applying removes its redirect) while leaving any operator-hand-authored
 // certs.d dirs untouched. Absent registries.yaml is a no-op. Returns whether
 // containerd needs a restart.
-func Apply() (Result, error) {
+//
+// One apply runs at a time: it waits for another for at most lockWait.
+func Apply() (Result, error) { return ApplyContext(context.Background()) }
+
+// ApplyContext is Apply that also stops waiting for another apply when ctx ends.
+func ApplyContext(ctx context.Context) (Result, error) {
 	var r Result
+	unlock, err := lock(ctx)
+	if err != nil {
+		return r, err
+	}
+	defer unlock()
 	c, err := Load(version.RegistriesConfig)
 	if err != nil {
 		return r, err
@@ -366,11 +377,6 @@ func Apply() (Result, error) {
 	if c == nil || len(regs) == 0 {
 		// Nothing configured: prune any stale stratum drop-in/entries so a removed
 		// registries.yaml fully reverts, then report a no-op.
-		unlock, err := lockCertsDir()
-		if err != nil {
-			return r, err
-		}
-		defer unlock()
 		changed, err := prune(nil)
 		if err != nil {
 			return r, err
@@ -383,11 +389,6 @@ func Apply() (Result, error) {
 	if err := os.MkdirAll(version.CertsDir, 0o755); err != nil {
 		return r, err
 	}
-	unlock, err := lockCertsDir()
-	if err != nil {
-		return r, err
-	}
-	defer unlock()
 	keep := map[string]bool{}
 	for _, reg := range regs {
 		// A configs-only reg has no Mirror entry, so hostsToml renders just the
@@ -430,22 +431,39 @@ func Apply() (Result, error) {
 	return r, nil
 }
 
-// lockCertsDir holds an exclusive flock on the certs.d folder until unlock is
-// called. prune sweeps temp files, so one Apply must not run while another is
-// still writing one. With no folder there is nothing to lock or to sweep.
-func lockCertsDir() (unlock func(), err error) {
-	d, err := os.Open(version.CertsDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return func() {}, nil
-	}
+// lockWait bounds how long an apply waits for another. An apply is a few small
+// file writes; the margin is for a slow disk, because an upgrade that times out
+// here skips its reload. lockPoll is how often a waiting apply retries.
+var (
+	lockWait = time.Minute
+	lockPoll = 50 * time.Millisecond
+)
+
+// lock takes the exclusive flock that keeps one apply from sweeping the temp
+// file another is writing. The file is root-only, so no other user can hold it.
+func lock(ctx context.Context) (unlock func(), err error) {
+	f, err := os.OpenFile(version.RegistryLockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open the registry lock: %w", err)
 	}
-	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX); err != nil {
-		_ = d.Close()
-		return nil, fmt.Errorf("lock %s: %w", version.CertsDir, err)
+	ctx, cancel := context.WithTimeout(ctx, lockWait)
+	defer cancel()
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil // closing releases the flock
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			select {
+			case <-time.After(lockPoll):
+				continue
+			case <-ctx.Done():
+				err = fmt.Errorf("another registry apply still holds it: %w", ctx.Err())
+			}
+		}
+		_ = f.Close()
+		return nil, fmt.Errorf("take the registry lock %s: %w", version.RegistryLockPath, err)
 	}
-	return func() { _ = d.Close() }, nil // closing releases the flock
 }
 
 // SyncDir is the folder sync of the drop-in write, a var so tests here and in
@@ -472,7 +490,7 @@ func writeConfd() (bool, error) {
 // drop-in when keep is empty. It identifies stratum files by the generated header,
 // so hand-authored certs.d entries are never touched. It also removes the temp
 // files interrupted writes left, in kept folders too; the caller holds
-// lockCertsDir. Returns whether the conf.d drop-in was removed (→ restart).
+// the apply lock. Returns whether the conf.d drop-in was removed (→ restart).
 func prune(keep map[string]bool) (confdRemoved bool, err error) {
 	if _, err := atomicfile.RemoveLeftovers(version.ContainerdConfD); err != nil {
 		return false, err

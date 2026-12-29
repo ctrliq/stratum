@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -230,9 +231,12 @@ func redirect(t *testing.T) (certsDir, confd, regYaml string) {
 	certsDir = filepath.Join(root, "certs.d")
 	confd = filepath.Join(root, "conf.d", "stratum-registry.toml")
 	regYaml = filepath.Join(root, "registries.yaml")
-	oc, od, or := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig
+	oc, od, or, ol := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath
 	version.CertsDir, version.ContainerdConfD, version.RegistriesConfig = certsDir, confd, regYaml
-	t.Cleanup(func() { version.CertsDir, version.ContainerdConfD, version.RegistriesConfig = oc, od, or })
+	version.RegistryLockPath = filepath.Join(root, "registry.lock")
+	t.Cleanup(func() {
+		version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath = oc, od, or, ol
+	})
 	return
 }
 
@@ -911,20 +915,26 @@ func TestApplyRemovesLeftoverTempFiles(t *testing.T) {
 	}
 }
 
+// holdLock takes the apply lock the way another apply would.
+func holdLock(t *testing.T) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(version.RegistryLockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 // A second apply must not sweep the temp file the first is still writing.
 func TestApplyWaitsForAnotherApplyBeforeSweeping(t *testing.T) {
 	certsDir, _, regYaml := redirect(t)
 	plant(t, regYaml, "mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n")
 	tmp := plant(t, filepath.Join(certsDir, "docker.io", ".hosts.toml.tmp-1"), "in flight")
-	// Another apply, standing in as the holder of its lock.
-	held, err := os.Open(certsDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
-	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
+	held := holdLock(t)
 
 	done := make(chan error, 1)
 	go func() {
@@ -945,5 +955,48 @@ func TestApplyWaitsForAnotherApplyBeforeSweeping(t *testing.T) {
 	}
 	if exists(t, tmp) {
 		t.Error("the leftover is still there after the lock was free")
+	}
+}
+
+// A stuck apply must not hang node starts and upgrades behind it, and the lock
+// covers a node with no certs.d yet.
+func TestApplyGivesUpOnAHeldLock(t *testing.T) {
+	_, confd, _ := redirect(t)
+	plant(t, confd, generatedMarker)
+	old := lockWait
+	t.Cleanup(func() { lockWait = old })
+	lockWait = 100 * time.Millisecond
+	holdLock(t)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := Apply()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), version.RegistryLockPath) {
+			t.Errorf("Apply = %v, want a deadline error naming %s", err, version.RegistryLockPath)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Apply is still waiting for the lock")
+	}
+	if !exists(t, confd) {
+		t.Error("the drop-in was removed without the lock")
+	}
+}
+
+// A lock that another user can open is one they can hold.
+func TestApplyLockFileIsRootOnly(t *testing.T) {
+	redirect(t)
+	if _, err := Apply(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(version.RegistryLockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("lock mode = %v, want 0600", fi.Mode().Perm())
 	}
 }

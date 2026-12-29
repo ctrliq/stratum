@@ -132,8 +132,10 @@ var (
 	NodeUpgradeLockPath string
 	// RuntimeHandlersLockPath serialises reads and writes of the node's runtime handlers.
 	RuntimeHandlersLockPath string
-	PKIDir                  string
-	KubeconfigDir           string
+	// RegistryLockPath serialises applies of the registry configuration.
+	RegistryLockPath string
+	PKIDir           string
+	KubeconfigDir    string
 	// UpgradeStageDir is where an operator stages upgrade binaries. A cluster
 	// upgrade started through MCP runs only a binary staged here.
 	UpgradeStageDir string
@@ -292,6 +294,7 @@ func SetRoots(dataDir, confDir, runDir string) {
 	StartLockPath = RunDir + "-start.lock"
 	NodeUpgradeLockPath = RunDir + "-upgrade.lock"
 	RuntimeHandlersLockPath = RunDir + "-runtime-handlers.lock"
+	RegistryLockPath = RunDir + "-registry.lock"
 
 	PKIDir = filepath.Join(DataDir, "pki")
 	KubeconfigDir = filepath.Join(DataDir, "kubeconfig")

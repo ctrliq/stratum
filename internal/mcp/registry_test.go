@@ -8,7 +8,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/registry"
@@ -34,8 +36,11 @@ func redirectRegistryPaths(t *testing.T) (certsDir, regYaml string) {
 	root := t.TempDir()
 	certsDir = filepath.Join(root, "certs.d")
 	regYaml = filepath.Join(root, "registries.yaml")
-	oc, od, or := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig
-	t.Cleanup(func() { version.CertsDir, version.ContainerdConfD, version.RegistriesConfig = oc, od, or })
+	oc, od, or, ol := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath
+	t.Cleanup(func() {
+		version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath = oc, od, or, ol
+	})
+	version.RegistryLockPath = filepath.Join(root, "registry.lock")
 	version.CertsDir = certsDir
 	version.ContainerdConfD = filepath.Join(root, "conf.d", "stratum-registry.toml")
 	version.RegistriesConfig = regYaml
@@ -233,5 +238,35 @@ func TestRegistryApplyNamesTheRestartWhenTheDropinSyncFails(t *testing.T) {
 	_, _, err := RegistryApplyHandler()(context.Background(), nil, RegistryApplyIn{})
 	if !errors.Is(err, atomicfile.ErrNotDurable) || !strings.Contains(err.Error(), "stratum runtime restart") {
 		t.Errorf("registry_apply = %v, want ErrNotDurable naming the restart to run", err)
+	}
+}
+
+// A cancelled request must not stay queued behind another apply.
+func TestRegistryApplyStopsWaitingWhenCancelled(t *testing.T) {
+	fakeStratumHost(t)
+	redirectRegistryPaths(t)
+	held, err := os.OpenFile(version.RegistryLockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := RegistryApplyHandler()(ctx, nil, RegistryApplyIn{})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("registry_apply = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("registry_apply is still waiting for the lock")
 	}
 }
