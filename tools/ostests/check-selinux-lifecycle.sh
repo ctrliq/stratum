@@ -100,7 +100,8 @@ recheck() {
   for h in "${CONTROLLERS[@]}"; do
     left=$((end - SECONDS))
     ((left > 0)) || break # --timeout=0s would not be a limit
-    if on "$h" "$K -n kube-system rollout status deploy/coredns --timeout=${left}s" >/dev/null 2>&1; then rolled=1; break; fi
+    # --timeout does not end a request the API server never answers; bounded does
+    if bounded $((left + 10)) on "$h" "$K -n kube-system rollout status deploy/coredns --timeout=${left}s" >/dev/null 2>&1; then rolled=1; break; fi
   done
   [[ $rolled ]] || { bounded 1500 "$CHECK" || true; die "CoreDNS did not become available again after $1"; }
   log "check-selinux.sh after $1"

@@ -432,7 +432,7 @@ rechecked() {
       n=$((n + 1))
       return "${attempts[n - 1]#*:}"
     }
-    bounded() { echo "deadline $1"; shift; "$@"; }
+    bounded() { [[ $2 == on ]] || echo "deadline $1"; shift; "$@"; }
     log() { echo "log: $*"; }
     die() { echo "die: $*"; exit 1; }
     checker() { echo "check ran"; return "$verdict"; }
@@ -479,17 +479,18 @@ rc=0; out=$(rechecked 1 all:0) || rc=$?
 [[ $rc == 1 && $out == *$'\n'"die: the SELinux check failed after the step" ]] || fail "a failing check: status $rc: $out"
 
 # A check that hangs is killed with everything it started, both a plain command
-# and one in a process group of its own, as a diagnostic dump is.
+# and one in a process group of its own, as a diagnostic dump is. So is a
+# rollout wait that never returns.
 cat >"$TEST_TMP/hang" <<'HANG'
 #!/usr/bin/env bash
 source tools/ostests/selinux-lib.sh
 hang() { sh -c 'echo $$ >>"$0"; exec sleep 60' "$PIDS"; }
-if [[ $HANG == dump ]]; then { bounded 90 hang; } | cat; else hang; fi
+case $HANG in dump) { bounded 90 hang; } | cat ;; plain) hang ;; esac
 HANG
 chmod +x "$TEST_TMP/hang"
-for mode in plain dump; do
+for mode in plain dump rollout; do
   : >"$TEST_TMP/pids"
-  rc=0
+  rc=0 start=$SECONDS
   out=$(
     eval "$(sed -n '/^recheck() {/,/^}/p' tools/ostests/check-selinux-lifecycle.sh)"
     source tools/ostests/selinux-lib.sh
@@ -497,7 +498,11 @@ for mode in plain dump; do
     # shellcheck disable=SC2329,SC2034  # the eval'd recheck uses these
     {
       CONTROLLERS=(c1) K=kubectl CHECK=$TEST_TMP/hang
-      on() { [[ $2 != *"rollout status"* ]]; }
+      on() {
+        [[ $2 == *"rollout status"* ]] || return 0
+        [[ $HANG != rollout ]] || sh -c 'echo $$ >>"$0"; exec sleep 60' "$PIDS"
+        return 1
+      }
       bounded() { shift; real_bounded 2 "$@"; }
       die() { echo "die: $*"; exit 1; }
     }
@@ -506,6 +511,7 @@ for mode in plain dump; do
     recheck "the step"
   ) || rc=$?
   [[ $rc == 1 && $out == "$died" ]] || fail "a hung check ($mode): status $rc: $out"
+  ((SECONDS - start < 30)) || fail "a hung check ($mode) was not killed at its deadline"
   [[ -s $TEST_TMP/pids ]] || fail "the hung check ($mode) never started"
   # a dump's group is killed a moment after recheck returns
   for ((i = 0; i < 20; i++)); do kill -0 "$(<"$TEST_TMP/pids")" 2>/dev/null || break; sleep 0.1; done
