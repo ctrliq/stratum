@@ -423,8 +423,8 @@ Fix the cause, then run `sudo /usr/local/bin/stratum rollback` again. Keep the
 
 ### Before you roll back
 
-Roll back control planes one at a time. A rollback that changes a control-plane
-manifest stops that node's etcd, for about a minute on the node holding the VIP.
+Roll back control planes one at a time. A rollback that changes etcd's manifest
+stops that node's etcd and API server while it restores them.
 Start only while every other etcd member is healthy, and wait for the node to be
 Ready before you go on to the next:
 

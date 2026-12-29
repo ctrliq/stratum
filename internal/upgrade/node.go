@@ -1425,10 +1425,12 @@ func restoreManifests(w io.Writer, items []backupItem, replacing replaced) (fail
 	if serr := stopUnit("kubelet", kubeletStopTimeout); serr != nil {
 		return notStopped(serr), nil
 	}
-	// The reverse of start order: the API server goes before its etcd.
+	// The reverse of start order: the API server goes before its etcd. It goes
+	// even unchanged: left running without an etcd, it holds the new kubelet's
+	// first requests open, and kubelet starts no restored etcd meanwhile.
 	var names []string
 	for _, name := range slices.Backward(staticpod.Names) {
-		if replacing[name] {
+		if replacing[name] || name == "kube-apiserver" && replacing["etcd"] {
 			names = append(names, name)
 		}
 	}

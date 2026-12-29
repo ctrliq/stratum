@@ -46,8 +46,12 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 		}{
 			{name: "upgraded", etcd: "new etcd", apiserver: "new api",
 				wantStopped: []string{"kube-apiserver", "etcd"}},
-			{name: "resumed with the apiserver already restored", etcd: "new etcd", apiserver: "old api",
-				wantStopped: []string{"etcd"}},
+			// Left running without its etcd, the API server would hold the restarted
+			// kubelet's requests open, so it goes too, changed or not.
+			{name: "only etcd is replaced", etcd: "new etcd", apiserver: "old api",
+				wantStopped: []string{"kube-apiserver", "etcd"}},
+			{name: "resumed with etcd already restored", etcd: "old etcd", apiserver: "new api",
+				wantStopped: []string{"kube-apiserver"}},
 			{name: "resumed with etcd left without a manifest", apiserver: "new api",
 				wantStopped: []string{"kube-apiserver", "etcd"}},
 			{name: "a pod does not stop", etcd: "new etcd", apiserver: "new api", podErr: errors.New("still running"),
