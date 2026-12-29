@@ -1026,15 +1026,18 @@ instance type from a control plane with `stratum kubectl label node`. On a
 worker that saved one, restart it after the upgrade with `--node-label` giving
 the labels it should keep, or with `--clear-node-labels`.
 
-### Cilium policies with an invalid endPort
+### Cilium policies that v1.20.6 rejects
 
 This applies when you upgrade from a build whose Cilium is older than v1.20.6.
 `stratum version --components` prints a build's Cilium version. Cilium v1.20.6
 rejects a `CiliumNetworkPolicy` or `CiliumClusterwideNetworkPolicy` when any
-rule in it has one of these:
+rule in it has one of these forms:
 
-- a reversed range, where `endPort` is lower than `port`
-- an `endPort` beside a named port, such as `port: http`
+- **`endPort`:** the `endPort` is lower than `port`, or sits beside a named port,
+  such as `port: http`.
+- **`ICMP type`:** the `type` is a number in quotes, such as `type: "8"`, a number
+  above 255, or a negative number.
+- **`CIDR`:** a CIDR is not written in standard form.
 
 !!! warning "A rejected policy stops being enforced, and the upgrade can still succeed"
     Cilium drops the whole policy, including its valid rules, its egress rules
@@ -1043,16 +1046,21 @@ rule in it has one of these:
     a single-node test it exited 0, and afterwards every port probed to or from
     the affected workloads was open unless another policy blocked it.
 
-Before you upgrade, list the policies to fix. The command needs `jq`, and
-permission to list both kinds across the cluster. It prints nothing when there
-are none. If it prints an error, the check did not run, even if it exits 0:
+Before you upgrade, list the policies to fix with this pre-upgrade command. It
+needs `jq`, and permission to list both kinds across the cluster. Each line ends
+with `endPort`, `ICMP type` or `CIDR`, for the forms above. It prints
+nothing when it finds none. If it prints an error, the check did not run, even if
+it exits 0:
 
 ```console
-$ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | select(any(.. | objects | select((.endPort? // 0) > 0); (.port|tostring|test("^[0-9]+$")|not) or ((.port|tonumber) > .endPort))) | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)"'
+$ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)" as $p | [.. | objects | (.toPorts[]?.ports[]? | select((.endPort // 0) > 0 and ((.port|tostring|test("^[0-9]+$")|not) or ((.port|tonumber) > .endPort))) | "endPort"), (.icmps[]?.fields[]?.type | select(if type == "string" then test("^[0-9]+$") else . < 0 or . > 255 end) | "ICMP type"), ((.fromCIDR[]?, .toCIDR[]?, ((.fromCIDRSet[]?, .toCIDRSet[]?) | .cidr, .except[]?)) | strings | select(test("(^|[.:])0[0-9]+\\.|\\.0[0-9]|/0[0-9]|[0-9a-fA-F]{5}")) | "CIDR")] | unique[] | "\($p): \(.)"'
 ```
 
 Cilium reads a port with a leading zero as octal (`0100` is 64), but this command
 reads it as decimal, so check any such port by hand before you change it.
+
+The command finds every form we know of, not every possible one. That is why the
+check after the upgrade still matters.
 
 Next, follow
 [Check for rejected policies](#check-for-rejected-policies). When Cilium has
@@ -1069,9 +1077,8 @@ You need it before any later rollout of pods that use a port name: see
 [Later rollouts of pods that use a port name](#later-rollouts-of-pods-that-use-a-port-name).
 
 Fix each listed policy in the manifest or chart it comes from. Change only the
-entries where `endPort` is lower than `port` or sits beside a named port. Leave
-every other port and rule as it is, with one exception: before you change a named
-port under `ingress` or `ingressDeny`, read
+entries that match a row below. Leave everything else in the policy as it is, with
+one exception: before you change a named port under `ingress` or `ingressDeny`, read
 [A named port shared with a deny](#a-named-port-shared-with-a-deny).
 
 | Entry to change | Fix | Effect, compared with Cilium v1.20.5 |
@@ -1080,13 +1087,50 @@ port under `ingress` or `ingressDeny`, read
 | Named port under `egress` or `egressDeny` | Keep the name and omit `endPort`. | Same access |
 | Named port under `ingress` | Keep the name and omit `endPort`. | Narrower: only the named port stays open. If a deny uses the same name, this can shrink that deny too: see [A named port shared with a deny](#a-named-port-shared-with-a-deny) first. |
 | Named port under `ingressDeny` | Only if no other `ingress` or `ingressDeny` entry on the same pods uses the name: keep the name and omit `endPort`. If the lowest number any selected pod gives the name is below `endPort`, also add an entry to the same rule with that number as `port`, the old `endPort` and the same `protocol`, if one is set. Make both changes in one edit. | Same or broader block. This can block traffic that worked before, including UDP if you omitted `protocol`. Test required connections before upgrading. Without the added entry, the rest of the range opens. |
+| ICMP `type` as a number in quotes | Remove the quotes. | Same access |
+| ICMP `type` above 255 | See [ICMP types above 255](#icmp-types-above-255). Two obvious edits open traffic. | Same access, for the edits given there |
+| Negative ICMP `type` | Write `0` and keep `family` as it is. | Same access: both match **all** ICMP types of that `family`, or of IPv4 if it is not set. |
+| A CIDR that is not in standard form | In one edit, write every CIDR in the policy in standard form, without extra zeros, such as `10.0.0.0/8`. Do this before, or together with, any other change to the policy. Change nothing else for this fix. | Same access, for a policy Cilium accepts today. For one it already rejected, this can change what is enforced: see [Check for rejected policies](#check-for-rejected-policies). |
 
-Single-node tests covered all four fixes. The ingress deny test included the
+Single-node tests covered all four `endPort` fixes. The ingress deny test included the
 numeric entry. Skipping it when the lowest port is at or above `endPort` was not
 tested. They tested an `endPort` lower than `port` under `ingress` only. These
 fixes were not tested on versions before v1.20.5. For a port name shared with a
 deny, Cilium v1.20.3 and v1.20.4 were compared on the policy engine only, not on
 a cluster.
+
+On two arm64 nodes, the ICMP fixes kept ping and TCP access the same for `ingress`
+rules. Under `ingressDeny`, only the `{}` fix was tested there. These were checked
+on the v1.20.5 and v1.20.6 policy engines, but not on a cluster:
+
+- deleting one type from a rule that has others
+- changing a negative type to `0` under a deny
+- ICMPv6
+- the CIDR fix
+
+#### ICMP types above 255
+
+Cilium v1.20.5 accepts an ICMP `type` above 255, but it matches no ICMP traffic. To
+keep the same access:
+
+- If the rule's `icmps` also has a type of 255 or lower, delete only the types
+  above 255. Delete any `icmps` entry that has no types left.
+- Otherwise, replace the whole rule with `{}`. This works under `ingress`,
+  `ingressDeny`, `egress` and `egressDeny`.
+
+Other edits change access:
+
+- **Deleting only the `icmps` lines:** an `ingress` or `egress` rule then allows
+  every port for its peers. An `ingressDeny` or `egressDeny` rule blocks all their
+  traffic.
+- **Deleting the policy's only rule for a direction:** if no other policy covers
+  that direction, it is then open to everyone.
+
+If you write the type you meant instead, the rule starts to allow or deny that
+type.
+
+Under `egress` and `egressDeny`, `{}` was checked on the policy engines only, not
+with cluster traffic.
 
 #### Check for rejected policies
 
@@ -1100,16 +1144,22 @@ restore the policy or hold the upgrade. Use these steps instead:
 
     ```console
     $ kubectl -n kube-system get deploy cilium-operator
+    $ kubectl -n kube-system get pod -l io.cilium/app=operator
     ```
 
-    `1/1` under `READY` is a pass, and is normal on Stratum. If it shows `0/0` or
-    `0/1`, stop: get the operator ready before you go on.
+    `1/1` under `READY` is a pass, and is normal on Stratum. If the first command
+    shows `0/0` or `0/1`, stop: get the operator ready before you go on. From the
+    second, note the pod's name and its `RESTARTS` count.
 
-2. With the operator ready, wait at least a minute. Then list the policies that
-   Cilium rejected, with the reasons. Wait again after every policy edit, operator
-   restart or upgrade. Until the operator checks the latest version of a policy,
-   its old result stays, and that can look the same as a pass. A minute is a
-   margin, not a guarantee.
+2. With the operator ready, wait at least a minute. Then run both commands in
+   step 1 again. If the operator is not still `1/1`, or its pod name or `RESTARTS`
+   count has changed, start again from step 1. Otherwise, list the policies that
+   Cilium rejected, with the reasons.
+
+    Wait again after every policy edit, operator restart or upgrade. Until the
+    operator checks the latest version of a policy, its old result stays, and that
+    can look the same as a pass. A minute was enough in testing, but it is not a
+    guarantee. It may be too short when Cilium rejects thousands of policies.
 
     The command needs `jq`, and leaves out the `authentication` message. It prints
     nothing when it finds no rejected policies. If it prints an error, the check
@@ -1149,15 +1199,17 @@ restore the policy or hold the upgrade. Use these steps instead:
       denied, so restore the accepted revision promptly.
     - **Every agent 0:** nothing from the policy is enforced. Restore an accepted
       revision if you have one. Otherwise correct the policy or delete it.
+      If the pre-upgrade command listed it with `CIDR`, fix that in the same edit.
 
 4. Repeat steps 1 and 2, including the wait, until step 2 prints nothing.
 
 Before the upgrade, these steps do not show what Cilium v1.20.6 will reject. Run
-the `endPort` command for that, and treat the policies it lists the same whether
+the pre-upgrade command for that, and treat the policies it lists the same whether
 or not they use `authentication`.
 
-An `authentication` rule does not let its traffic through. In testing, Cilium
-dropped the ingress traffic that such a rule should allow.
+An `authentication` rule with `mode: required` does not let its traffic through: in
+testing, Cilium dropped the ingress traffic that such a rule should allow. A rule
+with `mode: disabled` lets its traffic pass.
 
 These steps were tested on arm64 with Cilium v1.20.5 and v1.20.6. They were not
 tested on amd64, with HA control planes, with egress traffic, or with a rejected
@@ -1173,7 +1225,7 @@ When any of those entries has an `endPort` and any of them is under
 `ingressDeny`, follow the steps below for that name. Do not use the `ingressDeny`
 row in the table: its single edit is only for a name that no other entry shares.
 
-The `endPort` command does not list valid entries. Search all your
+The pre-upgrade command does not list valid entries. Search all your
 `CiliumNetworkPolicy` and `CiliumClusterwideNetworkPolicy` objects for
 `ingressDeny` entries with that name.
 
@@ -1327,13 +1379,13 @@ that rule selects. Use the result for that rule in the comparison and in step 1.
 
 Upgrade only when both of these are true:
 
-- The `endPort` command lists nothing except policies you checked by hand and
-  found valid.
+- The [pre-upgrade command](#cilium-policies-that-v1206-rejects) lists nothing
+  except policies you checked by hand and found valid.
 - In [Check for rejected policies](#check-for-rejected-policies), the
   operator is ready and the command in step 2, run after the wait, prints
   nothing.
 
-You need both. The `endPort` command reads the latest edit, so it can miss a
+You need both. The pre-upgrade command reads the latest edit, so it can miss a
 policy whose older version is still enforced. The upgrade restarts Cilium, which
 drops that older version. If you change a policy, rerun both, and wait again
 before step 2.
@@ -1351,8 +1403,9 @@ Start the wait in step 2 only now: results from the older Cilium stay until the
 new operator checks each policy, and a finished rollout does not show that it has.
 
 A policy that Cilium v1.20.6 rejected shows a reason such as
-`endPort must be greater than or equal to port` or
-`endPort cannot be used with a named port`. Fix the policy, and Cilium enforces
+`endPort must be greater than or equal to port`,
+`endPort cannot be used with a named port` or
+`ICMP type name 8 not valid for family IPv4`. Fix the policy, and Cilium enforces
 it again without a restart.
 
 If you cannot fix it at once, you can roll back. In a single-node test, that

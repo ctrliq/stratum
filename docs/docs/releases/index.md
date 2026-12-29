@@ -408,20 +408,21 @@ install the package for the running kernel. Cilium then installs its rules, and
 the node needs no restart. See
 [Required packages](../installation/index.md#required-packages).
 
-**Check before upgrading:** Cilium v1.20.6 rejects a `CiliumNetworkPolicy` or
-`CiliumClusterwideNetworkPolicy` that has an `endPort` lower than its `port`, or
-an `endPort` beside a named port. The upgrade can still succeed, but Cilium stops
-enforcing the whole policy, its egress and deny rules included. A workload that
+**Check before upgrading:** Cilium v1.20.6 rejects some `CiliumNetworkPolicy` and
+`CiliumClusterwideNetworkPolicy` objects that earlier versions accept: those with
+certain `endPort`, ICMP `type` or CIDR values, such as an `endPort` beside
+a named port, or `type: "8"` in quotes. The upgrade can still succeed, but Cilium
+stops enforcing the whole policy, its egress and deny rules included. A workload that
 no other policy selects can become open to all traffic. Before you upgrade from a
 build with an earlier Cilium, find and resolve any policy whose latest edit Cilium
 already rejected: see
 [Check for rejected policies](../appendices/upgrade-reference.md#check-for-rejected-policies).
 `False` under `VALID` alone does not mean that. Then find and fix the policies
-Cilium v1.20.6 rejects, as the page below describes: removing an `endPort` on its
-own can open traffic that a deny blocked. Rolling back does not restore a policy
+Cilium v1.20.6 rejects, as the page below describes: some obvious edits open
+traffic that was blocked. Rolling back does not restore a policy
 whose latest edit was already rejected. Stratum's own policies are not
 affected. See
-[Cilium policies with an invalid endPort](../appendices/upgrade-reference.md#cilium-policies-with-an-invalid-endport).
+[Cilium policies that v1.20.6 rejects](../appendices/upgrade-reference.md#cilium-policies-that-v1206-rejects).
 
 The Cilium update ships a new Envoy image, so `cilium-envoy` restarts. That briefly
 interrupts allowed HTTP traffic under a Cilium Layer 7 (L7) policy. In one upgrade
