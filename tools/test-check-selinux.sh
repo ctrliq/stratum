@@ -94,6 +94,8 @@ backend_ssh() {
       eval "$cmd" ;;
     *"wait --for=condition=Ready pod -l k8s-app=kube-dns"*) [[ -z ${STUB_DNS_NOT_READY:-} ]] ;;
     *"describe pods -l k8s-app=kube-dns"*) echo "stub describe: coredns-x not Ready" ;;
+    *"logs -l k8s-app=kube-dns"*"--previous"*) echo "stub previous coredns log" ;;
+    *"logs -l k8s-app=kube-dns"*) printf '%s\n' "stub coredns log" "plugin/kubernetes: --token stuvwx.0123456789abcdef" ;;
     *"/sys/fs/selinux/enforce"*) echo Enforcing ;;
     *"awk -v c=containerd "*|*"awk -v c=kubelet "*) echo "${STUB_RUNTIME_DOMAIN:-container_runtime_t}" ;;
     *"awk -v c=etcd "*|*"awk -v c=kube-apiserver "*) echo spc_t ;;
@@ -133,6 +135,9 @@ if out=$(STUB_DNS_NOT_READY=1 run release-1.35); then fail "passed with CoreDNS 
 grep -q 'FAIL CoreDNS never became Ready' <<<"$out" || fail "no CoreDNS failure: $out"
 grep -q 'stub describe: coredns-x not Ready' "$TEST_TMP/diag/coredns.txt" || fail "no pod description in coredns.txt"
 grep -q 'stub journal' "$TEST_TMP/diag/node-node1.txt" || fail "no stratum journal in the node file"
+grep -qx 'stub coredns log' "$TEST_TMP/diag/coredns.txt" || fail "no CoreDNS log in coredns.txt"
+grep -qx 'stub previous coredns log' "$TEST_TMP/diag/coredns.txt" || fail "no previous CoreDNS log in coredns.txt"
+if grep -q 'stuvwx' "$TEST_TMP/diag/coredns.txt"; then fail "a token in the CoreDNS log was not redacted"; fi
 # An unusable diagnostics path must not change the verdict or cut the run short.
 touch "$TEST_TMP/notadir"
 if out=$(STUB_DNS_NOT_READY=1 DIAG_DIR=$TEST_TMP/notadir/d run release-1.35); then fail "passed with CoreDNS never Ready and no diagnostics path"; fi
@@ -279,7 +284,7 @@ rm -rf "$TEST_TMP/diag"; rc=0
 out=$(OUT=$TEST_TMP/out2 DIAG_BUDGET=0 STUB_DNS_NOT_READY=1 run release-1.35) || rc=$?
 [[ $rc == 1 ]] || fail "an expired deadline changed the exit status to $rc: $out"
 grep -q '1 check(s) failed on 2 SELinux node(s)' <<<"$out" || fail "failure summary lost to an expired deadline: $out"
-for report in coredns.txt:4 node-node1.txt:5 node-node2.txt:5; do
+for report in coredns.txt:6 node-node1.txt:5 node-node2.txt:5; do
   skipped=$(grep -c '^skipped: the 0s deadline' "$TEST_TMP/diag/${report%:*}" || true)
   [[ $skipped == "${report#*:}" ]] || fail "${report%:*}: $skipped dumps marked skipped, want ${report#*:}"
 done
@@ -383,9 +388,12 @@ for var in DIAG_BUDGET DIAG_TIMEOUT; do
 done
 
 # the Ready wait itself keeps its own deadline; every dump has the short one
-bare=$(grep -E 'get nodes -o wide|describe pods|get events|get deploy,rs,pods' "$cmds" | grep -vc 'timeout 60 .*--request-timeout=20s' || true)
+bare=$(grep -E 'get nodes -o wide|describe pods|logs -l k8s-app|get events|get deploy,rs,pods' "$cmds" | grep -vc 'timeout 60 .*--request-timeout=20s' || true)
 [[ $bare == 0 ]] || fail "$bare diagnostic kubectl call(s) have no deadline"
 grep -q 'timeout 60 .*describe pods' "$cmds" || fail "the pod description was not asked for"
+logs='logs -l k8s-app=kube-dns --all-containers --prefix --ignore-errors --tail=200'
+grep -qF -- "$logs 2>&1" "$cmds" || fail "the CoreDNS logs were not asked for"
+grep -qF -- "$logs --previous 2>&1" "$cmds" || fail "the previous CoreDNS logs were not asked for"
 # upload-diag.sh, run from a copy of the tree against a fake gcloud. It must
 # exit 0 whatever gcloud does, because teardown is the next step.
 u=$TEST_TMP/upload

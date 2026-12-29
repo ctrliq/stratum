@@ -166,8 +166,8 @@ dump() {
 fresh() { rm -f -- "$1" 2>/dev/null && : >"$1"; }
 
 # coredns_diag: what a CoreDNS wait that timed out needs to be explained after
-# the cluster is gone: where each pod ran, why one is not Ready, and what each
-# node's stratum log and audit log say. Best effort: a dump that fails, an
+# the cluster is gone: where each pod ran, why one is not Ready, what CoreDNS
+# itself logged, and what each node's stratum log and audit log say. Best effort: a dump that fails, an
 # unwritable $DIAG_DIR included, must not stop the checks after it, so the
 # caller runs this under `||` (which suspends set -e inside it) and every
 # write below is guarded as well. Every dump has a deadline of its own, so a
@@ -190,7 +190,10 @@ coredns_diag() {
   # Each report is isolated from the others: one that cannot be opened is
   # skipped, and the rest are still written.
   if fresh "$f"; then
-    for c in "-n kube-system get deploy,rs,pods -o wide" "-n kube-system describe pods -l k8s-app=kube-dns" "-n kube-system get events --sort-by=.lastTimestamp" "get nodes -o wide"; do
+    # --tail: with a selector kubectl shows 10 lines a container. --ignore-errors:
+    # one with no previous run must not end the output for the ones after it.
+    local logs="-n kube-system logs -l k8s-app=kube-dns --all-containers --prefix --ignore-errors --tail=200"
+    for c in "-n kube-system get deploy,rs,pods -o wide" "-n kube-system describe pods -l k8s-app=kube-dns" "$logs" "$logs --previous" "-n kube-system get events --sort-by=.lastTimestamp" "get nodes -o wide"; do
       dump "$f" "kubectl $c" "$cp1" "$kc $c 2>&1"
     done
   else
