@@ -891,7 +891,13 @@ does not print the text recorded on the request. A first join prints this in
 the terminal that runs `stratum up`; after a reboot the worker runs as the
 `stratum` unit, so read it with `journalctl -u stratum`. The worker chooses its
 sentence by a code recorded on the request, so make the checks below before you
-delete a claim or approve a request.
+delete or approve anything.
+
+When its join token sent several requests for this node name, the worker lists
+them all, and any of them may come from another machine. For a request with no
+reason recorded, it says that the operator has not acted on it and that no
+control plane may be running the operator. If the operator is running, a new
+request can get that line for up to a minute, until the operator answers it.
 
 When another host already uses the node name, for example two machines left at
 an image's default hostname:
@@ -952,6 +958,9 @@ On a control plane:
     # /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -subject
     ```
 
+    If the subject shows more than one CN, do not approve. Delete the token and
+    deny the request, as shown at the end of this section.
+
 3. Read which join token sent the request. The API server records it, as
    `system:bootstrap:<token-id>`:
 
@@ -998,6 +1007,10 @@ left, the operator can approve it by itself.
 # /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id> bootstrap-token-<other-token-id>
 ```
 
+If the command fails for any token, delete that token at once. Then list the
+requests and check that none for the name is `Approved`. If one is, see
+[If the wrong request was approved](#if-the-wrong-request-was-approved).
+
 Then deny any that stay pending. On the intended machine, stop the `stratum up`
 that is still waiting, with Ctrl-C or, when it runs as the unit,
 `systemctl stop stratum`. Run `stratum token create` on a control plane, and
@@ -1027,6 +1040,36 @@ Rejoin that machine with a new token. A rebuilt machine whose old Node is still
 registered is held once you approve its request, and takes no new workloads
 until you release it; see
 [A reinstalled worker is held when it rejoins](configuration.md#a-reinstalled-worker-is-held-when-it-rejoins).
+
+#### If the wrong request was approved
+
+An approved request gives its sender a certificate for that node name. The
+certificate cannot be revoked: denying or deleting the request, or deleting the
+token or the Node, does not withdraw it. Unless you have confirmed that the
+intended machine joined with that request, treat the certificate as held by
+another host.
+
+If you control that host:
+
+1. On that host, run `/usr/local/bin/stratum uninstall --yes`, which deletes its
+   certificate and key.
+2. On a control plane, delete the Node if that host registered one. Leave the
+   name claim in place, so that the operator does not approve another request
+   for the name without you:
+
+    ```console
+    # /usr/local/bin/stratum kubectl delete node <node>
+    ```
+
+3. Join the intended machine under a different hostname: stop the `stratum up`
+   that is still waiting, set the hostname, uninstall Stratum, then join with a
+   new token.
+
+If you do not control the host, or its key may have been copied, these steps do
+not end its access. Its certificate keeps working until it expires or a cluster
+CA rotation completes `finalize`, and while its holder can reach the API server
+it can renew the certificate, including under the new CA. Disconnect the host
+from the network, and do not rely on a CA rotation alone.
 
 ## If `stratum up` fails
 
