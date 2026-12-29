@@ -289,6 +289,13 @@ What to do depends on the refusal:
   or `this node's own address`: the address is a node's own, for example the
   host copied from the `--join` URL. Set `spec.vip.address` to the cluster's
   VIP and re-run the join.
+- `a client certificate issued to a join token holds this node's name`: a
+  worker joined under this name, or someone used a join token to ask for its
+  certificate. Whoever has that certificate can act as this node, so the join
+  adds nothing to etcd. See
+  [If a join token holds the node name](#if-a-join-token-holds-the-node-name).
+- `reserve the node name <name>`: the join could not record its name through
+  the join server. Restore API access and re-run the join.
 - `the join command was minted by a stratum release that predates the
   member-add fence grant`: run `sudo /usr/local/bin/stratum token create --control-plane` on
   a controller that runs this release, and re-run the join with the new
@@ -314,6 +321,46 @@ Mint join commands on a controller that runs this release. A join command
 minted by an earlier release carries no VIP. A controller that joins with it
 serves an apiserver certificate without the VIP, unless its own `spec.vip`
 names it.
+
+### If a join token holds the node name
+
+A joining controller reserves its node name in the cluster, so that no join
+token gets a certificate for it. A name stays taken after its Node is deleted;
+see [Reusing a node name](../installation/configuration.md#reusing-a-node-name).
+
+The refusal names the certificate request and the claim that hold the name. If
+no machine of yours ever joined under it, treat the join token as stolen.
+[Delete the token that sent the request](../installation/index.md#if-a-workers-certificate-request-stays-pending)
+and find out who had it. Do not use the name again: nothing you delete in the
+cluster stops a certificate from working, and whoever has it can renew it.
+
+Give the new controller another name when you can: set the hostname with
+`hostnamectl set-hostname <new-name>`, run
+`sudo /usr/local/bin/stratum uninstall --yes`, and join again.
+
+Use the same name only if its certificate was on a machine of yours that you have
+since wiped or uninstalled, such as a worker you turn into a controller. Free
+the name on an existing controller with the commands the refusal prints, and
+re-run the join:
+
+```console
+# /usr/local/bin/stratum kubectl delete csr <csr> --ignore-not-found
+
+# /usr/local/bin/stratum kubectl delete node <name> --ignore-not-found
+
+# /usr/local/bin/stratum kubectl -n kube-system delete configmap <claim> --ignore-not-found
+```
+
+A controller that joined under such a name before Stratum checked for it keeps
+running. The operator logs
+`WARN: node <name> is a control plane, but a client certificate issued to a join token holds its name`
+to `/var/lib/stratum/log/operator.log` on each controller when it starts, and
+does not approve kubelet serving certificate requests under that name. If the
+certificate was on a machine you have since wiped or uninstalled, delete the
+request and the claim as above, but keep the Node, which is now the
+controller's. The claim's `csrName` is the request's name. The operator then
+claims the name for the registered Node. In any other case, remove the
+controller and join it again under another name.
 
 ## If a controller was already running standalone
 

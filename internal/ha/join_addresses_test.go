@@ -25,11 +25,25 @@ import (
 	"github.com/ctrliq/stratum/internal/version"
 )
 
+// joinAddressServer is a join server that answers only the Node list.
 func joinAddressServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
+	return joinServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/nodes" {
+			t.Errorf("unexpected node-address request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		handler(w, r)
+	})
+}
+
+// joinServer is a join server, and the admin credential a join minted for it.
+func joinServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/nodes" || r.Header.Get("Authorization") != "Bearer join-admin" {
-			t.Errorf("unexpected node-address request: %s %s authorization=%q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") != "Bearer join-admin" {
+			t.Errorf("unexpected request: %s %s authorization=%q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

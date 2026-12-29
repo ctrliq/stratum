@@ -53,6 +53,16 @@ refuses rather than letting you find out afterwards.
 
 ### Changes awaiting release
 
+A control plane no longer joins under a node name that a join token's
+certificate holds. The join reserves its name, so a join token cannot take it
+afterwards either, and it stops before it changes etcd when the name is taken.
+The operator also stops approving kubelet serving certificates for the API
+server's names and addresses, unless the node is a control plane whose name no
+join token holds. Every control plane runs its own operator, so this holds once
+all of them are upgraded. A controller that already joined under a worker's old
+name keeps running, with a warning in `operator.log`. See
+[If a join token holds the node name](../cluster-admin/high-availability.md#if-a-join-token-holds-the-node-name).
+
 A worker that is reinstalled and joins again while its old Node is still
 registered is now held. Its certificate request already waited for you to
 approve it; when you do, the operator adds

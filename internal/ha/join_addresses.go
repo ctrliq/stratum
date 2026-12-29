@@ -28,18 +28,33 @@ import (
 // a state to wait through, not a misconfiguration to refuse.
 var controllerAddressPollBudget = 2 * time.Minute
 
-// controllerNodeIPsForJoin reads the existing controllers' addresses through
-// the join server, using the admin credentials the join just generated. The
-// kubeconfig's server already names the proposed VIP, so it must be overridden
-// here: this read must not depend on that VIP being correct or reachable.
-func controllerNodeIPsForJoin(ctx context.Context, server string, primary []string) ([]string, error) {
+// joinServerClient is a client on the join server with the admin credentials
+// the join just generated. The kubeconfig's server already names the proposed
+// VIP, so it must be overridden here: these calls must not depend on that VIP
+// being correct or reachable.
+func joinServerClient(server string) (kubernetes.Interface, error) {
 	cfg, err := k8sutil.AdminRESTConfig()
 	if err != nil {
 		return nil, err
 	}
 	cfg.Host = server
 	cfg.Timeout = 10 * time.Second
-	cs, err := kubernetes.NewForConfig(cfg)
+	return kubernetes.NewForConfig(cfg)
+}
+
+// transientAPIError reports a failure to reach or be served by the API server
+// that a later attempt may not meet.
+func transientAPIError(err error) bool {
+	var ne net.Error
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) ||
+		(errors.As(err, &ne) && ne.Timeout()) || apierrors.IsServiceUnavailable(err) || apierrors.IsTooManyRequests(err)
+}
+
+// controllerNodeIPsForJoin reads the existing controllers' addresses through
+// the join server (joinServerClient).
+func controllerNodeIPsForJoin(ctx context.Context, server string, primary []string) ([]string, error) {
+	cs, err := joinServerClient(server)
 	if err != nil {
 		return nil, err
 	}
@@ -60,10 +75,7 @@ func controllerNodeIPsForJoin(ctx context.Context, server string, primary []stri
 			return controllersAllAdvertised(nodes, primary), nil
 		}
 		last = err
-		var ne net.Error
-		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
-			errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) ||
-			(errors.As(err, &ne) && ne.Timeout()) || apierrors.IsServiceUnavailable(err) || apierrors.IsTooManyRequests(err) {
+		if transientAPIError(err) {
 			return false, nil
 		}
 		return false, err

@@ -504,7 +504,9 @@ shows how to list and inspect the request.
 
 Give the rebuilt machine a new name when you can. To reuse the name, first make
 sure the old node's credential can no longer authenticate. Then list the name
-claims, delete the claim for that name and approve the request by hand:
+claims, delete the claim for that name and approve the request by hand. Never do
+this for a name a control plane uses: the machine you approve could then act as
+that control plane.
 
 ```console
 # /usr/local/bin/stratum kubectl -n kube-system get configmaps -l stratum.ciq.com/node-client-claim=true -o custom-columns=CLAIM:.metadata.name,NODE:.data.nodeName,OWNER:.data.csrName
@@ -517,6 +519,10 @@ claims, delete the claim for that name and approve the request by hand:
 If the old Node is still registered when you approve the request, the operator
 holds the node until you release it; see
 [A reinstalled worker is held when it rejoins](#a-reinstalled-worker-is-held-when-it-rejoins).
+
+A control plane reserves its name when it joins, and does not join under a name
+that a join token's certificate holds; see
+[If a join token holds the node name](../cluster-admin/high-availability.md#if-a-join-token-holds-the-node-name).
 
 When every control plane runs with `spec.operator: false`, nothing approves
 these requests. Check each request and its node name, then approve it by hand
