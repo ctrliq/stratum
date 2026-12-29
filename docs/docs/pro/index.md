@@ -24,5 +24,7 @@ includes.
 ## Get Pro
 
 CIQ support for Stratum comes with a Stratum PRO license; it is not sold
-separately. To get Stratum PRO, see
+separately. To try Stratum PRO, start a free trial in the
+[CIQ Portal](https://portal.ciq.com). The trial belongs to an organization in
+the Portal, so create one first if you have none. To buy Stratum PRO, see
 [ciq.com/products/stratum](https://ciq.com/products/stratum).
