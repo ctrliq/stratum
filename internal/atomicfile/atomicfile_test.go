@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,6 +108,10 @@ func TestAtomicWritesSetTheModeBeforeTheSync(t *testing.T) {
 		return saved(f)
 	}
 	dir := t.TempDir()
+	// The temp file is created at 0600, so this one passes through unchanged.
+	if err := WriteFile(filepath.Join(dir, "secret"), []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := WriteFile(filepath.Join(dir, "unit"), []byte("u"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +130,8 @@ func TestAtomicWritesSetTheModeBeforeTheSync(t *testing.T) {
 	} else if fi.Mode().Perm() != 0o640 {
 		t.Errorf("mode = %v, want 0640", fi.Mode().Perm())
 	}
-	if len(modes) != 2 || modes[0] != 0o644 || modes[1] != 0o640 {
-		t.Errorf("modes at sync time = %v, want [-rw-r--r-- -rw-r-----]", modes)
+	if !slices.Equal(modes, []os.FileMode{0o600, 0o644, 0o640}) {
+		t.Errorf("modes at sync time = %v, want [-rw------- -rw-r--r-- -rw-r-----]", modes)
 	}
 }
 
