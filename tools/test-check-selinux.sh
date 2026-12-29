@@ -407,6 +407,30 @@ grep -q 'timeout 60 .*describe pods' "$cmds" || fail "the pod description was no
 logs='logs -l k8s-app=kube-dns --all-containers --prefix --ignore-errors --tail=200'
 grep -qF -- "$logs 2>&1" "$cmds" || fail "the CoreDNS logs were not asked for"
 grep -qF -- "$logs --previous 2>&1" "$cmds" || fail "the previous CoreDNS logs were not asked for"
+# check-selinux-lifecycle.sh's recheck: with CoreDNS down the check still runs,
+# and the step fails the same way whatever it returns.
+rechecked() { # <rollout status> <check status> -> recheck's output and status
+  # shellcheck disable=SC2329,SC2034  # the eval'd recheck uses these
+  (
+    eval "$(sed -n '/^recheck() {/,/^}/p' tools/ostests/check-selinux-lifecycle.sh)"
+    rollout=$1 verdict=$2
+    kube() { return "$rollout"; }
+    log() { echo "log: $*"; }
+    die() { echo "die: $*"; exit 1; }
+    checker() { echo "check ran"; return "$verdict"; }
+    CHECK=checker
+    recheck "the step"
+  )
+}
+for verdict in 0 1; do
+  rc=0; out=$(rechecked 1 $verdict) || rc=$?
+  [[ $rc == 1 && $out == "check ran"$'\n'"die: CoreDNS did not become available again after the step" ]] \
+    || fail "CoreDNS down, check exits $verdict: status $rc: $out"
+done
+rc=0; out=$(rechecked 0 0) || rc=$?
+[[ $rc == 0 && $out == "log: check-selinux.sh after the step"$'\n'"check ran" ]] || fail "a passing recheck: status $rc: $out"
+rc=0; out=$(rechecked 0 1) || rc=$?
+[[ $rc == 1 && $out == *$'\n'"die: the SELinux check failed after the step" ]] || fail "a failing check: status $rc: $out"
 # upload-diag.sh, run from a copy of the tree against a fake gcloud. It must
 # exit 0 whatever gcloud does, because teardown is the next step.
 u=$TEST_TMP/upload

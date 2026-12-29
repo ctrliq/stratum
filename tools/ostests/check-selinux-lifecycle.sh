@@ -90,9 +90,11 @@ if [[ $mode == Disabled ]]; then
 fi
 log "SELinux $mode on the first controller; ${#CONTROLLERS[@]} controller(s), ${#WORKERS[@]} worker(s)"
 
+# With CoreDNS still down the check runs once, for the diagnostics it collects;
+# the step fails on CoreDNS whatever the check says.
 recheck() {
   kube "-n kube-system rollout status deploy/coredns --timeout=600s" >/dev/null \
-    || die "CoreDNS did not become available again after $1"
+    || { "$CHECK" || true; die "CoreDNS did not become available again after $1"; }
   log "check-selinux.sh after $1"
   "$CHECK" || die "the SELinux check failed after $1"
 }
