@@ -182,6 +182,57 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 	}
 }
 
+// stratum goes back only once the restored node passes its gates: after a
+// failed one, running the rollback again runs this build's rollback.
+func TestRollbackKeepsStratumUntilTheGatesPass(t *testing.T) {
+	const ts = "20260928-100000"
+	for gate, fail := range map[string]func(t *testing.T) (mend func()){
+		"rollback kube-apiserver gate": func(t *testing.T) func() {
+			ready := waitStaticPodReady
+			swap(t, &waitStaticPodReady, func(string, time.Duration) error { return errors.New("not listening") })
+			return func() { waitStaticPodReady = ready }
+		},
+		// As when kubelet dies after its restart.
+		"rollback health gate": func(t *testing.T) func() {
+			active := unitActive
+			swap(t, &unitActive, func(ctx context.Context, name string) bool { return name != "kubelet" && active(ctx, name) })
+			return func() { unitActive = active }
+		},
+	} {
+		t.Run(gate, func(t *testing.T) {
+			rollbackRestartFixture(t, "")
+			swap(t, &rollbackEtcdTarget, func(string) (string, error) { return "", nil })
+			swap(t, &waitHealthzCtx, func(context.Context) error { return nil })
+			swap(t, &stopUnit, func(string, time.Duration) error { return nil })
+			swap(t, &stopStaticContainers, func(context.Context, []string) error { return nil })
+			writeTestFile(t, filepath.Join(version.DataDir, "upgrade", "manifests-bak-"+ts, "kube-apiserver.yaml"), "old api")
+			writeTestFile(t, staticpod.Path("kube-apiserver"), "new api")
+			writeTestFile(t, stratumInstallPath, "new stratum")
+			writeTestFile(t, stratumInstallPath+".bak-"+ts, "old stratum")
+			mend := fail(t)
+
+			err := RollbackNode(io.Discard, RollbackOptions{SoakSec: 1})
+
+			for _, want := range []string{gate, "`stratum` is still the new version", "run `stratum rollback` again"} {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want it to say %q", err, want)
+				}
+			}
+			if got := readTestFile(t, stratumInstallPath); got != "new stratum" {
+				t.Fatalf("stratum = %q after a failed gate, want the new one", got)
+			}
+
+			mend()
+			if err := RollbackNode(io.Discard, RollbackOptions{SoakSec: 1}); err != nil {
+				t.Fatalf("rerun: %v", err)
+			}
+			if got := readTestFile(t, stratumInstallPath); got != "old stratum" {
+				t.Errorf("stratum = %q after the rerun, want it restored", got)
+			}
+		})
+	}
+}
+
 // A rollback killed while it had kubelet stopped leaves a set that may restore
 // no host binary, which the guard refuses with a unit down. It excuses kubelet
 // only where the record and the supervisor both say a rollback stopped it.
@@ -368,6 +419,9 @@ func TestRollbackRefusesWhatItCannotLookUp(t *testing.T) {
 	const ts = "20260928-100000"
 	for path, rollback := range rollbackPaths(ts) {
 		for name, breakIt := range map[string]func(t *testing.T){
+			"the processes the restore replaces": func(t *testing.T) {
+				swap(t, &componentPIDs, func(string) ([]int, error) { return nil, errors.New("no /proc") })
+			},
 			"node state": func(t *testing.T) {
 				writeTestFile(t, filepath.Join(version.K8sConfDir, "node.yaml"), "role: [")
 			},
@@ -392,6 +446,10 @@ func TestRollbackRefusesWhatItCannotLookUp(t *testing.T) {
 
 				err := rollback()
 
+				// That case starts with no manifest.
+				if got, _ := os.ReadFile(staticpod.Path("etcd")); name != "the manifest an earlier rollback kept" && string(got) != "new etcd" {
+					t.Errorf("etcd manifest = %q, want it left in place", got)
+				}
 				if err == nil || *stops != 0 || len(*restarted) != 0 || readTestFile(t, stratumInstallPath) != "new stratum" {
 					t.Errorf("err = %v, etcd stopped %d times, restarted %q, want a refusal that changes nothing",
 						err, *stops, *restarted)

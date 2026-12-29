@@ -391,6 +391,10 @@ This step does not stop your workload containers or the static pods whose
 manifests do not change. The automatic rollback after a failed upgrade works
 the same way.
 
+`stratum rollback` restores the `stratum` binary last, after the restored node
+passes its [health gate](../appendices/upgrade-reference.md#the-node-health-gate).
+The automatic rollback waits for no gate and restores it after the manifests.
+
 ### If a rollback is INCOMPLETE
 
 A rollback that could not restore everything exits with an error such as:
@@ -407,9 +411,19 @@ A `WARN` line above the error gives the cause. If kubelet or a static pod does
 not stop in time, for example, the rollback leaves the manifests as they were
 and starts kubelet again.
 
+`stratum rollback` can also restore everything else and then fail a health
+gate. The error starts with `rollback health gate failed` or
+`rollback <component> gate`. The node then runs the previous host binaries and
+control-plane manifests with the new `stratum` binary, so that the rerun uses
+the same rollback. Until the rerun succeeds, do not restart the `stratum`
+service or reboot: the new `stratum` writes its own manifests again when it
+starts. If that happens, run the rollback again.
+
 After a failed upgrade, the error starts with
 `upgrade failed and rollback was INCOMPLETE`. It can also say that every backup
-was restored but a host process did not come back.
+was restored but a host process did not come back. If it says that the rollback
+did not start, it could not read something it needs and restored nothing: fix
+the cause, then run `stratum rollback`.
 
 Fix the cause, then run `sudo /usr/local/bin/stratum rollback` again. Keep the
 `*.bak-<stamp>` backups: the rerun restores from them.

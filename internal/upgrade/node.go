@@ -1361,8 +1361,8 @@ func (r replaced) wait(name string, mark staticpod.Mark) error {
 	return waitComponentReplace(name, mark, componentGateTimeout)
 }
 
-// splitStratum separates the stratum binary, which restoreStratum puts back
-// once the manifests are.
+// splitStratum separates the stratum binary, which a rollback puts back once
+// the manifests are and, for `stratum rollback`, the node passes its gates.
 func splitStratum(items []backupItem) (rest, stratum []backupItem) {
 	for _, it := range items {
 		if it.dst == stratumInstallPath {
@@ -1374,11 +1374,11 @@ func splitStratum(items []backupItem) (rest, stratum []backupItem) {
 	return rest, stratum
 }
 
-// restoreStratum restores the stratum binary after the manifests, and adds what
-// it did not restore to failed. While the manifests are not back, or a host
-// process did not come back (hostDown), the installed build stays, so that
-// running the rollback again runs this one: it stops the pods it replaces, and
-// continues past a kubelet it stopped itself.
+// restoreStratum is the automatic rollback's restore of the stratum binary,
+// after the manifests; it adds what it did not restore to failed. While the
+// manifests are not back, or a host process did not come back (hostDown), the
+// installed build stays, so that running the rollback again runs this one: it
+// stops the pods it replaces, and continues past a kubelet it stopped itself.
 func restoreStratum(w io.Writer, items []backupItem, failed []string, hostDown bool) []string {
 	if hostDown || slices.Contains(failed, manifestsItem) {
 		for _, it := range items {
@@ -1457,6 +1457,14 @@ type backupItem struct {
 	dst     string
 	dir     bool // bak is a snapshot of the manifest dir, restored through staticpod.RestoreSnapshot
 	profile bool // bak is a profile config backup dir (restoreProfileConfigs); dst unused
+}
+
+// addStoppedEtcd counts etcd as replaced when preparing it for the rollback
+// stopped it and removed its manifest since replacedComponents looked.
+func (r replaced) addStoppedEtcd(bak string) {
+	if bak != "" && !etcdHasManifest() && mayHoldEtcd(bak) {
+		r["etcd"] = true
+	}
 }
 
 // mayHoldEtcd reports whether the manifest backup at dir can have an etcd.yaml:
@@ -1588,7 +1596,15 @@ func backupManifests(ts string) (string, error) {
 // new.
 func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bool, ts string) error {
 	k8sutil.Step(w, "Upgrade FAILED — rolling back the node")
+	hostItems, manifestItems := splitManifests(backups)
+	hostItems, stratumItems := splitStratum(hostItems)
+	var replacing replaced
 	_, err := nodestate.RegisteredNodeName()
+	// Before etcd is touched: a lookup that fails once etcd is stopped would
+	// leave it stopped.
+	if err == nil {
+		replacing, err = replacedComponents(manifestItems)
+	}
 	if err == nil {
 		err = prepareEtcdForRollback(w, manifestBackup(backups), false)
 	}
@@ -1596,8 +1612,7 @@ func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bo
 		return fmt.Errorf("upgrade failed, and its rollback did not start: %v — the node is still on the new version "+
 			"(backups: *.bak-%s): %w", err, ts, cause)
 	}
-	hostItems, manifestItems := splitManifests(backups)
-	hostItems, stratumItems := splitStratum(hostItems)
+	replacing.addStoppedEtcd(manifestBackup(backups))
 	failed := restoreAll(w, hostItems)
 	down := map[string]error{}
 	if hostSwapped {
@@ -1607,12 +1622,7 @@ func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bo
 			}
 		}
 	}
-	if replacing, err := replacedComponents(manifestItems); err != nil {
-		fmt.Fprintf(w, "  WARN: the manifests were not restored: %v\n", err)
-		failed = append(failed, manifestsItem)
-	} else {
-		failed = append(failed, restoreManifests(w, manifestItems, replacing, down)...)
-	}
+	failed = append(failed, restoreManifests(w, manifestItems, replacing, down)...)
 	var notBack []string
 	for _, u := range hostProcs {
 		if err := down[u]; err != nil {
@@ -2646,7 +2656,9 @@ func handOverAndGate(w io.Writer, what string, gate func() error) (bool, error) 
 // restarts the operator, unless handing the node to a supervisor on the
 // restored build already restarted it. Restoring stratum is what makes the rollback stick: manifests
 // re-render from the installed binary's constants on every `stratum up`, so
-// leaving the new binary in place would silently re-do the upgrade.
+// leaving the new binary in place would silently re-do the upgrade. It goes back
+// last, once the restored node passes its gates, so that running the rollback
+// again after a failed gate runs this build's.
 // With EtcdSnapshot set it additionally restores etcd (single-CP only).
 func RollbackNode(w io.Writer, o RollbackOptions) error {
 	return RollbackNodeContext(context.Background(), w, o)
@@ -2780,10 +2792,8 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 	if err := prepareEtcdForRollback(w, manifestBackup(items), o.DryRun); err != nil {
 		return fmt.Errorf("stratum rollback: %w", err)
 	}
-	// That may have stopped etcd and removed its manifest since the look above,
-	// which makes it a pod the restore replaces.
-	if bak := manifestBackup(items); !o.DryRun && bak != "" && !etcdHasManifest() && mayHoldEtcd(bak) {
-		replacing["etcd"] = true
+	if !o.DryRun {
+		replacing.addStoppedEtcd(manifestBackup(items))
 	}
 	// Set once the restored node passes its gate; see the restart's comment.
 	operatorPending := false
@@ -2844,7 +2854,11 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 				restartErrs = append(restartErrs, fmt.Errorf("%s: %w", u, err))
 			}
 		}
-		failed = restoreStratum(w, stratumItems, failed, len(restartErrs) > 0)
+		if len(failed) > 0 || len(restartErrs) > 0 {
+			for _, it := range stratumItems {
+				failed = append(failed, it.name)
+			}
+		}
 		if err := settleStoppedEtcdManifest(); err != nil {
 			fmt.Fprintf(w, "  WARN: %v\n", err)
 		}
@@ -2870,18 +2884,29 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 		if isCP && st != nil {
 			gated = cpComponents(st)
 		}
+		// stratum goes back only once these gates pass: until then, running the
+		// rollback again has to run this build's.
+		kept := ""
+		if len(stratumItems) > 0 {
+			kept = fmt.Sprintf("\n`stratum` is still the new version: fix the cause, then run `stratum rollback` again. "+
+				"Do not restart stratum or reboot first, which starts the new release again (backups: *.bak-%s)", ts)
+		}
 		for _, name := range replacing.gateOrder(gated) {
 			if err := replacing.wait(name, mark); err != nil {
-				return fmt.Errorf("rollback %s gate: %w", name, err)
+				return fmt.Errorf("rollback %s gate: %w%s", name, err, kept)
 			}
 			if err := gateComponent(name); err != nil {
-				return fmt.Errorf("rollback %s gate: %w", name, err)
+				return fmt.Errorf("rollback %s gate: %w%s", name, err, kept)
 			}
 		}
 		k8sutil.Step(w, fmt.Sprintf("Soak %ds, then node health gate", o.SoakSec))
 		time.Sleep(time.Duration(o.SoakSec) * time.Second)
 		if err := waitNodeGate(isCP, nodeName(st), rollbackGateWindow); err != nil {
-			return fmt.Errorf("rollback health gate failed: %w", err)
+			return fmt.Errorf("rollback health gate failed: %w%s", err, kept)
+		}
+		if left := restoreAll(w, stratumItems); len(left) > 0 {
+			return fmt.Errorf("rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)",
+				strings.Join(left, ", "), ts)
 		}
 		// Operator restart last, matching UpgradeNode: the disruptive re-exec
 		// of the (just restored) stratum binary happens on a proven-healthy
