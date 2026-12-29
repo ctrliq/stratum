@@ -209,17 +209,18 @@ var (
 // runningSupervisorArgv reads the supervisor's argv and working directory from
 // /proc.
 func runningSupervisorArgv() ([]string, string, error) {
-	cur, err := runningSupervisor()
+	pid, err := supervisorPID()
 	if err != nil {
 		return nil, "", err
 	}
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", cur.PID))
+	// %v: a process that has gone is not a missing socket to a dry run.
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("read the supervisor's command line: %v", err)
 	}
-	cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", cur.PID))
+	cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid))
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("read the supervisor's working directory: %v", err)
 	}
 	return strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00"), cwd, nil
 }
@@ -1456,6 +1457,13 @@ type backupItem struct {
 	dst     string
 	dir     bool // bak is a snapshot of the manifest dir, restored through staticpod.RestoreSnapshot
 	profile bool // bak is a profile config backup dir (restoreProfileConfigs); dst unused
+}
+
+// mayHoldEtcd reports whether the manifest backup at dir can have an etcd.yaml:
+// only "not found" says it has none.
+func mayHoldEtcd(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "etcd.yaml"))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // restoresStratum reports whether items put back the stratum binary.
@@ -2752,7 +2760,7 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 	// Before the first restore, as the backups are: putting back a stratum
 	// that refuses this node's config leaves it unable to start.
 	if isCP && restoresStratum(items) {
-		if err := rollbackConfigKeys(st, ts); err != nil {
+		if err := rollbackConfigKeys(st, ts, o.DryRun); err != nil {
 			return fmt.Errorf("stratum rollback: %w; nothing was changed", err)
 		}
 	}
@@ -2774,10 +2782,8 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 	}
 	// That may have stopped etcd and removed its manifest since the look above,
 	// which makes it a pod the restore replaces.
-	if bak := manifestBackup(items); !o.DryRun && bak != "" && !etcdHasManifest() {
-		if _, err := os.Stat(filepath.Join(bak, "etcd.yaml")); err == nil {
-			replacing["etcd"] = true
-		}
+	if bak := manifestBackup(items); !o.DryRun && bak != "" && !etcdHasManifest() && mayHoldEtcd(bak) {
+		replacing["etcd"] = true
 	}
 	// Set once the restored node passes its gate; see the restart's comment.
 	operatorPending := false

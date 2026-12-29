@@ -31,7 +31,6 @@ func StopStaticContainers(ctx context.Context, node string, names []string) erro
 	defer conn.Close()
 	cri := runtimeapi.NewRuntimeServiceClient(conn)
 	seen := map[string]time.Time{} // created container id -> when first listed
-	var refused error
 	for {
 		running, err := runningStaticContainers(ctx, cri, node, names)
 		if err != nil || len(running) == 0 {
@@ -40,6 +39,7 @@ func StopStaticContainers(ctx context.Context, node string, names []string) erro
 		// One at a time, listing again in between: nothing later is stopped
 		// while an earlier one could still start.
 		c := running[0]
+		var refused error
 		// A created container's process may already run, containerd saying so
 		// only after it starts it, and StopContainer ignores one. Removing one
 		// that has started kills it at once, so a start is given time to

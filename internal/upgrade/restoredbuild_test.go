@@ -3,9 +3,11 @@ package upgrade
 import (
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ctrliq/stratum/internal/cluster"
@@ -224,7 +226,7 @@ func TestRollbackIgnoresTheRecordWithoutAConfigKey(t *testing.T) {
 	if err := RollbackNode(io.Discard, RollbackOptions{DryRun: true}); err != nil {
 		t.Errorf("rollback of a config without the key, onto an older build: %v", err)
 	}
-	if err := rollbackConfigKeys(&nodestate.NodeState{Role: "worker"}, resumeTS); err != nil {
+	if err := rollbackConfigKeys(&nodestate.NodeState{Role: "worker"}, resumeTS, false); err != nil {
 		t.Errorf("a worker is refused: %v", err)
 	}
 }
@@ -402,7 +404,40 @@ func TestRollbackAllowsAMissingConfig(t *testing.T) {
 	if err := os.Remove(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := rollbackConfigKeys(&nodestate.NodeState{Role: "controller"}, resumeTS); err != nil {
+	if err := rollbackConfigKeys(&nodestate.NodeState{Role: "controller"}, resumeTS, false); err != nil {
 		t.Errorf("err = %v, want a missing --config let through", err)
+	}
+}
+
+// A supervisor that cannot be read is not one that is not there, and only a
+// dry run may go on without one.
+func TestRollbackConfigKeysWithoutTheSupervisor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		dryRun  bool
+		refused bool
+	}{
+		"rollback, no socket":          {err: syscall.ENOENT, refused: true},
+		"rollback, connection refused": {err: syscall.ECONNREFUSED, refused: true},
+		"rollback, lookup failed":      {err: errors.New("lookup failed"), refused: true},
+		"dry run, no socket":           {err: syscall.ENOENT, dryRun: true},
+		"dry run, connection refused":  {err: syscall.ECONNREFUSED, dryRun: true},
+		"dry run, lookup failed":       {err: errors.New("lookup failed"), dryRun: true, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rollbackWithConfig(t, "spec: {}\n")
+			swap(t, &supervisorArgv, func() ([]string, string, error) {
+				return nil, "", &net.OpError{Op: "dial", Err: tc.err}
+			})
+			// A second probe that fails too must not read as "no supervisor".
+			swap(t, &supervisorRunning, func() bool { return false })
+			err := rollbackConfigKeys(&nodestate.NodeState{Role: "controller"}, resumeTS, tc.dryRun)
+			if tc.refused != (err != nil) {
+				t.Fatalf("err = %v, want refused = %v", err, tc.refused)
+			}
+			if err != nil && !strings.Contains(err.Error(), "run `stratum rollback` again") {
+				t.Errorf("err = %v, want it to say what to do next", err)
+			}
+		})
 	}
 }

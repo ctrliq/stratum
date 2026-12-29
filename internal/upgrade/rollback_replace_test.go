@@ -346,6 +346,22 @@ func TestRollbackStopsTheAPIServerOfAnEtcdItStopped(t *testing.T) {
 	}
 }
 
+// A backed-up etcd manifest that cannot be looked at is not one that is absent.
+func TestMayHoldEtcd(t *testing.T) {
+	present, absent, unreadable := t.TempDir(), t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(present, "etcd.yaml"), "pod")
+	// A symlink to itself: stat fails, and not with "not found".
+	loop := filepath.Join(unreadable, "etcd.yaml")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]bool{present: true, absent: false, unreadable: true} {
+		if got := mayHoldEtcd(dir); got != want {
+			t.Errorf("mayHoldEtcd(%s) = %v, want %v", dir, got, want)
+		}
+	}
+}
+
 // A lookup that fails is not an answer: both rollbacks stop before they change
 // anything.
 func TestRollbackRefusesWhatItCannotLookUp(t *testing.T) {

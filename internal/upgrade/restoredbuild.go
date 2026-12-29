@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ctrliq/stratum/internal/cluster"
@@ -121,7 +122,7 @@ func readRestoredBuild(ts string) string {
 // its engine release predates every key added after it could; for a key added
 // before, the refusal is wrong for the builds between the two, and removing
 // the key is still a safe way through.
-func rollbackConfigKeys(st *nodestate.NodeState, ts string) error {
+func rollbackConfigKeys(st *nodestate.NodeState, ts string, dryRun bool) error {
 	if st == nil || st.Role != "controller" {
 		return nil
 	}
@@ -133,15 +134,19 @@ func rollbackConfigKeys(st *nodestate.NodeState, ts string) error {
 		sources = append(sources, source{path, "/", "the unit's ExecStart"})
 	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("cannot tell which --config this control plane's unit restarts it with: %w. "+
-			"`systemctl cat stratum` shows the unit and its drop-ins: remove a drop-in's ExecStart= override, "+
-			"run `sudo systemctl daemon-reload`, then run `stratum rollback` again", err)
+			"`systemctl cat stratum` shows the unit and its drop-ins: remove a drop-in's ExecStart= override, or "+
+			"correct a hand-edited or malformed ExecStart= in the unit itself, run `sudo systemctl daemon-reload`, "+
+			"then run `stratum rollback` again", err)
 	}
 	switch argv, cwd, err := supervisorArgv(); {
 	case err == nil:
 		path, _ := configFlag(argv)
 		sources = append(sources, source{path, cwd, "the running supervisor"})
-	case supervisorRunning(): // a dry run also works without one
-		return fmt.Errorf("cannot tell which --config the running supervisor was started with: %w", err)
+	case dryRun && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)):
+		// A dry run also works without a supervisor; a real run has one.
+	default:
+		return fmt.Errorf("cannot tell which --config the running supervisor was started with: %w. Check that "+
+			"`stratum up` is still running on this node, then run `stratum rollback` again", err)
 	}
 	if len(sources) == 0 {
 		sources = append(sources, source{st.ConfigPath, "/", "the node state"})
