@@ -413,8 +413,8 @@ the node needs no restart. See
 an `endPort` beside a named port. The upgrade can still succeed, but Cilium stops
 enforcing the whole policy, its egress and deny rules included. A workload that
 no other policy selects can become open to all traffic. Before you upgrade from a
-build with an earlier Cilium, find any policy whose latest edit Cilium already
-rejected: see
+build with an earlier Cilium, find and resolve any policy whose latest edit Cilium
+already rejected: see
 [Check for rejected policies](../appendices/upgrade-reference.md#check-for-rejected-policies).
 `False` under `VALID` alone does not mean that. Then find and fix the policies
 Cilium v1.20.6 rejects, as the page below describes: removing an `endPort` on its

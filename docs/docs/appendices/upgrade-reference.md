@@ -1095,22 +1095,31 @@ turns off Cilium's mutual authentication, so a policy that uses `authentication`
 always shows `False`, even while Cilium enforces it. That alone is no reason to
 restore the policy or hold the upgrade. Use these steps instead:
 
-1. Check that the Cilium operator is running. It writes this status, so a
-   rejection does not show while it is stopped:
+1. Check that the Cilium operator is ready. It writes this status, so a rejection
+   does not show while it is stopped:
 
     ```console
-    $ kubectl -n kube-system rollout status deploy/cilium-operator
+    $ kubectl -n kube-system get deploy cilium-operator
     ```
 
-2. List the policies that Cilium rejected, with the reasons. The command needs
-   `jq`, and leaves out the `authentication` message. It prints nothing when there
-   are none. If it prints an error, the check did not run:
+    `1/1` under `READY` is a pass, and is normal on Stratum. If it shows `0/0` or
+    `0/1`, stop: get the operator ready before you go on.
+
+2. With the operator ready, wait at least a minute. Then list the policies that
+   Cilium rejected, with the reasons. Wait again after every policy edit, operator
+   restart or upgrade. Until the operator checks the latest version of a policy,
+   its old result stays, and that can look the same as a pass. A minute is a
+   margin, not a guarantee.
+
+    The command needs `jq`, and leaves out the `authentication` message. It prints
+    nothing when it finds no rejected policies. If it prints an error, the check
+    did not run:
 
     ```console
     $ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)" as $p | (first(.status.conditions[]? | select(.type=="Valid")) // {status: "False", message: "not validated yet"}) | select(.status != "True") | .message | split("\n")[] | select(test("^mutual auth feature is disabled but an (ingress|egress) auth rule is defined in policy$") | not) | "\($p): \(.)"'
     ```
 
-    If it prints `not validated yet` for a policy, wait and rerun it.
+    If it prints `not validated yet` for a policy, wait and rerun the command.
 
 3. For each policy it prints a reason for, count the matches on every Cilium
    agent. Replace `NAME` and `NAMESPACE`. For a `CiliumClusterwideNetworkPolicy`,
@@ -1123,7 +1132,13 @@ restore the policy or hold the upgrade. Use these steps instead:
     ```
 
     If either command prints an error, do not use the counts: an agent that could
-    not be read also shows 0.
+    not be read also shows 0. Fix the error, such as missing access to that agent,
+    and rerun both commands. Do not restart Cilium or upgrade until every agent
+    can be read.
+
+    Restoring or correcting a policy can start blocking traffic on any node whose
+    agent shows 0, even if other agents are above 0. Check required connections
+    first.
 
     - **Any agent above 0:** that agent still enforces an older, accepted version
       that `kubectl get` does not show. Restore that revision with its original
@@ -1134,10 +1149,8 @@ restore the policy or hold the upgrade. Use these steps instead:
       denied, so restore the accepted revision promptly.
     - **Every agent 0:** nothing from the policy is enforced. Restore an accepted
       revision if you have one. Otherwise correct the policy or delete it.
-      Correcting or restoring it can start blocking traffic, so check required
-      connections first.
 
-4. Rerun step 2 until it prints nothing.
+4. Repeat steps 1 and 2, including the wait, until step 2 prints nothing.
 
 Before the upgrade, these steps do not show what Cilium v1.20.6 will reject. Run
 the `endPort` command for that, and treat the policies it lists the same whether
@@ -1317,15 +1330,27 @@ Upgrade only when both of these are true:
 - The `endPort` command lists nothing except policies you checked by hand and
   found valid.
 - In [Check for rejected policies](#check-for-rejected-policies), the
-  operator is running and the command in step 2 prints nothing.
+  operator is ready and the command in step 2, run after the wait, prints
+  nothing.
 
 You need both. The `endPort` command reads the latest edit, so it can miss a
 policy whose older version is still enforced. The upgrade restarts Cilium, which
-drops that older version. If you change a policy, rerun both.
+drops that older version. If you change a policy, rerun both, and wait again
+before step 2.
 
-After the upgrade, follow
-[Check for rejected policies](#check-for-rejected-policies) again. A policy
-that Cilium v1.20.6 rejected shows a reason such as
+After the upgrade, wait until both the Cilium agents and the operator have rolled
+out:
+
+```console
+$ kubectl -n kube-system rollout status ds/cilium
+$ kubectl -n kube-system rollout status deploy/cilium-operator
+```
+
+Then follow [Check for rejected policies](#check-for-rejected-policies) again.
+Start the wait in step 2 only now: results from the older Cilium stay until the
+new operator checks each policy, and a finished rollout does not show that it has.
+
+A policy that Cilium v1.20.6 rejected shows a reason such as
 `endPort must be greater than or equal to port` or
 `endPort cannot be used with a named port`. Fix the policy, and Cilium enforces
 it again without a restart.
