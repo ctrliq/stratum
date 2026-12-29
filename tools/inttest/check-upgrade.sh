@@ -569,6 +569,11 @@ for from in "$STRATUM" /dist/stratum; do
     fail "$from upgraded the node to the older kubernetes $OLD_K8S"
   else
     assert_contains "downgrade refused by $from" "downgrade not allowed" "$out"
+    # Both refusals print the same text, so only this shows the installed one
+    # refused before the hand-off.
+    if [[ $out == *"handing off to the upgrade binary"* ]]; then
+      fail "$from handed off to the older upgrade binary before refusing"
+    fi
   fi
 done
 assert_eq "the refused downgrade left the installed stratum" "$(sha "$NEXT2")" "$(sha "$STRATUM")"
