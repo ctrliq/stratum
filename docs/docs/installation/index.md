@@ -950,16 +950,21 @@ On a control plane:
     # /usr/local/bin/stratum kubectl get csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
     ```
 
-2. Read the node name from the subject the request carries. Its common
-   name (CN) is `system:node:<node>`, and the certificate is issued for that
-   name, whatever the annotations say:
+2. Save the request, then check it and read its subject:
 
     ```console
-    # /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -subject
+    # /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.spec.request}' | base64 -d > request.pem
+
+    # openssl req -in request.pem | cmp - request.pem && openssl req -in request.pem -noout -subject
     ```
 
-    If the subject shows more than one CN, do not approve. Delete the token and
-    deny the request, as shown at the end of this section.
+    The second command must print a subject and nothing else. If it prints
+    anything else, or no subject, do not approve the request.
+
+    The subject's common name (CN) is `system:node:<node>`, and the certificate
+    is issued for that name, whatever the annotations say. If the subject shows
+    more than one CN, do not approve. When either check fails, delete the token
+    and deny the request, as shown at the end of this section.
 
 3. Read which join token sent the request. The API server records it, as
    `system:bootstrap:<token-id>`:
@@ -1071,15 +1076,24 @@ delete every token you cannot rule out. Nodes that have already joined are not
 affected; a join still in progress needs a new token.
 
 The same token may have had other names approved. List the requests again, and
-read the node name of every approved one that this token sent. Then compare the
-registered Nodes and the name claims with the machines you know, as in step 5 of
-the same checks. Treat the certificate for any name you do not recognize in the
-same way.
+read the node name of every approved one that this token sent from the
+certificate it was issued:
+
+```console
+# /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.status.certificate}' | base64 -d | openssl x509 -noout -subject
+```
+
+Then compare the registered Nodes and the name claims with the machines you
+know, as in step 5 of the same checks, and confirm each claimed name against
+when that machine actually joined. Treat the certificate for any name you do not
+recognize in the same way.
 
 If you control that host:
 
 1. On that host, run `/usr/local/bin/stratum uninstall --yes`, which deletes its
-   certificate and key.
+   certificate and key. Check that it finishes without an error. If it refuses
+   or fails, the key may still be on the host: fix what it names and run it
+   again until it succeeds; see [Uninstall](#uninstall).
 2. On a control plane, delete the Node if that host registered one. Leave the
    name claim in place, so that the operator does not approve another request
    for the name without you:
@@ -1096,7 +1110,10 @@ If you do not control the host, or its key may have been copied, these steps do
 not end its access. Its certificate keeps working until it expires or a cluster
 CA rotation completes `finalize`, and while its holder can reach the API server
 it can renew the certificate, including under the new CA. Disconnect the host
-from the network, and do not rely on a CA rotation alone.
+from the network, and do not rely on a CA rotation alone. Before you start a
+rotation, keep every copy of the key away from the API server, until the
+certificate expires or `finalize` completes. If you cannot, treat the cluster as
+compromised.
 
 ## If `stratum up` fails
 
