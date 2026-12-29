@@ -95,6 +95,7 @@ var (
 	unitActive        = comps.IsActiveContext
 	unitExists        = comps.UnitExists
 	restartUnit       = comps.Restart
+	stopUnit          = comps.StopAndWait
 	reloadUnit        = comps.Reload
 	// stampNode is how an upgraded controller re-asserts its version
 	// annotations. The supervisor's own kubelet-start hook cannot be relied on
@@ -162,6 +163,7 @@ var (
 	componentPIDs        = staticpod.PIDs
 	restartStaticPod     = staticpod.Restart
 	bootClock            = staticpod.Now
+	stopStaticContainers = kuberuntime.StopStaticContainers
 	waitComponentReplace = staticpod.WaitReplaced
 	refreshCerts         = refreshControlPlaneCerts
 	writeKubeVipConfig   = kubeconfig.WriteKubeVip
@@ -500,6 +502,9 @@ func hostReloadResult(w io.Writer, err error) error {
 // has to notice the manifest change and recreate the pod from an image that
 // is already imported, so minutes — not tens of minutes — is the budget.
 const componentGateTimeout = 3 * time.Minute
+
+// kubeletStopTimeout is how long a rollback waits for kubelet to exit.
+const kubeletStopTimeout = time.Minute
 
 // manifestBakDir is where the pre-upgrade manifests are backed up. It must
 // live OUTSIDE the kubelet staticPodPath (staticpod.Dir): kubelet parses
@@ -1321,6 +1326,50 @@ func (r replaced) wait(name string, mark staticpod.Mark) error {
 	return waitComponentReplace(name, mark, componentGateTimeout)
 }
 
+// restoreManifests puts the backed-up manifests in place. Where that replaces
+// static pods, kubelet is stopped first and started afterwards, and the old
+// containers have exited before anything is written, so that no restored
+// component starts beside the one it replaces: the two would share etcd's data
+// directory and the control plane's ports. A running kubelet cannot be left to
+// order that. One that started after the manifests changed never knew the old
+// pod. One that has not reached the API server yet ignores a removed manifest,
+// and then never starts the pod that replaces it. When a pod cannot be stopped,
+// the manifests are left as they were and reported failed. err is kubelet not
+// coming back.
+func restoreManifests(w io.Writer, items []backupItem, replacing replaced) (failed []string, err error) {
+	if len(replacing) == 0 {
+		return restoreAll(w, items), nil
+	}
+	notStopped := func(cause error) []string {
+		fmt.Fprintf(w, "  WARN: the manifests were not restored: %v\n", cause)
+		return []string{manifestsItem}
+	}
+	if unitExists("kubelet") {
+		// Deferred before the stop: a stop that failed still asked for it.
+		defer func() {
+			if rerr := restartUnit("kubelet"); rerr != nil {
+				err = fmt.Errorf("kubelet: %w", rerr)
+			}
+		}()
+		if serr := stopUnit("kubelet", kubeletStopTimeout); serr != nil {
+			return notStopped(serr), nil
+		}
+	}
+	// The reverse of start order: the API server goes before its etcd.
+	var names []string
+	for _, name := range slices.Backward(staticpod.Names) {
+		if replacing[name] {
+			names = append(names, name)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), componentGateTimeout)
+	defer cancel()
+	if serr := stopStaticContainers(ctx, names); serr != nil {
+		return notStopped(serr), nil
+	}
+	return restoreAll(w, items), nil
+}
+
 // backupItem is one restorable artifact of an in-flight upgrade. Items are
 // appended as each mutation lands, so a rollback restores exactly what was
 // changed — no more, no less.
@@ -1471,7 +1520,16 @@ func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bo
 			}
 		}
 	}
-	failed = append(failed, restoreAll(w, manifestItems)...)
+	if replacing, err := replacedComponents(manifestItems); err != nil {
+		fmt.Fprintf(w, "  WARN: the manifests were not restored: %v\n", err)
+		failed = append(failed, manifestsItem)
+	} else {
+		notRestored, kerr := restoreManifests(w, manifestItems, replacing)
+		failed = append(failed, notRestored...)
+		if kerr != nil {
+			notBack = append(notBack, kerr.Error())
+		}
+	}
 	if err := settleStoppedEtcdManifest(); err != nil {
 		fmt.Fprintf(w, "  WARN: %v\n", err)
 	}
@@ -2665,7 +2723,11 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 					"component cannot be told from the one it replaces\n", merr)
 				failed = append(failed, manifestsItem)
 			} else {
-				failed = append(failed, restoreAll(w, manifestItems)...)
+				notRestored, kerr := restoreManifests(w, manifestItems, replacing)
+				failed = append(failed, notRestored...)
+				if kerr != nil {
+					restartErrs = append(restartErrs, kerr)
+				}
 			}
 		}
 		if err := settleStoppedEtcdManifest(); err != nil {

@@ -1400,7 +1400,8 @@ func TestCopyOpenedDecidesSkipFromOpenFile(t *testing.T) {
 // TestRollbackRestoresManifestsAfterTheHostRestart: kubelet and containerd
 // restarted while kubelet is replacing a static pod can leave the old pod half
 // torn down and the restored one never started, so the manifests go back only
-// once both have been restarted.
+// once both have been restarted. Kubelet, stopped while they change, is started
+// again afterwards.
 func TestRollbackRestoresManifestsAfterTheHostRestart(t *testing.T) {
 	restarted := rollbackRestartFixture(t, "")
 	swap(t, &rollbackEtcdTarget, func(string) (string, error) { return "", nil })
@@ -1414,10 +1415,9 @@ func TestRollbackRestoresManifestsAfterTheHostRestart(t *testing.T) {
 	if err := RollbackNode(io.Discard, RollbackOptions{SoakSec: 1}); err != nil {
 		t.Fatalf("RollbackNode: %v", err)
 	}
-	for _, c := range *restarted {
-		if strings.Contains(c, "@old etcd") {
-			t.Errorf("restarts %q: a host process restarted after the manifests were restored", *restarted)
-		}
+	seen := slices.DeleteFunc(*restarted, func(c string) bool { return !strings.Contains(c, "@") })
+	if want := []string{"containerd@new etcd", "kubelet@new etcd", "kubelet@old etcd"}; !slices.Equal(seen, want) {
+		t.Errorf("restarts %q, want %q", seen, want)
 	}
 	if got := readTestFile(t, staticpod.Path("etcd")); got != "old etcd" {
 		t.Errorf("etcd manifest = %q, want the restored one", got)

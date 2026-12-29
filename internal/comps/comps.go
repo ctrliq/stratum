@@ -185,6 +185,27 @@ func StopAllIfPresent() error {
 	return err
 }
 
+// StopAndWait is Stop that returns once the component's process has exited.
+func StopAndWait(name string, timeout time.Duration) error {
+	if err := Stop(name); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		p, err := lookup(name)
+		if err != nil {
+			return err
+		}
+		if !p.Running {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s (pid %d) is still running %v after being stopped", Normalize(name), p.Pid, timeout)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
 // StartAndWaitActive starts a component and polls until it is running.
 func StartAndWaitActive(name string, timeout time.Duration) error {
 	if err := dial("start", name); err != nil {
