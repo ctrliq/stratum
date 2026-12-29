@@ -8,11 +8,14 @@ package operator
 // package; every Helm-typed construct lives in helmflows_helpers_test.go.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -250,6 +253,51 @@ func TestHelmFlowHoldSurvivesAFailedLoadAndRevert(t *testing.T) {
 	if hist := h.history(t, flowNS, flowRelease); len(hist) != 0 {
 		t.Fatalf("installed over a held release: %+v, status %+v", hist, readFlowStatus(t, dyn))
 	}
+}
+
+// The over-maximum timeout warning goes with each attempt at Helm work, not
+// with every pass.
+func TestHelmFlowTimeoutCapWarnsOncePerAttempt(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	warned := func(when string, want int) {
+		t.Helper()
+		const warning = "spec.timeout 720h0m0s is above the 30m0s maximum"
+		if got := strings.Count(logs.String(), warning); got != want {
+			t.Errorf("%s: warned %d times, want %d; log:\n%s", when, got, want, logs.String())
+		}
+		logs.Reset()
+	}
+
+	useFakeHelm(t, fakeHelmOptions{})
+	dyn := newFlowHC(t, map[string]interface{}{"chartContent": flowChart(t, "1.0.0"), "timeout": "720h"})
+	reconcileFlow(t, dyn)
+	wantDeployed(t, dyn, 1, "1.0.0")
+	warned("install", 1)
+
+	// The early return looks for the release Secret, which the fake Helm
+	// backend does not write to the cluster.
+	secret := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "v1", "kind": "Secret"}}
+	secret.SetName("sh.helm.release.v1." + flowRelease + ".v1")
+	if _, err := dyn.Resource(secretGVR).Namespace(flowNS).Create(context.Background(), secret, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileFlow(t, dyn)
+	if logs.Len() != 0 {
+		t.Errorf("a deployed, unchanged chart logged:\n%s", logs.String())
+	}
+
+	markFlowHCDeletedWithStatus(t, dyn, map[string]interface{}{
+		"phase": hcPhaseDeployed, "releaseNamespace": flowNS, "releaseName": flowRelease,
+	})
+	reconcileFlow(t, dyn)
+	warned("uninstall", 1)
+
+	dyn = newFlowHC(t, map[string]interface{}{"chartContent": "not base64", "timeout": "720h"})
+	reconcileFlow(t, dyn)
+	reconcileFlow(t, dyn)
+	warned("failed load, then a pass inside the wait", 1)
 }
 
 func TestHelmFlowFirstInstall(t *testing.T) {

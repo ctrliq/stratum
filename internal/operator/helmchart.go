@@ -454,6 +454,7 @@ func reconcileHelmChart(rootCtx context.Context, dyn dynamic.Interface, kubeconf
 			log.Printf("helmchart %s/%s: record the uninstall before Helm work: %v", ns, name, err)
 			return // keep finalizer; retry next tick
 		}
+		logCappedTimeout(hc)
 		un := action.NewUninstall(acfg)
 		un.WaitStrategy = helmWaitStrategy
 		un.Timeout = spec.timeout
@@ -696,6 +697,8 @@ func reconcileHelmChart(rootCtx context.Context, dyn dynamic.Interface, kubeconf
 			log.Printf("helmchart %s/%s: spec.insecureSkipTLSVerify ignored — operator did not set --allow-insecure-helm-repos; verifying repo TLS", ns, name)
 		}
 	}
+
+	logCappedTimeout(hc) // here, like the TLS log: once per attempt
 
 	// ---- Helm work (bounded by spec.timeout off the ROOT ctx) -----------
 	ctx, cancel := context.WithTimeout(rootCtx, spec.timeout)
@@ -1632,6 +1635,14 @@ func mergeMaps(dst, src map[string]interface{}) map[string]interface{} {
 
 // ----------------------------- spec + hash ---------------------------------
 
+// logCappedTimeout is called where Helm work starts, not from parseHelmSpec,
+// which runs on every pass.
+func logCappedTimeout(hc *unstructured.Unstructured) {
+	if d, err := time.ParseDuration(str(nested(hc.Object, "spec", "timeout"), "")); err == nil && d > maxHelmTimeout {
+		log.Printf("helmchart %s/%s: spec.timeout %s is above the %s maximum, using the maximum", hc.GetNamespace(), hc.GetName(), d, maxHelmTimeout)
+	}
+}
+
 // parseHelmSpec reads the HelmChart .spec into the defaulted helmSpec the
 // controller reconciles from. Field names, schema types and defaults are
 // declared once, in helmChartSpecTable: parseHelmSpec reads each field by its
@@ -1671,7 +1682,6 @@ func parseHelmSpec(hc *unstructured.Unstructured) helmSpec {
 		}
 	}
 	if s.timeout > maxHelmTimeout {
-		log.Printf("helmchart %s/%s: spec.timeout %s is above the %s maximum, using the maximum", ns, name, s.timeout, maxHelmTimeout)
 		s.timeout = maxHelmTimeout
 	}
 	// An inline chart does no repo/registry fetch, so insecureSkipTLSVerify is
@@ -1804,13 +1814,15 @@ func recordDeployed(ctx context.Context, dyn dynamic.Interface, ns, name string,
 		chartVer(rel, nil), "release deployed")
 }
 
-// setHelmStatus is the failure/transition path: no specHash update (a failure
-// must not mark the current spec as converged) and revision optional.
+// setHelmStatus is the failure/transition path: it leaves the recorded specHash
+// as it is, and revision is optional.
 func setHelmStatus(ctx context.Context, dyn dynamic.Interface, ns, name, phase string, spec helmSpec, revision int64, chartVersion, msg string) {
 	writeHelmStatus(ctx, dyn, ns, name, phase, spec, "", revision, chartVersion, msg, false)
 }
 
-// setHelmStatusHash also persists the specHash + chartVersion (Deployed/Pending).
+// setHelmStatusHash also persists the specHash and chartVersion. A failed load
+// or client setup records them too, so that failedBackoff applies; only a
+// Deployed phase counts as converged.
 func setHelmStatusHash(ctx context.Context, dyn dynamic.Interface, ns, name, phase string, spec helmSpec, hash string, revision int64, chartVersion, msg string) {
 	writeHelmStatus(ctx, dyn, ns, name, phase, spec, hash, revision, chartVersion, msg, true)
 }
