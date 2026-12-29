@@ -1288,9 +1288,15 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 		wantDelete bool
 		wantForgot bool
 		wantLogged bool
-		cp3Retired bool // cp3 records the object under a retired version
+		cp2GVK     string // the GVK cp2 recorded, when not the served one
+		cp3GVK     string // cp3 records the object too, under this GVK
+		declared   string // this node declares the object: in "stack" or "loose"
 	}{
-		{name: "departed node, a live one records a retired version", nodes: []string{"cp1", "cp3"}, stack: "myapp", exists: true, cp3Retired: true},
+		{name: "departed node, a live one records a retired version", nodes: []string{"cp1", "cp3"}, stack: "myapp", exists: true, cp3GVK: "v0,ConfigMap"},
+		{name: "departed node records a retired version, a live one the served one", nodes: []string{"cp1", "cp3"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", cp3GVK: "v1,ConfigMap"},
+		{name: "departed node records a retired version, a stack here declares it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", declared: "stack"},
+		{name: "departed node records a retired version, a loose file here declares it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", declared: "loose"},
+		{name: "departed node records a retired version, nobody else records it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", wantLogged: true},
 		{name: "live node", nodes: []string{"cp1", "cp2"}, stack: "myapp", exists: true},
 		{name: "departed node", nodes: []string{"cp1"}, stack: "myapp", exists: true, wantLogged: true},
 		{name: "departed node, object removed by hand", nodes: []string{"cp1"}, stack: "myapp", wantForgot: true},
@@ -1314,11 +1320,13 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 			if tc.cluster {
 				r.d.clusterStacks = []ClusterStack{{Name: tc.stack}}
 			}
-			nodes := map[string]map[string][]objRef{"cp1": {}, "cp2": {tc.stack: {kubeCM("data")}}}
-			if tc.cp3Retired {
-				retired := kubeCM("data")
-				retired.GVK = "v0,ConfigMap"
-				nodes["cp3"] = map[string][]objRef{tc.stack: {retired}}
+			departed := kubeCM("data")
+			departed.GVK = cmp.Or(tc.cp2GVK, departed.GVK)
+			nodes := map[string]map[string][]objRef{"cp1": {}, "cp2": {tc.stack: {departed}}}
+			if tc.cp3GVK != "" {
+				other := kubeCM("data")
+				other.GVK = tc.cp3GVK
+				nodes["cp3"] = map[string][]objRef{tc.stack: {other}}
 			}
 			seedInventory(t, r.fakeCs, pruneInventory{
 				Nodes:   nodes,
@@ -1333,7 +1341,15 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 			log.SetOutput(&logs)
 			t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-			if !r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil) {
+			current, loose := map[string][]objRef{}, []objRef(nil)
+			switch tc.declared {
+			case "stack":
+				current["mine"] = []objRef{kubeCM("data")}
+			case "loose":
+				loose = []objRef{kubeCM("data")}
+			}
+
+			if !r.d.pruneStacks(ctx, current, loose, nil) {
 				t.Error("prune reported incomplete")
 			}
 

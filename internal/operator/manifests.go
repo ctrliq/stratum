@@ -985,7 +985,13 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 		}
 	}
 
-	d.reportDeparted(ctx, inv, nodes, bundled, keep, deleted)
+	declared := slices.Clone(loose)
+	for _, record := range []map[string][]objRef{current, kept} {
+		for _, refs := range record {
+			declared = append(declared, refs...)
+		}
+	}
+	d.reportDeparted(ctx, inv, nodes, bundled, keep, deleted, declared)
 
 	// Write every entry minus the pruned references, with this node's entry
 	// rewritten to the pass's keep-set. A conflict re-reads the ConfigMap and
@@ -1051,11 +1057,12 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 }
 
 // reportDeparted logs the hand-dropped objects that only departed control
-// planes recorded: no pass deletes them, so a person has to. One already gone
-// is added to deleted, which drops its references.
-func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventory, controlPlane []string, bundled func(string) bool, keep, deleted map[objIdentity]bool) {
+// planes recorded: no pass deletes them, so a person has to. declared is what
+// this node declares or holds. One already gone is added to deleted, which
+// drops its references.
+func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventory, controlPlane []string, bundled func(string) bool, keep, deleted map[objIdentity]bool, declared []objRef) {
 	departed := func(node string) bool { return node != d.node && !slices.Contains(controlPlane, node) }
-	var live []objRef
+	live := declared
 	for node, entry := range inv.Nodes {
 		if !departed(node) {
 			for _, refs := range entry {
@@ -1073,10 +1080,14 @@ func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventor
 			}
 			for _, r := range inv.Nodes[node][stack] {
 				id, gvr, err := d.resolveRef(r)
+				if err != nil {
+					// Match it as written: its version may be retired.
+					id = objIdentity{namespace: cmp.Or(r.Namespace, "default"), name: r.Name}
+				}
+				if keep[id] || deleted[id] || recordedIn(live, r, id) {
+					continue
+				}
 				if err == nil {
-					if keep[id] || deleted[id] || recordedIn(live, r, id) {
-						continue
-					}
 					_, err = d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
 					if apierrors.IsNotFound(err) {
 						deleted[id] = true
