@@ -9,10 +9,12 @@ Used by tools/gen-fences.sh (fences and derived pins),
 tools/days-behind.sh (freshness), and tools/upstream-schedule.sh.
 """
 
+import http.client
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -20,12 +22,15 @@ RAW = "https://raw.githubusercontent.com"
 API = "https://api.github.com"
 
 # Exit code for "could not determine, don't treat as a finding". CI can tell a
-# rate limit apart from a real compatibility drift.
+# rate limit or an outage apart from a real compatibility drift.
 EXIT_INCONCLUSIVE = 3
 
+# Seconds to wait before each retry of a 5xx or a failed connection.
+RETRY_DELAYS = (1, 2, 4)
 
-class RateLimited(Exception):
-    pass
+
+class Inconclusive(Exception):
+    """Upstream gave no answer: rate limited, failing (5xx) or unreachable."""
 
 
 _cache = {}
@@ -45,27 +50,38 @@ def fetch(url, timeout=30):
     if token and url.startswith(API):
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            _cache[url] = r.read().decode()
-            return _cache[url]
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            _cache[url] = None
-            return None
-        if e.code in (403, 429):
-            raise RateLimited(
-                f"GitHub API rate limit reached fetching {url}. "
-                "Set GITHUB_TOKEN (CI passes github.token) and retry."
-            ) from e
-        raise
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                _cache[url] = r.read().decode()
+                return _cache[url]
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                _cache[url] = None
+                return None
+            if e.code in (403, 429):
+                raise Inconclusive(
+                    f"GitHub API rate limit reached fetching {url}. "
+                    "Set GITHUB_TOKEN (CI passes github.token) and retry."
+                ) from e
+            if e.code < 500:
+                raise
+            error = e
+        # A refused, reset, timed out or truncated connection.
+        except (OSError, http.client.HTTPException) as e:
+            error = e
+        if delay is None:
+            raise Inconclusive(
+                f"cannot fetch {url} after {len(RETRY_DELAYS) + 1} attempts: {error}"
+            ) from error
+        time.sleep(delay)
 
 
 def main(fn):
-    """Run a generator entry point, turning a rate limit into a clear exit 3."""
+    """Run a generator entry point, turning no upstream answer into exit 3."""
     try:
         fn()
-    except RateLimited as e:
+    except Inconclusive as e:
         print(f"upstream: INCONCLUSIVE - {e}", file=sys.stderr)
         sys.exit(EXIT_INCONCLUSIVE)
 
