@@ -2,7 +2,8 @@
 # ske-inttest: topology=ha3
 #
 # Three controllers behind a VIP, joined through the VIP, then one controller
-# lost and brought back.
+# lost and brought back. In between, a manifest stack dropped on one of them
+# has to outlive the operator's leadership moving to one without its files.
 #
 # The joins go through the VIP on purpose. That is the documented HA shape,
 # and one that breaks when the join dials etcd at the host in --join: etcd
@@ -95,6 +96,66 @@ if wait_for "the dashboard NodePort on the VIP, from $asker" 60 nodeport_via_vip
   pass "a NodePort answers on the VIP from $asker, which does not hold it (${vip_now:-nobody} does)"
 else
   fail "the dashboard NodePort does not answer on the VIP $HA_VIP from $asker (holder ${vip_now:-nobody})"
+fi
+
+# A hand-dropped stack may be on one control plane only, and the operator that
+# prunes is whichever holds its Lease. Another one leading must leave that
+# stack's objects and their record alone; they go when the control plane that
+# has the files leads and the files are gone.
+
+# lead_from NODE — hand the operator's Lease to NODE.
+lead_from() {
+  on cp1 "$K -n kube-system patch lease stratum-operator --type merge -p '{\"spec\":{\"holderIdentity\":\"$1\"}}'" >/dev/null
+}
+# drop_stack NODE STACK — on NODE only, a stack holding a ConfigMap of its name.
+drop_stack() {
+  on "$1" "mkdir -p $ROOT/manifests/$2 && cat > $ROOT/manifests/$2/data.yaml" <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: $2, namespace: default}
+data: {from: $1}
+EOF
+}
+cm() { on cp1 "$K -n default get configmap $1 --ignore-not-found -o jsonpath='{.metadata.uid} {.data.from}'"; }
+cm_there() { [[ -n $(cm "$1") ]]; }
+cm_gone() { local out; out=$(cm "$1") && [[ -z $out ]]; }
+# records NODE STACK — yes or no: the prune inventory holds STACK for NODE.
+records() {
+  on cp1 "$K -n kube-system get configmap stratum-addon-inventory -o jsonpath='{.data.inventory}'" |
+    python3 -c 'import json,sys; print("yes" if json.load(sys.stdin)["nodes"].get(sys.argv[1], {}).get(sys.argv[2]) else "no")' "$1" "$2"
+}
+record_is() { [[ $(records "$1" "$2") == "$3" ]]; }
+# prunes_as_leader NODE — NODE takes the Lease, applies a stack of its own and
+# prunes it once the file is gone: it has run a whole prune as leader.
+prunes_as_leader() {
+  lead_from "$1" && drop_stack "$1" "probe-$1" && wait_for "$1 to apply probe-$1" 180 cm_there "probe-$1" &&
+    on "$1" "rm -r $ROOT/manifests/probe-$1" && wait_for "$1 to prune probe-$1" 180 cm_gone "probe-$1"
+}
+
+lead_from cp1
+drop_stack cp1 hand-dropped
+if wait_for "cp1 to apply and record its stack" 180 record_is cp1 hand-dropped yes; then
+  pass "cp1 applied and recorded a stack only it has"
+else
+  fail "cp1 did not apply and record its hand-dropped stack"
+fi
+before=$(cm hand-dropped)
+if prunes_as_leader cp2; then pass "cp2, without the files, leads and prunes"
+else fail "cp2 did not take over the operator and prune"
+fi
+assert_eq "the stack's ConfigMap and its data survive cp2 leading" "$before" "$(cm hand-dropped)"
+assert_eq "cp1's record of the stack survives cp2 leading" yes "$(records cp1 hand-dropped)"
+lead_from cp1
+on cp1 "rm -r $ROOT/manifests/hand-dropped"
+if wait_for "cp1 to prune its removed stack" 180 cm_gone hand-dropped; then
+  pass "cp1, leading again, prunes the stack whose files it removed"
+else
+  fail "the removed stack's ConfigMap is still there: $(cm hand-dropped)"
+fi
+if wait_for "the pruned stack to leave the inventory" 60 record_is cp1 hand-dropped no; then
+  pass "the inventory no longer records the pruned stack"
+else
+  fail "the inventory still records the pruned stack"
 fi
 
 # Lose a controller that does not hold the VIP, so this checks quorum rather
