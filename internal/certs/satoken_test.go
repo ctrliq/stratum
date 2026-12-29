@@ -988,7 +988,7 @@ func TestLocalTokenGate(t *testing.T) {
 			t.Errorf("a node with no old key refused, which would break re-running a finalize whose restart failed: %v", err)
 		}
 	})
-	// PromoteSA writes the backup only if it could read sa.pub, and promotes either
+	// PromoteSA writes the backup only if there was an sa.pub, and promotes either
 	// way: no backup with two keys still in the bundle is an unidentifiable old
 	// key, not a node that finalized.
 	t.Run("no old key but the bundle holds two keys refuses", func(t *testing.T) {

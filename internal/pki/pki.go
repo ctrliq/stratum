@@ -1222,25 +1222,38 @@ func removeObsoleteBackups(force bool) error {
 }
 
 // promotePair backs up the live {name}.crt/.key to {name}.pre-carotate.* and
-// atomically renames {name}-new.* into place (same-fs rename is atomic). Each
-// backup is written durably first: after the rename it is the only copy of the
-// old file, and a power cut must not leave it empty.
+// atomically renames {name}-new.* into place (same-fs rename is atomic). Both
+// backups are taken before either rename, so a failed one leaves the pair whole.
 func promotePair(name string) error {
 	for _, ext := range []string{"crt", "key"} {
-		if b, err := os.ReadFile(path(name, ext)); err == nil {
-			mode := os.FileMode(0o644)
-			if ext == "key" {
-				mode = 0o600
-			}
-			if err := atomicfile.WriteFileWith(filepath.Join(version.PKIDir, name+".pre-carotate."+ext), b, mode, writeSeams); err != nil {
-				return err
-			}
+		mode := os.FileMode(0o644)
+		if ext == "key" {
+			mode = 0o600
 		}
+		if err := backupLive(path(name, ext), path(name+".pre-carotate", ext), mode); err != nil {
+			return err
+		}
+	}
+	for _, ext := range []string{"crt", "key"} {
 		if err := os.Rename(path(name+"-new", ext), path(name, ext)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// backupLive durably copies live to backup: after the caller's rename it is the
+// only copy of the old file, and a power cut must not leave it empty. A missing
+// live file is not an error, as a forced rotation can start without an old key.
+func backupLive(live, backup string, mode os.FileMode) error {
+	b, err := os.ReadFile(live)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return atomicfile.WriteFileWith(backup, b, mode, writeSeams)
 }
 
 // PromoteCA (phase sign-new) swaps the live root + front-proxy CA to the staged
@@ -1308,17 +1321,16 @@ func PromoteSA() error {
 		return err
 	}
 	for _, ext := range []string{"key", "pub"} {
-		cur := filepath.Join(version.PKIDir, "sa."+ext)
-		if b, err := os.ReadFile(cur); err == nil {
-			mode := os.FileMode(0o644)
-			if ext == "key" {
-				mode = 0o600
-			}
-			if err := atomicfile.WriteFileWith(filepath.Join(version.PKIDir, "sa.pre-carotate."+ext), b, mode, writeSeams); err != nil {
-				return err
-			}
+		mode := os.FileMode(0o644)
+		if ext == "key" {
+			mode = 0o600
 		}
-		if err := os.Rename(filepath.Join(version.PKIDir, "sa-new."+ext), cur); err != nil {
+		if err := backupLive(path("sa", ext), path("sa.pre-carotate", ext), mode); err != nil {
+			return err
+		}
+	}
+	for _, ext := range []string{"key", "pub"} {
+		if err := os.Rename(path("sa-new", ext), path("sa", ext)); err != nil {
 			return fmt.Errorf("promote sa %s: %w", ext, err)
 		}
 	}
