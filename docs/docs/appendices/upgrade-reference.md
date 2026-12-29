@@ -1037,7 +1037,8 @@ rule in it has one of these forms:
   such as `port: http`.
 - **`ICMP type`:** the `type` is a number in quotes, such as `type: "8"`, a number
   above 255, or a negative number.
-- **`CIDR`:** a CIDR is not written in standard form.
+- **`CIDR`:** a CIDR is not written in standard form. Earlier versions may already
+  reject such a policy.
 
 !!! warning "A rejected policy stops being enforced, and the upgrade can still succeed"
     Cilium drops the whole policy, including its valid rules, its egress rules
@@ -1408,8 +1409,11 @@ A policy that Cilium v1.20.6 rejected shows a reason such as
 `ICMP type name 8 not valid for family IPv4`. Fix the policy, and Cilium enforces
 it again without a restart.
 
-If you cannot fix it at once, you can roll back. In a single-node test, that
-restored enforcement only of policies whose latest edit Cilium had accepted before
-the upgrade. A policy with an edit already rejected by then stayed open. A
-rollback can be refused, so read
+Before you roll back, run the pre-upgrade command again, because policies can
+change after the upgrade. Fix every policy that it lists with `CIDR`.
+
+If you cannot fix a rejected `endPort` or `ICMP type` policy at once, you can roll
+back. In a single-node test, that restored enforcement only of policies whose
+latest edit Cilium had accepted before the upgrade. A policy with an edit already
+rejected by then stayed open. A rollback can be refused, so read
 [Roll back a node](../cluster-admin/upgrades.md#roll-back-a-node) first.
