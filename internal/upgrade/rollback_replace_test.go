@@ -216,3 +216,23 @@ func TestRollbackRerunsPastAKubeletItStopped(t *testing.T) {
 		})
 	}
 }
+
+// After a killed rollback the upgrade is refused on the stopped kubelet, which
+// no amount of waiting starts: it has to say to run the rollback again.
+func TestUpgradeRefusalPointsAtTheUnfinishedRollback(t *testing.T) {
+	backupFixture(t)
+	probeFixture(t, true, map[string]bool{"containerd": true})
+	writeTestFile(t, stoppedKubeletRecord(), "")
+	swap(t, &unitStopped, func(string) (bool, error) { return true, nil })
+
+	err := UpgradeNode(io.Discard, NodeOptions{})
+
+	for _, want := range []string{"kubelet is not active", "run `stratum rollback` again", "nothing was changed"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("upgrade error missing %q: %v", want, err)
+		}
+	}
+	if err != nil && strings.Contains(err.Error(), "bootstrapping") {
+		t.Errorf("a kubelet a rollback stopped is not a node still starting: %v", err)
+	}
+}

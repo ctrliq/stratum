@@ -364,8 +364,7 @@ func ensureNodeUp(cmd string, excused ...string) error {
 	}
 	for _, u := range hostProcs {
 		if !slices.Contains(excused, u) && !unitActive(context.Background(), u) {
-			return fmt.Errorf("stratum %s: %s is not active; if `stratum up` is still bootstrapping, wait for it to finish and retry%s; nothing was changed",
-				cmd, u, rollbackHint())
+			return fmt.Errorf("stratum %s: %s is not active; %s; nothing was changed", cmd, u, rollbackHint(u))
 		}
 	}
 	return nil
@@ -392,22 +391,26 @@ func kubeletStoppedByRollback() bool {
 	return err == nil && stopped
 }
 
-// rollbackHint offers rollback only when it can recover this node: an
-// interrupted upgrade whose set restores a host binary, the one condition
-// under which RollbackNode relaxes its guard. Without an interrupted upgrade, a
-// unit that is down is most likely a node still starting, and a rollback there
-// would restore the upgrade before the last good one; with one whose set
-// restores no host binary, the rollback would refuse on the same down unit.
-func rollbackHint() string {
+// rollbackHint says what to do about a host process that is down. A kubelet
+// that an unfinished rollback stopped stays down until a rollback finishes, so
+// that is the whole advice. Otherwise the node may still be starting, and
+// rollback is offered only for an interrupted upgrade whose set restores a host
+// binary: with no interrupted upgrade it would restore the upgrade before the
+// last good one, and with no host binary it would refuse on the same down unit.
+func rollbackHint(unit string) string {
+	if unit == "kubelet" && kubeletStoppedByRollback() {
+		return "a rollback that did not finish stopped it: run `stratum rollback` again to finish it"
+	}
+	const wait = "if `stratum up` is still bootstrapping, wait for it to finish and retry"
 	m, err := readUpgradeMarker()
 	if err != nil || m == nil {
-		return ""
+		return wait
 	}
 	sets, err := scanBackupSets()
 	if err != nil || !hasHostBackup(sets[m.TS]) {
-		return ""
+		return wait
 	}
-	return fmt.Sprintf("; if it is crash-looping after the interrupted upgrade to %s, `stratum rollback` restores the version before it", m.Target)
+	return wait + fmt.Sprintf("; if it is crash-looping after the interrupted upgrade to %s, `stratum rollback` restores the version before it", m.Target)
 }
 
 // hostProcs are the supervised host processes whose binaries the upgrade

@@ -376,10 +376,12 @@ process on them. It restores the newest backup set the last upgrade left; see
 
 ### What stops during a rollback
 
-Every rollback that restores a backup set restarts containerd and kubelet.
+`stratum rollback` restarts containerd and kubelet whenever it restores a backup
+set. The automatic rollback after a failed upgrade restarts them only if the
+upgrade had reached the host binaries.
 
-On a control plane, a rollback that changes a control-plane manifest then stops
-kubelet a second time. It stops the static pods it is about to replace, such as
+On a control plane, a rollback that changes a control-plane manifest also stops
+kubelet. It stops the static pods it is about to replace, such as
 the API server and etcd, and waits for them to exit. Only then does it restore
 the manifests and start kubelet, which starts the previous versions. Until they
 are up, this node's API server and etcd do not answer. On a single control
@@ -421,6 +423,15 @@ Fix the cause, then run `sudo /usr/local/bin/stratum rollback` again. Keep the
 
 ### Before you roll back
 
+Roll back control planes one at a time. A rollback that changes a control-plane
+manifest stops that node's etcd, for about a minute on the node holding the VIP.
+Start only while every other etcd member is healthy, and wait for the node to be
+Ready before you go on to the next:
+
+```console
+# /usr/local/bin/stratum etcdctl endpoint health --cluster
+```
+
 A release from before node labels, taints and runtime handlers drops them from
 `/var/lib/stratum/config/node.yaml` when it rewrites that file, and a worker restart
 never reads `spec.node`. After you roll a worker back to such a release and
@@ -435,9 +446,11 @@ A rollback that restores host binaries needs only the stratum supervisor to be
 running. It recovers a node whose kubelet or containerd is crash-looping on the
 new binaries. A rollback that restores no host binary needs every host process
 running. That is a rollback that only restores `--etcd-snapshot`, or one from an
-upgrade interrupted before its host binaries were swapped. `stratum upgrade` refuses on a node with a host process down, and
-suggests `stratum rollback` when an interrupted upgrade left a backup set that
-can recover it. Roll back, then re-run the upgrade.
+upgrade interrupted before its host binaries were swapped. For the second only,
+kubelet may be down if an unfinished rollback stopped it. `stratum upgrade`
+refuses on a node with a host process down, and suggests `stratum rollback` when
+an unfinished rollback stopped kubelet, or when an interrupted upgrade left a
+backup set that can recover the node. Roll back, then re-run the upgrade.
 
 A control plane joins as an etcd learner, and its own controller promotes it to
 a voter once it has caught up. A release from before learner joins does not
