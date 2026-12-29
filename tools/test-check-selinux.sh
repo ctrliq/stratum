@@ -475,6 +475,8 @@ for mode in plain dump; do
   ) || rc=$?
   [[ $rc == 1 && $out == "$died" ]] || fail "a hung check ($mode): status $rc: $out"
   [[ -s $TEST_TMP/pids ]] || fail "the hung check ($mode) never started"
+  # a dump's group is killed a moment after recheck returns
+  for ((i = 0; i < 20; i++)); do kill -0 "$(<"$TEST_TMP/pids")" 2>/dev/null || break; sleep 0.1; done
   ! kill -0 "$(<"$TEST_TMP/pids")" 2>/dev/null || fail "a hung check ($mode) left a process running"
 done
 # upload-diag.sh, run from a copy of the tree against a fake gcloud. It must

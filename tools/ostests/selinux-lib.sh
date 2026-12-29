@@ -23,7 +23,7 @@ selinux_denials() {
 # it left behind. The watchdog's stdio is closed so its sleep cannot hold the
 # pipe either.
 bounded() {
-  local secs=$1 pid wd rc
+  local secs=$1 pid wd rc i
   shift
   set -m
   "$@" &
@@ -39,6 +39,8 @@ bounded() {
   trap - INT TERM
   kill -TERM -- "-$wd" >/dev/null 2>&1 || true
   { wait "$wd"; } 2>/dev/null || true # reaps it quietly: bash reports a killed job
+  # a bounded inside a killed command needs a moment to pass the signal on
+  for ((i = 0; rc > 128 && i < 20; i++)); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.1; done
   kill -KILL -- "-$pid" >/dev/null 2>&1 || true
   return "$rc"
 }
