@@ -1054,17 +1054,11 @@ $ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | select(any(.. | objects | 
 Cilium reads a port with a leading zero as octal (`0100` is 64), but this command
 reads it as decimal, so check any such port by hand before you change it.
 
-If any policy shows `False` under `VALID`, restore the last accepted revision
-with its original selectors, rules and `endPort` values intact. Wait until it
-shows `True` before saving the copy. If you cannot identify the accepted
-revision, stop: these steps do not cover that case. Do not repair it by editing
-only the broken rule, which can open traffic that the older version denies. Until
-a policy shows `True`, Cilium can still be enforcing an older version that
-`kubectl get` does not show. A Cilium agent restart drops that older version and
-opens what it denied, so restore the accepted revision promptly.
-
-Once no policy shows `False`, and before you change any other policy, save a copy
-of all of them:
+Next, follow
+[Check for rejected policies](#check-for-rejected-policies). When Cilium has
+rejected an edit, it can still be enforcing an older version. Once that check
+prints nothing, and before you change any other policy, save a copy of all of
+them:
 
 ```console
 $ kubectl get cnp,ccnp -A -o yaml > policies-before.yaml
@@ -1094,6 +1088,69 @@ fixes were not tested on versions before v1.20.5. For a port name shared with a
 deny, Cilium v1.20.3 and v1.20.4 were compared on the policy engine only, not on
 a cluster.
 
+#### Check for rejected policies
+
+`False` under `VALID` does not always mean that Cilium rejected a policy. Stratum
+turns off Cilium's mutual authentication, so a policy that uses `authentication`
+always shows `False`, even while Cilium enforces it. That alone is no reason to
+restore the policy or hold the upgrade. Use these steps instead:
+
+1. Check that the Cilium operator is running. It writes this status, so a
+   rejection does not show while it is stopped:
+
+    ```console
+    $ kubectl -n kube-system rollout status deploy/cilium-operator
+    ```
+
+2. List the policies that Cilium rejected, with the reasons. The command needs
+   `jq`, and leaves out the `authentication` message. It prints nothing when there
+   are none. If it prints an error, the check did not run:
+
+    ```console
+    $ kubectl get cnp,ccnp -A -o json | jq -r '.items[] | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)" as $p | (first(.status.conditions[]? | select(.type=="Valid")) // {status: "False", message: "not validated yet"}) | select(.status != "True") | .message | split("\n")[] | select(test("^mutual auth feature is disabled but an (ingress|egress) auth rule is defined in policy$") | not) | "\($p): \(.)"'
+    ```
+
+    If it prints `not validated yet` for a policy, wait and rerun it.
+
+3. For each policy it prints a reason for, count the matches on every Cilium
+   agent. Replace `NAME` and `NAMESPACE`. For a `CiliumClusterwideNetworkPolicy`,
+   use `ccnp` and leave out `-n NAMESPACE`. You need permission to list pods and
+   `exec` in `kube-system`:
+
+    ```console
+    $ uid=$(kubectl get cnp NAME -n NAMESPACE -o jsonpath='{.metadata.uid}')
+    $ for p in $(kubectl -n kube-system get pod -l k8s-app=cilium -o name); do echo "$p $(kubectl -n kube-system exec $p -c cilium-agent -- cilium-dbg policy get -o json | grep -c "$uid")"; done
+    ```
+
+    If either command prints an error, do not use the counts: an agent that could
+    not be read also shows 0.
+
+    - **Any agent above 0:** that agent still enforces an older, accepted version
+      that `kubectl get` does not show. Restore that revision with its original
+      selectors, rules and `endPort` values intact. If you cannot identify it,
+      stop: these steps do not cover that case. Do not repair the policy by
+      editing only the broken rule, which can open traffic that the older version
+      denies. A Cilium agent restart drops the older version and opens what it
+      denied, so restore the accepted revision promptly.
+    - **Every agent 0:** nothing from the policy is enforced. Restore an accepted
+      revision if you have one. Otherwise correct the policy or delete it.
+      Correcting or restoring it can start blocking traffic, so check required
+      connections first.
+
+4. Rerun step 2 until it prints nothing.
+
+Before the upgrade, these steps do not show what Cilium v1.20.6 will reject. Run
+the `endPort` command for that, and treat the policies it lists the same whether
+or not they use `authentication`.
+
+An `authentication` rule does not let its traffic through. In testing, Cilium
+dropped the ingress traffic that such a rule should allow.
+
+These steps were tested on arm64 with Cilium v1.20.5 and v1.20.6. They were not
+tested on amd64, with HA control planes, with egress traffic, or with a rejected
+edit to a `CiliumClusterwideNetworkPolicy`. Rollback was not tested with an
+`authentication` policy.
+
 #### A named port shared with a deny
 
 Cilium v1.20.3 to v1.20.5 can apply the `endPort` from one named entry to every
@@ -1103,7 +1160,7 @@ When any of those entries has an `endPort` and any of them is under
 `ingressDeny`, follow the steps below for that name. Do not use the `ingressDeny`
 row in the table: its single edit is only for a name that no other entry shares.
 
-The `jq` command does not list valid entries. Search all your
+The `endPort` command does not list valid entries. Search all your
 `CiliumNetworkPolicy` and `CiliumClusterwideNetworkPolicy` objects for
 `ingressDeny` entries with that name.
 
@@ -1146,9 +1203,10 @@ only reads from the cluster.
 - Only `SAFE to remove endPort` is a pass.
 - The check reads only the file, so every new policy must be in it.
 - `MISSING` means that node's agent does not have the policy. Wait and rerun the
-  check. If it stays, restart the Cilium pod on that node and rerun. First run
-  `kubectl get cnp,ccnp -A` and restore any policy that shows `False`: a restart
-  drops its older version.
+  check. If it stays, first follow
+  [Check for rejected policies](#check-for-rejected-policies), because a
+  restart drops any older version still enforced. Then restart the Cilium pod on
+  that node and rerun the check.
 - If a node joins or an agent restarts during or after the check, rerun it before
   step 4.
 - A node that is not `Ready` fails the check. A node that has just become
@@ -1240,7 +1298,10 @@ already use the same number:
    running that the rule selects, so it can block traffic that works today. Test
    required connections.
 2. Run `kubectl create -f later-denies.yaml`, then
-   `bash check.sh later-denies.yaml` with the script from that section.
+   `bash check.sh later-denies.yaml` with the script from that section. If it
+   prints `MISSING`, follow
+   [Check for rejected policies](#check-for-rejected-policies) before you
+   restart a Cilium pod.
 3. Roll out the pods only after the last line is `SAFE to remove endPort` and
    every node shows a `has` line for every new policy. If a node joins or an agent
    restarts before the rollout, rerun the check first.
@@ -1253,30 +1314,24 @@ that rule selects. Use the result for that rule in the comparison and in step 1.
 
 Upgrade only when both of these are true:
 
-- The `jq` command lists nothing except policies you checked by hand and found
-  valid.
-- No policy shows `False` under `VALID`:
+- The `endPort` command lists nothing except policies you checked by hand and
+  found valid.
+- In [Check for rejected policies](#check-for-rejected-policies), the
+  operator is running and the command in step 2 prints nothing.
 
-    ```console
-    $ kubectl get cnp,ccnp -A
-    ```
+You need both. The `endPort` command reads the latest edit, so it can miss a
+policy whose older version is still enforced. The upgrade restarts Cilium, which
+drops that older version. If you change a policy, rerun both.
 
-A policy that shows `False` before the upgrade has an edit that Cilium rejected.
-Cilium can still be enforcing the version before that edit, but it stops when the
-upgrade restarts it. The `jq` command reads the edited version, so it can miss
-such a policy. Follow the restoration instructions above for policies that show
-`False`. Then rerun both pre-upgrade checks.
-
-After the upgrade, run `kubectl get cnp,ccnp -A` again to check that Cilium
-accepted every policy.
-
-A rejected policy shows `False` under `VALID`, and its `Valid` status condition
-gives the reason, for example `endPort must be greater than or equal to port` or
+After the upgrade, follow
+[Check for rejected policies](#check-for-rejected-policies) again. A policy
+that Cilium v1.20.6 rejected shows a reason such as
+`endPort must be greater than or equal to port` or
 `endPort cannot be used with a named port`. Fix the policy, and Cilium enforces
 it again without a restart.
 
 If you cannot fix it at once, you can roll back. In a single-node test, that
-restored enforcement only of policies that showed `True` under `VALID` before the
-upgrade. A policy that already showed `False` stayed open. A rollback can be
-refused, so read
+restored enforcement only of policies whose latest edit Cilium had accepted before
+the upgrade. A policy with an edit already rejected by then stayed open. A
+rollback can be refused, so read
 [Roll back a node](../cluster-admin/upgrades.md#roll-back-a-node) first.
