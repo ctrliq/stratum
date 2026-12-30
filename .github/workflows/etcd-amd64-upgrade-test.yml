@@ -1,7 +1,8 @@
 name: etcd amd64 upgrade test (temporary)
 
-# Lives only on this branch; never merged. Builds one amd64 binary from a merge of two PR heads,
-# upgrades the published release to it and rolls back, six times on one and on three control planes.
+# Lives only on this branch; never merged. For each target it builds one amd64 binary from a merge of
+# two heads, upgrades the published release to it and rolls back, three times on one and on three
+# control planes.
 on:
   push:
     branches: [chore/etcd-amd64-upgrade-test]
@@ -15,20 +16,43 @@ defaults:
     shell: bash
 
 env:
-  # The merge under test: the second parent is merged into the first.
-  FIRST_PARENT: 11212e4a2ebf647cad3a781d3ba1c37606cda8c6 # PR 575 head
-  SECOND_PARENT: c59a53f998bab8fb826a4c64f5761ddf11d1ab5c # PR 564 head
+  # The merges under test. first: main, or a release branch's backport of the rollback fix. second:
+  # that branch's version bump (PRs 564, 561, 562, 563), merged into first. commit and tree are what
+  # merge.sh makes of the two, and every job must reproduce them.
+  TARGETS: >-
+    [
+    {"name":"main","first":"3bf6edf0c94a7790fb6eeea5c3d782fe97a904eb","second":"f39aa22c66dcecdaf94c638fea3cf6afed5e0789","commit":"bd515c785b43c50942e17b8f83bc6e7bbbbb82dc","tree":"0a2c35c0fd28b817b2c5b1d3c298824765043244","previous":"v1.37.4-stratum.0-rc.1","previous_sha":"d8bf102d45cea64f08313b50f2d27fb223179e9cd9c6f15c1e8ce006af21da7a","etcd_previous":"3.7.0","etcd":"3.7.3"},
+    {"name":"release-1.37","first":"5141af9292b1096e1203e83302f24312e0c019b1","second":"8177c05c1dcad04204a444a4fefdc48806a56a19","commit":"cdbe25842956ae2f4591b11892b82da426a49f72","tree":"68db703b175d9a64e23a02d30a06873d32a23646","previous":"v1.37.4-stratum.0-rc.1","previous_sha":"d8bf102d45cea64f08313b50f2d27fb223179e9cd9c6f15c1e8ce006af21da7a","etcd_previous":"3.7.0","etcd":"3.7.3"},
+    {"name":"release-1.36","first":"616a5c5980b286bac07274a241c15e42abb96f40","second":"9cb356de2e247b1da35c2e421a94ea6a14c7b7df","commit":"81e9d6526c8d94b1366e81b6a098df7750218f65","tree":"5db0e859d4e6ce00a9d6ab6c3f115698a3e3aa60","previous":"v1.36.8-stratum.0-rc.1","previous_sha":"708eb5751a8fb19350e764945d5f1edc2a4d8cf860d3feea425597b4e71b76ab","etcd_previous":"3.6.8","etcd":"3.6.18"},
+    {"name":"release-1.35","first":"bd6101b889e141436717dbb78dd38966e8e4c1b2","second":"66adc6f94f3dd7e327b2612614125929e453e4fc","commit":"6a97474b47b3ff1914d22f886ec78aa1776c6708","tree":"e3ca93e7b062056ac7a0fea2228add08c44df070","previous":"v1.35.12-stratum.0-rc.1","previous_sha":"a43c1f82ff52cfc86eb7b463c210bed2d577ae26feafab952dd68ef271e44b90","etcd_previous":"3.6.6","etcd":"3.6.18"}
+    ]
 
 jobs:
-  # Once, so that every job tests the same bytes. No `run` step here is given a token.
+  plan:
+    name: list the targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - id: targets
+        run: |
+          list=$(jq -ce . <<< "$TARGETS")
+          echo "targets=$list" >> "$GITHUB_OUTPUT"
+
+  # Once per target, so that all its jobs test the same bytes. No `run` step here is given a token.
   build:
-    name: build the merge
+    name: build ${{ matrix.target.name }}
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    outputs:
-      commit: ${{ steps.merge.outputs.commit }}
-      tree: ${{ steps.merge.outputs.tree }}
-      sha256: ${{ steps.binary.outputs.sha256 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    env:
+      FIRST_PARENT: ${{ matrix.target.first }}
+      SECOND_PARENT: ${{ matrix.target.second }}
     steps:
       # The source is the workspace itself, where its own actions and Makefile expect to be.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -41,10 +65,15 @@ jobs:
           path: .harness
           persist-credentials: false
       - name: merge
-        id: merge
+        env:
+          COMMIT: ${{ matrix.target.commit }}
+          TREE: ${{ matrix.target.tree }}
         run: |
           mv .harness "$RUNNER_TEMP/harness"
-          "$RUNNER_TEMP/harness/tools/etcd-amd64/merge.sh" . "$FIRST_PARENT" "$SECOND_PARENT" | tee -a "$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/harness/tools/etcd-amd64/merge.sh" . "$FIRST_PARENT" "$SECOND_PARENT" | tee "$RUNNER_TEMP/merge"
+          for line in "commit=$COMMIT" "tree=$TREE"; do
+            grep -qx "$line" "$RUNNER_TEMP/merge" || { echo "::error::not the pinned merge"; exit 1; }
+          done
       - uses: ./.github/actions/runner-prep
       - uses: ./.github/actions/node-prep
       - id: pins
@@ -60,22 +89,24 @@ jobs:
           make images TARGET_ARCH=amd64
           make package TARGET_ARCH=amd64
           make smoke TARGET_ARCH=amd64
+      # The digest travels with the binary: matrix jobs cannot each have their own job output.
       - name: digest of the binary
-        id: binary
         run: |
           sha=$(sha256sum dist/stratum | cut -d' ' -f1)
           echo "stratum, sha256: $sha"
-          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "$sha" > dist/stratum.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: stratum-merge-amd64
-          path: dist/stratum
+          name: stratum-merge-${{ matrix.target.name }}-amd64
+          path: |
+            dist/stratum
+            dist/stratum.sha256
           retention-days: 7
           if-no-files-found: error
 
   upgrade:
-    name: merge ${{ matrix.topology }} attempt ${{ matrix.attempt }}
-    needs: build
+    name: ${{ matrix.target.name }} ${{ matrix.topology }} attempt ${{ matrix.attempt }}
+    needs: [plan, build]
     runs-on: ubuntu-latest
     timeout-minutes: 80
     strategy:
@@ -83,13 +114,16 @@ jobs:
       # Leaves most of the repository's job slots to ordinary CI.
       max-parallel: 4
       matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
         topology: [single, ha]
-        attempt: [1, 2, 3, 4, 5, 6]
+        attempt: [1, 2, 3]
     env:
-      PREVIOUS_TAG: v1.37.4-stratum.0-rc.1
-      PREVIOUS_SHA: d8bf102d45cea64f08313b50f2d27fb223179e9cd9c6f15c1e8ce006af21da7a
-      ETCD_PREVIOUS: 3.7.0
-      ETCD: 3.7.3
+      FIRST_PARENT: ${{ matrix.target.first }}
+      SECOND_PARENT: ${{ matrix.target.second }}
+      PREVIOUS_TAG: ${{ matrix.target.previous }}
+      PREVIOUS_SHA: ${{ matrix.target.previous_sha }}
+      ETCD_PREVIOUS: ${{ matrix.target.etcd_previous }}
+      ETCD: ${{ matrix.target.etcd }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -103,17 +137,18 @@ jobs:
           persist-credentials: false
       - name: make the same merge, and check the host
         env:
-          COMMIT: ${{ needs.build.outputs.commit }}
-          TREE: ${{ needs.build.outputs.tree }}
+          TARGET: ${{ matrix.target.name }}
+          COMMIT: ${{ matrix.target.commit }}
+          TREE: ${{ matrix.target.tree }}
         run: |
           harness/tools/etcd-amd64/merge.sh src "$FIRST_PARENT" "$SECOND_PARENT" > "$RUNNER_TEMP/merge"
           for line in "commit=$COMMIT" "tree=$TREE"; do
-            grep -qx "$line" "$RUNNER_TEMP/merge" || { echo "::error::not the merge that was built"; exit 1; }
+            grep -qx "$line" "$RUNNER_TEMP/merge" || { echo "::error::not the pinned merge"; exit 1; }
           done
           mkdir -p "$RUNNER_TEMP/out/public"
           info="$RUNNER_TEMP/out/public/run-info.txt"
           {
-            echo "merge of $SECOND_PARENT into $FIRST_PARENT"
+            echo "target: $TARGET, merge of $SECOND_PARENT into $FIRST_PARENT"
             cat "$RUNNER_TEMP/merge"
             echo "uname -m: $(uname -m)"
             echo "job branch commit: $GITHUB_SHA"
@@ -127,15 +162,13 @@ jobs:
           python3 -I harness/tools/etcd-amd64/test_publish.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: stratum-merge-amd64
+          name: stratum-merge-${{ matrix.target.name }}-amd64
           path: artifact
       - name: check the binary
-        env:
-          BINARY_SHA: ${{ needs.build.outputs.sha256 }}
         run: |
           sha=$(sha256sum artifact/stratum | cut -d' ' -f1)
-          [[ $sha == "$BINARY_SHA" ]] || { echo "::error::not the binary that was built"; exit 1; }
-          echo "stratum under test, sha256: $BINARY_SHA" | tee -a "$RUNNER_TEMP/out/public/run-info.txt"
+          [[ $sha == "$(cat artifact/stratum.sha256)" ]] || { echo "::error::not the binary that was built"; exit 1; }
+          echo "stratum under test, sha256: $sha" | tee -a "$RUNNER_TEMP/out/public/run-info.txt"
           mkdir -p src/dist
           install -m 0755 artifact/stratum src/dist/stratum
       - name: fetch the published release
@@ -172,7 +205,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: etcd-amd64-merge-${{ matrix.topology }}-attempt${{ matrix.attempt }}-${{ github.run_attempt }}
+          name: etcd-amd64-${{ matrix.target.name }}-${{ matrix.topology }}-attempt${{ matrix.attempt }}-${{ github.run_attempt }}
           retention-days: 90
           if-no-files-found: warn
           path: |

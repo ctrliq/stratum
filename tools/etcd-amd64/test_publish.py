@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -436,6 +437,20 @@ class JobLog(unittest.TestCase):
             self.assertNotEqual(merge(repo, base, parents[1]).returncode, 0)  # not where the checkout is
             self.assertNotEqual(merge(repo, parents[0], "0" * 40).returncode, 0)  # no such second parent
             self.assertNotEqual(merge(repo, parents[0], base).returncode, 0)  # already contained: no merge
+
+    def test_the_workflow_targets_are_complete(self):
+        workflow = HERE.parents[1] / ".github" / "workflows" / "etcd-amd64-upgrade-test.yml"
+        if not workflow.is_file():
+            self.skipTest("no workflow beside these scripts")
+        text = workflow.read_text()
+        targets = json.loads(text.split("TARGETS: >-\n", 1)[1].split("\njobs:", 1)[0])
+        used = set(re.findall(r"matrix\.target\.(\w+)", text))
+        self.assertEqual(len({t["name"] for t in targets}), len(targets))
+        for target in targets:
+            self.assertEqual(set(target), used, target["name"])
+            for key in ("first", "second", "commit", "tree"):
+                self.assertRegex(target[key], r"\A[0-9a-f]{40}\Z", key)
+            self.assertRegex(target["previous_sha"], r"\A[0-9a-f]{64}\Z")
 
     def test_the_workflow_runs_the_step(self):
         workflow = HERE.parents[1] / ".github" / "workflows" / "etcd-amd64-upgrade-test.yml"
