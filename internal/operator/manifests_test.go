@@ -1368,6 +1368,58 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 	}
 }
 
+// cp1 keeps its record of a stack removed from it while another control plane
+// leads. What a person has since made by hand under the same name is theirs.
+func TestPruneKeepsAnObjectRecreatedByHandAfterItsStackWasRemoved(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t)
+	dirA, dirB := r.dir, t.TempDir()
+	for _, name := range []string{"cp1", "cp2"} {
+		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// base is staged on both; mine is dropped by hand on cp1 only.
+	base := configMap("base", "kube-system")
+	writeManifest(t, filepath.Join(dirA, "base", "stack.yaml"), base)
+	writeManifest(t, filepath.Join(dirB, "base", "stack.yaml"), base)
+	writeManifest(t, filepath.Join(dirA, "mine", "stack.yaml"), configMap("data", "kube-system"))
+	if _, err := RecordDesiredGeneration(ctx, r.fakeCs, DigestBundles(map[string][]byte{"base/stack.yaml": []byte(base)}), "test", []string{"base"}); err != nil {
+		t.Fatal(err)
+	}
+	for node, dir := range map[string]string{"cp1": dirA, "cp2": dirB} {
+		if err := syncInventory(ctx, r.fakeCs, dir, node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dA, dB := r.deployerFor(dirA, "cp1"), r.deployerFor(dirB, "cp2")
+	dA.reconcileManifests(ctx, "10.0.0.1", "10.0.0.11")
+	assertApplied(t, r, "data")
+	dB.reconcileManifests(ctx, "10.0.0.1", "10.0.0.11")
+
+	if err := os.RemoveAll(filepath.Join(dirA, "mine")); err != nil {
+		t.Fatal(err)
+	}
+	gvr := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	if err := r.fakeDyn.Tracker().Delete(gvr, "kube-system", "data"); err != nil {
+		t.Fatal(err)
+	}
+	byHand := labelled("v1", "ConfigMap", "kube-system", "data", "")
+	byHand.SetLabels(nil)
+	if err := r.fakeDyn.Tracker().Add(byHand); err != nil {
+		t.Fatal(err)
+	}
+	r.reset()
+	dA.reconcileManifests(ctx, "10.0.0.1", "10.0.0.11")
+
+	if len(r.deletes) != 0 {
+		t.Errorf("deletes %v, want none", r.deleteNames())
+	}
+	if refs := clusterInventory(t, r.fakeCs).Nodes["cp1"]["mine"]; len(refs) != 0 {
+		t.Errorf("cp1 still records %+v", refs)
+	}
+}
+
 // forbidGet makes every read of a ConfigMap object fail as Forbidden.
 func forbidGet(r *manifestReactor) {
 	r.fakeDyn.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
@@ -1385,15 +1437,18 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 		remote     string // stack cp2 records the object under, if any
 		remoteGVK  string // the GVK cp2 recorded, when not the served one
 		label      string // the live object's stack label
+		staged     bool   // cp1's stack "old" is one the release stages
 		forbidden  bool
 		wantDelete bool
 		wantOwn    bool // cp1 still records its ref
 		wantRemote bool // cp2 still records its ref
 	}{
 		{name: "another node's stack owns it", remote: "myapp", label: "myapp", wantRemote: true},
-		{name: "no label", remote: "myapp", wantRemote: true},
-		{name: "no label, recorded under a retired version", remote: "myapp", remoteGVK: "v0,ConfigMap", wantRemote: true},
-		{name: "no label, record cannot be parsed", remote: "myapp", remoteGVK: "ConfigMap", wantRemote: true},
+		{name: "no label, hand-dropped stack"},
+		{name: "no label, staged stack", staged: true, wantDelete: true},
+		{name: "no label, another node's stack records it", staged: true, remote: "myapp", wantRemote: true},
+		{name: "no label, recorded under a retired version", staged: true, remote: "myapp", remoteGVK: "v0,ConfigMap", wantRemote: true},
+		{name: "no label, record cannot be parsed", staged: true, remote: "myapp", remoteGVK: "ConfigMap", wantRemote: true},
 		{name: "cannot be read", remote: "myapp", label: "myapp", forbidden: true, wantOwn: true, wantRemote: true},
 		{name: "owner not recorded yet", label: "myapp"},
 		{name: "same stack on both nodes", remote: "old", label: "old", wantDelete: true},
@@ -1413,7 +1468,11 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 				ref.GVK = cmp.Or(tc.remoteGVK, ref.GVK)
 				cp2[tc.remote] = []objRef{ref}
 			}
-			seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {"old": {kubeCM("data")}}, "cp2": cp2}})
+			inv := pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {"old": {kubeCM("data")}}, "cp2": cp2}}
+			if tc.staged {
+				inv.Desired = &desiredGeneration{Generation: 1, Stacks: []string{"old"}}
+			}
+			seedInventory(t, r.fakeCs, inv)
 			for _, name := range []string{"cp1", "cp2"} {
 				if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
 					t.Fatal(err)
@@ -1427,7 +1486,7 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 			if got := len(r.deletes) == 1; got != tc.wantDelete {
 				t.Errorf("deletes %v, want a delete: %v", r.deleteNames(), tc.wantDelete)
 			}
-			inv := clusterInventory(t, r.fakeCs)
+			inv = clusterInventory(t, r.fakeCs)
 			if got := len(inv.Nodes["cp1"]["old"]) == 1; got != tc.wantOwn {
 				t.Errorf("cp1 records its ref = %v, want %v", got, tc.wantOwn)
 			}

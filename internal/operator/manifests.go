@@ -82,6 +82,7 @@ import (
 	"github.com/ctrliq/stratum/internal/addons"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/nodestate"
+	"github.com/ctrliq/stratum/internal/stackpath"
 )
 
 // manifestResync forces a periodic re-apply even when a file's bytes are
@@ -846,7 +847,8 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 				complete = false
 				continue
 			}
-			deleted, err := d.pruneRef(ctx, stack, id, gvr, false)
+			// With no inventory, only the bundled names are known to be staged.
+			deleted, err := d.pruneRef(ctx, stack, id, gvr, slices.Contains(stackpath.Bundled, stack))
 			if err != nil {
 				log.Printf("manifests: prune %s %s/%s (stack %s): %v", r.GVK, r.Namespace, r.Name, stack, err)
 				// Keep it in the record so the next pass retries the delete.
@@ -912,9 +914,10 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	keep := d.keepSet(current, loose)
 	// Staged and cluster stacks are the same on every control plane. A
 	// hand-dropped stack may exist on one only, so no other can retire it.
-	bundled := func(stack string) bool {
-		return d.isClusterStack(stack) || inv.Desired != nil && slices.Contains(inv.Desired.Stacks, stack)
+	staged := func(stack string) bool {
+		return inv.Desired != nil && slices.Contains(inv.Desired.Stacks, stack)
 	}
+	bundled := func(stack string) bool { return d.isClusterStack(stack) || staged(stack) }
 	kept := map[string][]objRef{}
 	for _, node := range sortedStringKeys(inv.Nodes) {
 		for stack, refs := range d.heldRefs(held, keep, inv.Nodes[node]) {
@@ -957,7 +960,14 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// deleted this pass: the object is gone and this reference
 					// leaves the entry with it.
 				default:
-					gone, derr := d.pruneRef(ctx, stack, id, gvr, recordedIn(remote, r, id))
+					// A cluster stack's ref is recorded before its object is
+					// applied, and a hand-dropped stack's can outlive its object,
+					// on a control plane that led before. So only a staged
+					// stack's ref is proof enough to take an unlabelled object.
+					// The bundled names are reserved, record of staging or not.
+					takeUnlabelled := (staged(stack) || slices.Contains(stackpath.Bundled, stack)) &&
+						!d.isClusterStack(stack) && !recordedIn(remote, r, id)
+					gone, derr := d.pruneRef(ctx, stack, id, gvr, takeUnlabelled)
 					if derr != nil {
 						log.Printf("manifests: prune %s %s/%s (node %s, stack %s): %v", r.GVK, r.Namespace, r.Name, node, stack, derr)
 						retained = append(retained, r)
@@ -1146,18 +1156,17 @@ func (d *manifestDeployer) updateLooseOwnership(inv *pruneInventory, current map
 }
 
 // pruneRef deletes the object a recorded ref of stack stands for, unless its
-// label names another stack: the ref is stale. An unlabelled object is left too
-// where the record alone does not prove ownership: for a cluster stack, whose
-// ref is recorded before its object is applied, and when shared, meaning another
-// control plane's hand-dropped stack records it. An object left in place loses
-// only this ref. deleted is false for it, and another stack's ref to the same
-// object still stands.
+// label names another stack: the ref is stale. The operator labels what it
+// applies from a stack, so an object without the label was changed or replaced
+// by someone else, or never applied: it is left too unless takeUnlabelled. An
+// object left in place loses only this ref. deleted is false for it, and
+// another stack's ref to the same object still stands.
 //
 // The delete is conditional on the object the label was read from. Any write in
 // between, a status update included, is a conflict and the object is read again,
 // three times in all with no wait. After that the ref stays recorded and the
 // next pass retries.
-func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource, shared bool) (deleted bool, err error) {
+func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource, takeUnlabelled bool) (deleted bool, err error) {
 	ri := d.dyn.Resource(gvr).Namespace(id.namespace)
 	err = retry.RetryOnConflict(wait.Backoff{Steps: 3}, func() error {
 		obj, err := ri.Get(ctx, id.name, metav1.GetOptions{})
@@ -1168,7 +1177,7 @@ func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIde
 		if err != nil {
 			return err
 		}
-		if label := obj.GetLabels()[group+"/stack"]; label != stack && (label != "" || shared || d.isClusterStack(stack)) {
+		if label := obj.GetLabels()[group+"/stack"]; label != stack && (label != "" || !takeUnlabelled) {
 			log.Printf("manifests: %s %s/%s is recorded for stack %s and does not carry its label, so it is left in place", id.gr, id.namespace, id.name, stack)
 			return nil
 		}
