@@ -1198,11 +1198,12 @@ func (d *manifestDeployer) updateLooseOwnership(inv *pruneInventory, current map
 }
 
 // pruneRef deletes the object a recorded ref of stack stands for, unless its
-// label names another stack: the ref is stale. The operator labels what it
-// applies from a stack, so an object without the label was changed or replaced
-// by someone else, or never applied: it is left too unless takeUnlabelled. An
-// object left in place loses only this ref. deleted is false for it, and
-// another stack's ref to the same object still stands.
+// label names another stack: the ref is stale. takeUnlabelled says the record
+// alone proves the object is the stack's, label or none. Where it does not, the
+// object has to carry the label and the operator's apply, which one recreated by
+// hand lacks even when the copy kept the label. An object left in place loses
+// only this ref. deleted is false for it, and another stack's ref to the same
+// object still stands.
 //
 // The delete is conditional on the object the label was read from. Any write in
 // between, a status update included, is a conflict and the object is read again,
@@ -1219,8 +1220,15 @@ func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIde
 		if err != nil {
 			return err
 		}
-		if label := obj.GetLabels()[group+"/stack"]; label != stack && (label != "" || !takeUnlabelled) {
-			log.Printf("manifests: %s %s/%s is recorded for stack %s and does not carry its label, so it is left in place", id.gr, id.namespace, id.name, stack)
+		label := obj.GetLabels()[group+"/stack"]
+		ours := label == stack && slices.ContainsFunc(obj.GetManagedFields(), func(f metav1.ManagedFieldsEntry) bool {
+			return f.Manager == fieldManager && f.Operation == metav1.ManagedFieldsOperationApply
+		})
+		if takeUnlabelled {
+			ours = label == stack || label == ""
+		}
+		if !ours {
+			log.Printf("manifests: %s %s/%s is recorded for stack %s, but does not show that the stack applied it, so it is left in place", id.gr, id.namespace, id.name, stack)
 			return nil
 		}
 		uid, version := obj.GetUID(), obj.GetResourceVersion()

@@ -272,7 +272,7 @@ func (r *manifestReactor) resolveAPIServer(ctx context.Context, vip, selfIP stri
 // store keeps what a pass applied, so that a later read finds it. A loose
 // file's apply takes the stack label off, as it does on a real apiserver.
 func (r *manifestReactor) store(pa clienttesting.PatchActionImpl, obj *unstructured.Unstructured) error {
-	stored := obj.DeepCopy()
+	stored := appliedByOperator(obj.DeepCopy())
 	stored.SetNamespace(pa.GetNamespace())
 	err := r.fakeDyn.Tracker().Create(pa.GetResource(), stored, pa.GetNamespace())
 	if apierrors.IsAlreadyExists(err) {
@@ -1310,11 +1310,7 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var objs []runtime.Object
 			if tc.exists {
-				objs = append(objs, &unstructured.Unstructured{Object: map[string]interface{}{
-					"apiVersion": "v1", "kind": "ConfigMap",
-					"metadata": map[string]interface{}{"name": "data", "namespace": "kube-system",
-						"labels": map[string]interface{}{group + "/stack": tc.stack}},
-				}})
+				objs = append(objs, labelled("v1", "ConfigMap", "kube-system", "data", tc.stack))
 			}
 			r := deployFixture(t, objs...)
 			if tc.forbidden {
@@ -1531,6 +1527,7 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 		remoteGVK  string // the GVK cp2 recorded, when not the served one
 		label      string // the live object's stack label
 		staged     bool   // cp1's stack "old" is one the release stages
+		byHand     bool   // the operator never applied the live object
 		forbidden  bool
 		wantDelete bool
 		wantOwn    bool // cp1 still records its ref
@@ -1539,6 +1536,8 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 		{name: "another node's stack owns it", remote: "myapp", label: "myapp", wantRemote: true},
 		{name: "no label, hand-dropped stack"},
 		{name: "no label, staged stack", staged: true, wantDelete: true},
+		{name: "labelled copy, hand-dropped stack", label: "old", byHand: true},
+		{name: "labelled copy, staged stack", label: "old", byHand: true, staged: true, wantDelete: true},
 		{name: "no label, another node's stack records it", staged: true, remote: "myapp", wantRemote: true},
 		{name: "no label, recorded under a retired version", staged: true, remote: "myapp", remoteGVK: "v0,ConfigMap", wantRemote: true},
 		{name: "no label, record cannot be parsed", staged: true, remote: "myapp", remoteGVK: "ConfigMap", wantRemote: true},
@@ -1550,6 +1549,9 @@ func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
 			obj := labelled("v1", "ConfigMap", "kube-system", "data", tc.label)
 			if tc.label == "" {
 				obj.SetLabels(nil)
+			}
+			if tc.byHand {
+				obj.SetManagedFields(nil)
 			}
 			r := deployFixture(t, obj)
 			if tc.forbidden {

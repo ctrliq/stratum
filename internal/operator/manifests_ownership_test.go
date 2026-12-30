@@ -18,6 +18,13 @@ import (
 	"github.com/ctrliq/stratum/internal/addons"
 )
 
+// appliedByOperator gives obj the managedFields entry the operator's apply
+// leaves, which the fake client does not record.
+func appliedByOperator(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	obj.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: fieldManager, Operation: metav1.ManagedFieldsOperationApply}})
+	return obj
+}
+
 func labelled(apiVersion, kind, ns, name, stack string) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
 	u.SetAPIVersion(apiVersion)
@@ -25,7 +32,7 @@ func labelled(apiVersion, kind, ns, name, stack string) *unstructured.Unstructur
 	u.SetNamespace(ns)
 	u.SetName(name)
 	u.SetLabels(map[string]string{group + "/stack": stack})
-	return u
+	return appliedByOperator(u)
 }
 
 func TestUnrecordedStackLabelsDoNotAuthorizeDeletion(t *testing.T) {
