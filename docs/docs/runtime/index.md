@@ -449,7 +449,15 @@ node. It names the URL or address and the reason, `scheme not permitted` or
 ```
 
 If you cannot fix the registry yet, set containerd to log these requests
-instead of blocking them. On each node that pulls from the registry, create
+instead of blocking them.
+
+!!! warning "This turns off a security fix for every registry"
+    The policy fixes CVE-2026-53490. Without it, an untrusted registry can make
+    containerd send requests to internal addresses, and can receive a token that
+    one of them returns. This applies to every image the node pulls, not only
+    those from the registry you are fixing.
+
+On each node that pulls from the registry, create
 `/etc/containerd/conf.d/destination-policy.toml`, and its directory if the node
 has none:
 
@@ -466,12 +474,7 @@ Then restart containerd:
 # /usr/local/bin/stratum runtime restart
 ```
 
-!!! warning "This turns off a security fix for every registry"
-    The policy fixes CVE-2026-53490. Without it, an untrusted registry can make
-    containerd send requests to internal addresses, and can receive a token that
-    one of them returns. This applies to every image the node pulls, not only
-    those from the registry you are fixing. Delete the file and restart
-    containerd again once the registry is fixed.
+Delete the file and restart containerd again once the registry is fixed.
 
 If your own containerd drop-in sets `use_local_image_pull = true`, or an option
 that makes containerd fall back to it, set
