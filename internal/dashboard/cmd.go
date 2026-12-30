@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/time/rate"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -70,7 +69,6 @@ and must not cross a network in the clear.`,
 				TLSCert:       tlsCert,
 				TLSKey:        tlsKey,
 				NodeShell:     nodeShell,
-				NodeShellSet:  cmd.Flags().Changed("enable-node-shell"),
 				SessionTTL:    sessionTTL,
 				AllowInsecure: allowInsecure,
 				SessionKey:    sessionKey,
@@ -84,8 +82,8 @@ and must not cross a network in the clear.`,
 	f.StringVar(&publicURL, "public-url", "", "the scheme://host[:port] users reach the dashboard on, when it sits behind a proxy or ingress")
 	f.StringVar(&tlsCert, "tls-cert", "", "PEM certificate chain to serve TLS with")
 	f.StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
-	f.BoolVar(&nodeShell, "enable-node-shell", true,
-		"allow the node shell: a privileged hostPID pod that nsenters into the host, i.e. a root shell on the node. The caller's own RBAC still has to permit it; --enable-node-shell=false withholds it")
+	f.BoolVar(&nodeShell, "enable-node-shell", false,
+		"allow the node shell: a privileged hostPID pod that nsenters into the host, i.e. a root shell on the node. Off unless passed, and the caller's own RBAC still has to permit it")
 	f.DurationVar(&sessionTTL, "session-ttl", defaultTTL, "how long a session lasts before the user signs in again")
 	f.BoolVar(&allowInsecure, "insecure-http", false,
 		"serve a non-loopback address over plain HTTP anyway, for a deployment that terminates TLS in front of this process. Requires --public-url, so the session cookie's Secure flag follows the scheme users actually arrive on")
@@ -101,7 +99,6 @@ type options struct {
 	TLSCert       string
 	TLSKey        string
 	NodeShell     bool
-	NodeShellSet  bool
 	SessionTTL    time.Duration
 	AllowInsecure bool
 	SessionKey    string
@@ -123,14 +120,9 @@ func nodeShellImageOrErr(enabled bool, image string) (string, error) {
 	}
 	if !nodeShellImageStamped(image) {
 		return "", fmt.Errorf("--enable-node-shell needs the bundled node-shell image, but this build has none stamped (%q). "+
-			"Rebuild from a release so build/versions.mk stamps the image, or pass --enable-node-shell=false", image)
+			"Rebuild from a release so build/versions.mk stamps the image, or leave --enable-node-shell out", image)
 	}
 	return image, nil
-}
-
-// nodeShellFallsBack reports whether the default-on node shell turns off for want of an image.
-func nodeShellFallsBack(enabled, explicit bool, image string) bool {
-	return enabled && !explicit && !nodeShellImageStamped(image)
 }
 
 func nodeShellImageStamped(image string) bool {
@@ -198,11 +190,6 @@ func run(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
-	if nodeShellFallsBack(o.NodeShell, o.NodeShellSet, version.NsenterImage) {
-		log.Warn("the node shell is on by default but this build has no node-shell image stamped, so it is off; "+
-			"pass --enable-node-shell to make that an error instead", "image", version.NsenterImage)
-		o.NodeShell = false
-	}
 	nodeShellImage, err := nodeShellImageOrErr(o.NodeShell, version.NsenterImage)
 	if err != nil {
 		return err
@@ -218,7 +205,7 @@ func run(ctx context.Context, o options) error {
 		https:          secureCookie,
 		version:        version.StratumVersion,
 		log:            log,
-		logins:         rate.NewLimiter(5, 10),
+		logins:         newLoginLimiter(loginRate, loginBurst),
 	}
 
 	var certs *certReloader

@@ -188,7 +188,7 @@ downstream dependency on this repo's Go packages (`pkg/cli`).
 | `src/app.jsx` | Router (`react-router-dom` v7), boot (config → session), the shell. |
 | `src/ui/shell.jsx` | `AppShell`: logo, cluster identity block, the sidebar (rendered from `registry.js`), breadcrumbs, user menu, and the `Modal`/`StatusPill`/`PaneShell`/`Meter`/`Sparkline` façades. |
 | `src/screens/` | `overview`, `workloads`, `infra` (Nodes/Events/Helm), `tabbed` (Storage/RBAC), `login`, `terminal`. |
-| `src/node-shell.js` | The node host-shell debug Job's lifecycle: create (a batch/v1 Job whose template is the privileged hostPID pod), the readiness poll of the Job-derived pod, and the Job's drawer-close and pagehide delete paths — sign-out's bounded deletes live in `app.jsx` — bounded in the cluster by `activeDeadlineSeconds`, with the TTL controller's `ttlSecondsAfterFinished` deleting the finished Job. |
+| `src/node-shell.js` | The node host-shell debug Job's lifecycle: create (a batch/v1 Job whose template is the privileged hostPID pod), the readiness poll of the Job-derived pod, and the lease renewal, and the Job's drawer-close, pagehide and session-end delete paths — sign-out's bounded deletes live in `app.jsx` — bounded in the cluster by `activeDeadlineSeconds`, with the TTL controller's `ttlSecondsAfterFinished` deleting the finished Job. |
 | `src/resources.jsx`, `src/ui/resource-list.jsx` | Descriptor-driven generic resource lists (every other route); their column renderers run the shared rules from `k8s-rules.js`. |
 
 ## Routes
@@ -240,21 +240,26 @@ controls appear once you have a session — the apiserver still being the only
 authorizer.
 
 The node shell is the one control the server can withhold outright
-(`--enable-node-shell`, default on; `=false` withholds it), and it refuses the Job create and the
+(`--enable-node-shell`, default off), and it refuses the Job create and the
 exec itself, not just in the UI. The shell is a batch/v1 Job named
 `stratum-node-shell-<suffix>` whose pod template carries the privileged
 hostPID pod pinned to the node; the drawer execs into the Job-derived pod.
 Its life is bounded in the cluster twice over: the pod template's
 `activeDeadlineSeconds` is 3600 — its one container sleeps exactly that long,
 and once the pod starts the kubelet enforces the hour independently of the
-tab — and the Job itself carries the same deadline, so the Job controller
-requests termination after an hour even when the pod never starts.
-Opening a shell needs the signing user's own RBAC to grant `jobs create` and
-`jobs delete` for the `batch` group in namespace `default`, plus `pods get`
+tab — and the Job's own `activeDeadlineSeconds` is a lease of 300 seconds that
+the open drawer moves ahead every minute, never past the hour. When nobody
+renews it, because the tab is gone, the session ended or the computer sleeps,
+the Job controller ends the shell.
+Opening a shell needs the signing user's own RBAC to grant `jobs create`,
+`jobs patch` and `jobs delete` for the `batch` group in namespace
+`stratum-node-shell`, plus `pods get`
 and `pods list` for the readiness poll and `pods/exec` for the exec into the
 Job's pod — the exec target is a Job, so a token
 that could create pods but not jobs must be widened before the shell will
-start. A token granted the `jobs` create/delete and exec verbs but not
+start. The dashboard stack ships that namespace when the shell is on. Under
+`stratum dash` on a cluster without it, the first shell creates it, if the
+user may. A token granted the `jobs` and exec verbs but not
 `pods get` and `pods list` opens the Job, but the readiness poll times out
 against it.
 
@@ -262,15 +267,16 @@ Once the Job finishes — the sleep ends, the pod fails, or a deadline ended
 it — `ttlSecondsAfterFinished` (600) has the TTL controller delete the
 finished Job, its pod with it. That controller is the cleanup: no
 session, tab or sweep is needed to keep finished shell objects off the
-object list. Signing out waits up to three seconds for pending shell
+object list. A terminal that closes, as after `exit`, deletes its Job at once.
+Signing out waits up to three seconds for pending shell
 creates, then attempts to delete each registered Job before logout clears
 the session cookie — best-effort acceleration of that same teardown, not the
 cleanup itself. Each delete has its own three-second bound; a failed or
-unfinished attempt is reported. When the tab goes away instead, a `pagehide`
-handler sends each open Job's delete on a keepalive fetch; that cleanup is
+unfinished attempt is reported. When the tab goes away instead, or a 401 ends
+the session, each open Job's delete goes out on a keepalive fetch; that cleanup is
 best-effort in every direction — the browser may drop the request
 mid-teardown, the apiserver may refuse what arrives, and neither failure is
-surfaced. The deadline requests termination; once the Job reaches `Failed`
+surfaced. A deadline requests termination; once the Job reaches `Failed`
 or `Complete`, the TTL controller makes it eligible for cleanup after 600
 seconds. An unreachable node can delay pod termination and therefore delay
 Job completion and TTL cleanup. Kubernetes documents the ordering of
@@ -292,6 +298,9 @@ the leftovers by hand, list the candidates first:
 ```bash
 kubectl get pods -n default -l app=stratum-node-shell
 ```
+
+Earlier builds also ran the shell's Jobs in `default`. Those delete themselves
+through the same TTL.
 
 Every pod the node-shell feature ever created, bare pod or Job pod, carries
 that label. For each pod in the list, confirm two things before deleting it:

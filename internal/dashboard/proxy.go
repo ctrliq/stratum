@@ -212,6 +212,8 @@ func newProxy(t *target, enableNodeShell bool, log *slog.Logger) *proxy {
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			switch {
+			case errors.Is(context.Cause(r.Context()), errSessionEnded):
+				writeStatus(w, http.StatusUnauthorized, "Unauthorized", errSessionEnded.Error(), "unauthenticated")
 			case errors.Is(err, context.DeadlineExceeded):
 				writeStatus(w, http.StatusGatewayTimeout, "Timeout", "the apiserver did not answer within "+requestTimeout.String(), "upstream-timeout")
 			case errors.Is(err, context.Canceled):

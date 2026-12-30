@@ -68,8 +68,8 @@ Under `spec` in `/etc/stratum/config.yaml`:
 | `dashboard.nodePort` | `30443`; `0` for a ClusterIP only | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.publicURL` | none | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `dashboard.tlsSecretName` | none: a certificate from the dashboard CA | [The dashboard](../cluster-admin/index.md#the-dashboard) |
-| `dashboard.enableNodeShell` | `true`; a profile can make it `false` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
-| `dashboard.tokenSecrets` | `true` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
+| `dashboard.enableNodeShell` | `false` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
+| `dashboard.tokenSecrets` | `false` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `networkPolicy.defaultDeny.namespaces` | none: no default deny; 1 to 64 namespaces; read on control planes | [Network policy](../networking-storage/index.md#network-policy) |
 | `node.labels` | none | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
 | `node.runtimeHandlers` | none: pods run under runc | [Node labels, taints and runtime handlers](../installation/configuration.md#node-labels-taints-and-runtime-handlers) |
@@ -115,8 +115,9 @@ For the rights each ServiceAccount, Role and binding grants, see
 | `stratum-dashboard/stratum-dashboard-tls` | Secret | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `stratum-dashboard/stratum-dashboard-session` | Secret | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 | `kube-system/stratum-dashboard-ca` | Secret, the dashboard's own CA | [The dashboard](../cluster-admin/index.md#certificate) |
-| `stratum-dashboard/stratum-dashboard-admin-token`, `stratum-dashboard-viewer-token` | Secret, sign-in tokens | [The dashboard](../cluster-admin/index.md#the-dashboard) |
-| `stratum-dashboard-admin`, `stratum-dashboard-viewer` | ServiceAccount and ClusterRoleBinding (`cluster-admin`, `view`) | [The dashboard](../cluster-admin/index.md#the-dashboard) |
+| `stratum-dashboard/stratum-dashboard-admin-token`, `stratum-dashboard-viewer-token` | Secret, sign-in tokens, with `tokenSecrets: true` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
+| `stratum-dashboard-admin`, `stratum-dashboard-viewer` | ServiceAccount and ClusterRoleBinding (`cluster-admin`, `view`), with `tokenSecrets: true` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
+| `stratum-node-shell` | Namespace the node shells run in, with `enableNodeShell: true` | [The dashboard](../cluster-admin/index.md#the-dashboard) |
 
 ## Timings and defaults
 

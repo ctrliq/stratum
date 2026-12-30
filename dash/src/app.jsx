@@ -48,8 +48,8 @@ import { getScreen, screenLabel } from './registry.js';
 // ---- sign-out: the shells go before the cookie does -------------------------
 // The logout POST clears the session cookie server-side, and every Kubernetes
 // call the SPA makes rides that cookie through the proxy — a DELETE sent after
-// it is just a 401, and an open host-shell Job would sit out its full
-// activeDeadlineSeconds on the node. So the flow first attempts each open
+// it is just a 401, and an open host-shell Job would sit out the rest of its
+// lease on the node. So the flow first attempts each open
 // shell's Job delete — best-effort acceleration of the teardown the TTL
 // controller owns (a finished Job is deleted by its spec.ttlSecondsAfterFinished,
 // node-shell.js) — bounded per shell so a hung proxy cannot hold sign-out
@@ -214,6 +214,8 @@ function Boot() {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       if (!(config && config.auth && config.auth.required)) return;
+      // Before the session goes: afterwards a shell has no owner to delete it.
+      nodeShell.releaseNodeShells();
       clearSession();
       nodeShell.endNodeShellSession();
       setMe(null); setPhase('login');

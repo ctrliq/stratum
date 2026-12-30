@@ -225,32 +225,46 @@ token's RBAC allows.
     that routinely: the warning is the only sign of an attacker in the middle.
     To skip this step, serve your own certificate with `tlsSecretName`.
 
-4. Get a token. The stack keeps two in Secrets:
-
-    | Secret | ServiceAccount | Access |
-    |---|---|---|
-    | `stratum-dashboard-admin-token` | `stratum-dashboard-admin` | `cluster-admin` |
-    | `stratum-dashboard-viewer-token` | `stratum-dashboard-viewer` | the built-in `view` role: read most resources, no Secrets, no changes |
+4. Get a token. Any ServiceAccount's token works, and you can do what that
+   account's RBAC allows. For an admin account, once per cluster:
 
     ```console
-    # stratum kubectl -n stratum-dashboard get secret stratum-dashboard-admin-token \
-      -o jsonpath='{.data.token}' | base64 -d; echo
+    # stratum kubectl -n kube-system create serviceaccount dashboard-admin
+
+    # stratum kubectl create clusterrolebinding dashboard-admin \
+      --clusterrole=cluster-admin --serviceaccount=kube-system:dashboard-admin
     ```
 
-    Or use a token for your own ServiceAccount; it can be short-lived:
+    Bind an account to the built-in `view` role instead for someone who should
+    read most resources, but no Secrets, and change nothing. Then print a token:
 
     ```console
-    # stratum kubectl create token <serviceaccount> -n <namespace> --duration=8h
+    # stratum kubectl -n kube-system create token dashboard-admin --duration=8h
     ```
+
+    Keep these accounts out of `stratum-dashboard`: the operator deletes that
+    namespace when the dashboard is disabled.
 
 5. Sign in. Open the address, paste the token into **Service account
    token**, and choose **Sign in**. The session lasts 12 hours, survives a
    restart of the dashboard pod, and ends early if the cluster stops accepting
-   the token. Sign out from the user menu (**Sign out**).
+   the token. Sign out from the user menu (**Sign out**), which ends the session
+   on the server too.
 
-The stored tokens do not expire. Anyone who can read Secrets in
-`stratum-dashboard` can take the admin one, so limit that access, or set
-`tokenSecrets: false` and hand out short-lived tokens instead. When the API
+With `tokenSecrets: true` the stack also keeps two sign-in tokens in Secrets:
+
+| Secret | ServiceAccount | Access |
+|---|---|---|
+| `stratum-dashboard-admin-token` | `stratum-dashboard-admin` | `cluster-admin` |
+| `stratum-dashboard-viewer-token` | `stratum-dashboard-viewer` | the built-in `view` role |
+
+```console
+# /usr/local/bin/stratum kubectl -n stratum-dashboard get secret stratum-dashboard-admin-token \
+  -o jsonpath='{.data.token}' | base64 -d; echo
+```
+
+The stored tokens do not expire, and anyone who can read Secrets in
+`stratum-dashboard` can take the admin one, so limit that access. When the API
 server stops accepting a stored token, as after a `rotate-ca` that replaces the
 service-account signing key, the operator replaces the Secret within about five
 minutes and the cluster fills in a new token. Get it again and sign in with it.
@@ -304,7 +318,8 @@ To serve it on another address, give it a certificate with `--tls-cert` and
 | The browser warns about the certificate | the dashboard CA is not trusted on this machine (step 3), or you used an address the certificate does not name: list its names with the command below. The operator adds a newly joined node to the certificate within a minute |
 | *The cluster did not accept that token.* | the token was cut short when pasted, has expired, or was replaced after a `rotate-ca`; get it again |
 | *Cannot reach the dashboard server.* | the page loaded but the API calls fail: reload, then check the pod's logs (`stratum kubectl -n stratum-dashboard logs deploy/stratum-dashboard`) |
-| Pages show *forbidden* | the token's RBAC does not allow it; the viewer token cannot read Secrets or change anything |
+| Pages show *forbidden* | the token's RBAC does not allow it; an account bound to `view` cannot read Secrets or change anything |
+| *too many sign-in attempts; try again shortly* | wait a second and try again. Browsers that have not signed in before share one limit per address, and behind a proxy or a NodePort many users can share an address: connect through another node, or use a port-forward |
 
 ```console
 $ openssl s_client -connect <address>:30443 </dev/null | openssl x509 -noout -ext subjectAltName
@@ -348,9 +363,15 @@ spec:
     nodePort: 30443                       # 30000-32767; 0 serves on a ClusterIP only
     publicURL: https://dash.example.com   # where users reach it, when that is a proxy or a name; https only
     tlsSecretName: dash-cert              # your certificate instead of the dashboard CA's
-    enableNodeShell: true                 # the privileged node shell; a profile can turn it off by default
-    tokenSecrets: true                    # keep the admin and viewer sign-in tokens as Secrets
+    enableNodeShell: false                # true offers a root shell on nodes
+    tokenSecrets: false                   # true keeps admin and viewer sign-in tokens, which do not expire, as Secrets
 ```
+
+`enableNodeShell: true` adds the `stratum-node-shell` namespace, where every
+node shell runs. A user needs `create`, `patch` and `delete` on Jobs, `get` and
+`list` on Pods, and `create` on `pods/exec` there. Whoever has the last one, or
+`pods/exec` in every namespace, gets root on the node of any shell that is open.
+Setting it back to `false` deletes the namespace and ends open shells.
 
 The dashboard needs the operator: with `spec.operator: false` it is off, and
 `enabled: true` is refused. Setting `enabled: false` and restarting Stratum on

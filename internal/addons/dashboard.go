@@ -15,12 +15,16 @@ var dashboardYAML []byte
 //go:embed manifests/dashboard-tokens.yaml
 var dashboardTokensYAML []byte
 
+//go:embed manifests/dashboard-node-shell.yaml
+var dashboardNodeShellYAML []byte
+
 // The in-cluster dashboard's fixed names, shared with the operator that keeps
 // its Secrets.
 const (
 	DashboardStack         = "dashboard"
 	DashboardNamespace     = "stratum-dashboard"
 	DashboardName          = "stratum-dashboard"
+	NodeShellNamespace     = "stratum-node-shell"
 	DashboardTLSSecret     = "stratum-dashboard-tls"
 	DashboardSessionSecret = "stratum-dashboard-session"
 	DashboardCASecret      = "stratum-dashboard-ca"
@@ -83,6 +87,9 @@ func RenderDashboard(s DashboardSettings) []byte {
 	m = bytes.ReplaceAll(m, []byte("        - __STRATUM_DASH_EXTRA_ARGS__\n"), []byte(strings.Join(lines, "")))
 	if s.TokenSecrets {
 		m = append(m, dashboardTokensYAML...)
+	}
+	if s.NodeShell {
+		m = append(m, dashboardNodeShellYAML...)
 	}
 	return m
 }

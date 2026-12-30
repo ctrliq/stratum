@@ -27,17 +27,18 @@ func TestLoadConfigDashboard(t *testing.T) {
 		wantEnabled bool
 		want        addons.DashboardSettings
 	}{
-		{name: "absent", doc: "spec: {}\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443, NodeShell: true, TokenSecrets: true}},
-		{name: "disabled", doc: "spec:\n  dashboard:\n    enabled: false\n", want: addons.DashboardSettings{NodePort: 30443, NodeShell: true, TokenSecrets: true}},
-		{name: "operator off", doc: "spec:\n  operator: false\n", want: addons.DashboardSettings{NodePort: 30443, NodeShell: true, TokenSecrets: true}},
+		{name: "absent", doc: "spec: {}\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443}},
+		{name: "disabled", doc: "spec:\n  dashboard:\n    enabled: false\n", want: addons.DashboardSettings{NodePort: 30443}},
+		{name: "operator off", doc: "spec:\n  operator: false\n", want: addons.DashboardSettings{NodePort: 30443}},
 		{name: "enabled without the operator", doc: "spec:\n  operator: false\n  dashboard:\n    enabled: true\n", wantErr: "spec.dashboard.enabled needs the operator"},
-		{name: "every field", doc: "spec:\n  dashboard:\n    nodePort: 31000\n    publicURL: https://dash.example.com\n    tlsSecretName: my-cert\n    enableNodeShell: true\n",
+		{name: "every field", doc: "spec:\n  dashboard:\n    nodePort: 31000\n    publicURL: https://dash.example.com\n    tlsSecretName: my-cert\n    enableNodeShell: true\n    tokenSecrets: true\n",
 			wantEnabled: true, want: addons.DashboardSettings{NodePort: 31000, PublicURL: "https://dash.example.com", TLSSecretName: "my-cert", NodeShell: true, TokenSecrets: true}},
-		{name: "cis withholds the node shell", doc: "spec:\n  cis: true\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443, TokenSecrets: true}},
-		{name: "cis with the node shell asked for", doc: "spec:\n  cis: true\n  dashboard:\n    enableNodeShell: true\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443, NodeShell: true, TokenSecrets: true}},
-		{name: "no node shell", doc: "spec:\n  dashboard:\n    enableNodeShell: false\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443, TokenSecrets: true}},
-		{name: "no token Secrets", doc: "spec:\n  dashboard:\n    tokenSecrets: false\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443, NodeShell: true}},
-		{name: "cluster IP only", doc: "spec:\n  dashboard:\n    nodePort: 0\n", wantEnabled: true, want: addons.DashboardSettings{NodeShell: true, TokenSecrets: true}},
+		{name: "cis", doc: "spec:\n  cis: true\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443}},
+		{name: "cis with the node shell asked for", doc: "spec:\n  cis: true\n  dashboard:\n    enableNodeShell: true\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443, NodeShell: true}},
+		{name: "node shell only", doc: "spec:\n  dashboard:\n    enableNodeShell: true\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443, NodeShell: true}},
+		{name: "both refused outright", doc: "spec:\n  dashboard:\n    enableNodeShell: false\n    tokenSecrets: false\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443}},
+		{name: "token Secrets only", doc: "spec:\n  dashboard:\n    tokenSecrets: true\n", wantEnabled: true, want: addons.DashboardSettings{NodePort: 30443, TokenSecrets: true}},
+		{name: "cluster IP only", doc: "spec:\n  dashboard:\n    nodePort: 0\n", wantEnabled: true},
 		{name: "node port out of range", doc: "spec:\n  dashboard:\n    nodePort: 8443\n", wantErr: "spec.dashboard.nodePort 8443 is out of the NodePort range"},
 		{name: "public URL with a path", doc: "spec:\n  dashboard:\n    publicURL: https://dash.example.com/ui\n", wantErr: "spec.dashboard.publicURL"},
 		{name: "public URL not http", doc: "spec:\n  dashboard:\n    publicURL: ftp://dash.example.com\n", wantErr: "spec.dashboard.publicURL"},
@@ -117,7 +118,7 @@ func TestWriteBundlesRefusesTurningTheOperatorOffUnderTheDashboard(t *testing.T)
 	}
 }
 
-func TestTheNodeShellDefaultIsTheProfiles(t *testing.T) {
+func TestTheNodeShellIsOffByDefaultUnderEveryProfile(t *testing.T) {
 	prev := profile.All()
 	t.Cleanup(func() { _ = profile.SetRegistered(prev) })
 	if err := profile.SetRegistered(append(prev,
@@ -126,22 +127,11 @@ func TestTheNodeShellDefaultIsTheProfiles(t *testing.T) {
 	)); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name, profile string
-		want          bool
-	}{
-		{"no profile", "", true},
-		{"a profile that leaves the shell on", "open", true},
-		{"a profile other than cis that disables it", "locked", false},
-		{"the cis profile", "cis", false},
-		{"a profile this binary does not register", "ghost", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := &ClusterConfig{}
-			c.Spec.Profile = tc.profile
-			if got := c.nodeShellDefault(); got != tc.want {
-				t.Errorf("node shell default = %v, want %v", got, tc.want)
-			}
-		})
+	for _, name := range []string{"", "open", "locked", "cis"} {
+		c := &ClusterConfig{}
+		c.Spec.Profile = name
+		if c.DashboardSettings().NodeShell {
+			t.Errorf("profile %q: the node shell is on without being asked for", name)
+		}
 	}
 }

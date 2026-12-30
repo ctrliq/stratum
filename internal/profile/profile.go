@@ -130,8 +130,8 @@ type Profile struct {
 	// KubeletServerTLSBootstrap makes every node, control planes included,
 	// bootstrap its kubelet serving certificate through the CSR flow.
 	KubeletServerTLSBootstrap bool
-	// DisableNodeShell turns the dashboard's privileged node shell off by
-	// default.
+	// DisableNodeShell has no effect: the dashboard's privileged node shell is
+	// off by default under every profile.
 	DisableNodeShell bool
 }
 

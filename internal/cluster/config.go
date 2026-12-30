@@ -25,7 +25,6 @@ import (
 	"github.com/ctrliq/stratum/internal/boundedfile"
 	"github.com/ctrliq/stratum/internal/netcfg"
 	"github.com/ctrliq/stratum/internal/nodestate"
-	"github.com/ctrliq/stratum/internal/profile"
 	"github.com/ctrliq/stratum/internal/version"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
@@ -87,8 +86,8 @@ type Dashboard struct {
 	NodePort        *int   `json:"nodePort,omitempty"` // default 30443; 0 serves on a ClusterIP only
 	PublicURL       string `json:"publicURL,omitempty"`
 	TLSSecretName   string `json:"tlsSecretName,omitempty"`
-	EnableNodeShell *bool  `json:"enableNodeShell,omitempty"` // the privileged host shell (default on, off under cis)
-	TokenSecrets    *bool  `json:"tokenSecrets,omitempty"`    // admin and viewer sign-in tokens as Secrets (default on)
+	EnableNodeShell *bool  `json:"enableNodeShell,omitempty"` // the privileged host shell (default off)
+	TokenSecrets    *bool  `json:"tokenSecrets,omitempty"`    // admin and viewer sign-in tokens as Secrets (default off)
 }
 
 func (d *Dashboard) validate(operator bool) error {
@@ -607,17 +606,11 @@ func (c *ClusterConfig) DashboardEnabled() bool {
 	return d == nil || d.Enabled == nil || *d.Enabled
 }
 
-// nodeShellDefault is the dashboard node shell's default: on unless the
-// node's profile turns it off. A profile that cannot be resolved leaves it off,
-// the safe side; such a node is refused at start anyway.
-func (c *ClusterConfig) nodeShellDefault() bool {
-	p, err := profile.ForNode(c.ProfileName())
-	return err == nil && !p.DisableNodeShell
-}
-
-// DashboardSettings is spec.dashboard as the render takes it.
+// DashboardSettings is spec.dashboard as the render takes it. The node shell and
+// the stored sign-in tokens each hand out root or cluster-admin, so both stay off
+// until the config asks for them.
 func (c *ClusterConfig) DashboardSettings() addons.DashboardSettings {
-	s := addons.DashboardSettings{NodePort: addons.DefaultDashboardPort, NodeShell: c.nodeShellDefault(), TokenSecrets: true}
+	s := addons.DashboardSettings{NodePort: addons.DefaultDashboardPort}
 	d := c.Spec.Dashboard
 	if d == nil {
 		return s

@@ -121,3 +121,30 @@ func TestRenderDashboardTokenSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderDashboardShipsTheNodeShellNamespaceOnlyWithTheShell(t *testing.T) {
+	namespaces := func(m []byte) map[string]corev1.Namespace {
+		out := map[string]corev1.Namespace{}
+		for _, doc := range strings.Split(string(m), "\n---\n") {
+			var ns corev1.Namespace
+			if err := yaml.Unmarshal([]byte(doc), &ns); err != nil {
+				t.Fatalf("parse: %v\n%s", err, doc)
+			}
+			if ns.Kind == "Namespace" {
+				out[ns.Name] = ns
+			}
+		}
+		return out
+	}
+	with := namespaces(RenderDashboard(DashboardSettings{NodeShell: true, TokenSecrets: true}))
+	ns, ok := with[NodeShellNamespace]
+	if !ok {
+		t.Fatalf("the node shell is on, but the stack has no %s namespace: %v", NodeShellNamespace, with)
+	}
+	if got := ns.Labels["pod-security.kubernetes.io/enforce"]; got != "privileged" {
+		t.Errorf("pod security level %q, want privileged: the shell pod is refused under any other", got)
+	}
+	if _, ok := namespaces(RenderDashboard(DashboardSettings{TokenSecrets: true}))[NodeShellNamespace]; ok {
+		t.Errorf("the stack ships %s with the node shell off", NodeShellNamespace)
+	}
+}

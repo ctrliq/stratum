@@ -24,7 +24,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,13 +60,7 @@ type server struct {
 
 	// logins bounds how fast unauthenticated callers can make the dashboard
 	// call the apiserver.
-	//
-	// One global limiter, not one per IP or per account: a bearer token is not
-	// guessable, so there is no brute force to slow down here, and the only
-	// thing worth bounding is the dashboard being used as an amplifier against
-	// the apiserver by an unauthenticated caller. A shared bucket says exactly
-	// that and needs no map and no eviction.
-	logins *rate.Limiter
+	logins *loginLimiter
 }
 
 // routes assembles the mux. Middleware order, outermost first:
@@ -87,7 +80,7 @@ func (s *server) routes() http.Handler {
 	// token from, and it sets a cookie, so a cross-site POST to it would fix
 	// the attacker's identity onto the victim's browser. The guard runs ahead
 	// of the rate limiter and the token, so a foreign origin costs neither.
-	mux.Handle("POST /api/v1/login", s.origin.guard(http.HandlerFunc(s.login)))
+	mux.Handle("POST "+loginPath, s.origin.guard(http.HandlerFunc(s.login)))
 
 	mux.Handle("GET /api/v1/me", authed(http.HandlerFunc(s.me)))
 	mux.Handle("POST /api/v1/logout", authed(http.HandlerFunc(s.logout)))
@@ -159,7 +152,7 @@ type loginRequest struct {
 // request, including audience checks on a projected token, rather than from a
 // second code path that could accept something the proxy then cannot use.
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
-	if !s.logins.Allow() {
+	if !s.logins.allow(s.sessions.loginClient(r)) {
 		writeJSONError(w, http.StatusTooManyRequests, "rate-limited", "too many sign-in attempts; try again shortly")
 		return
 	}
@@ -206,6 +199,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, s.sessions.cookie(value, false))
+	http.SetCookie(w, s.sessions.knownCookie(r))
 	s.log.Info("login", "id", requestID(r.Context()), "actor", who.Username, "remote", remoteIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":      identity{Username: who.Username, Groups: who.Groups, Provider: provider},
@@ -267,7 +261,12 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) {
 
 // ---- POST /api/v1/logout ---------------------------------------------------
 
+// logout ends the session itself, not only this browser's copy of it: a copied
+// cookie is refused from here on, and the streams the session opened are closed.
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
+	if sess, ok := sessionFrom(r.Context()); ok {
+		s.sessions.revoke(sess)
+	}
 	http.SetCookie(w, s.sessions.cookie("", true))
 	s.log.Info("logout", "id", requestID(r.Context()), "actor", actorFrom(r.Context()))
 	w.WriteHeader(http.StatusNoContent)

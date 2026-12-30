@@ -104,6 +104,18 @@ Consequences worth being explicit about:
   invalidates the session at the next request; `/api/v1/me` re-checks on every
   call and signs the user out when the cluster stops accepting the token. An
   apiserver that merely cannot answer does not sign anyone out.
+- **Signing out ends the session on the server.** A copy of the cookie is
+  refused from then on, and open streams of that session (watches, logs, exec)
+  are cut. The list of ended sessions is in memory: with a key file, a restart
+  forgets it, and a second replica would not share it. A copied cookie then
+  works again until `--session-ttl` or the token inside runs out, so when a
+  cookie may have leaked, revoke the token too.
+- **Failed sign-ins are limited per client.** A browser that has signed in
+  before carries a signed cookie that gives it a limit of its own and nothing
+  else. Everyone else shares one limit per source address (a /64 for IPv6).
+  Users behind one proxy, or behind a NodePort that rewrites the source, share
+  an address, so a flood from there can still delay a first sign-in. Another
+  node's address or a port-forward goes around it.
 - **Sessions survive a restart only with a key file.** Without
   `--session-key-file`, the session secret is 32 random bytes held in memory,
   so restarting `stratum dash` invalidates every cookie. The in-cluster
@@ -113,11 +125,11 @@ Consequences worth being explicit about:
   session cookies and can also decrypt the token in any cookie they capture.
   Guard read access to Secrets in `stratum-dashboard` as you would the tokens
   themselves.
-- **The in-cluster stack stores sign-in tokens.** Unless
-  `spec.dashboard.tokenSecrets` is `false`, `stratum-dashboard-admin-token`
+- **The in-cluster stack stores no sign-in token by default.** With
+  `spec.dashboard.tokenSecrets: true`, `stratum-dashboard-admin-token`
   (`cluster-admin`) and `stratum-dashboard-viewer-token` (`view`) hold
-  non-expiring ServiceAccount tokens. Read access to Secrets in
-  `stratum-dashboard` is therefore cluster-admin.
+  non-expiring ServiceAccount tokens, and read access to Secrets in
+  `stratum-dashboard` is then cluster-admin.
 - **Plaintext is refused off loopback.** The cookie carries a live cluster
   credential, so `stratum dash` will not serve a routable address over plain
   HTTP. Pass `--tls-cert`/`--tls-key`, keep the default loopback listener, or
@@ -143,7 +155,11 @@ Consequences worth being explicit about:
 
 CSRF: every non-safe method requires the per-session `X-Stratum-CSRF` header
 (derived from the session's nonce, so it is useless for another session) and
-must pass `Origin` / `Sec-Fetch-Site` checks. WebSocket upgrades — the exec
+must pass `Origin` / `Sec-Fetch-Site` checks. A plain `GET` with a session must
+pass the `Sec-Fetch-Site` check too: a `GET` through `/k8s/` can reach a
+workload's own HTTP endpoints, and a page on a sibling host is same-site, so its
+requests carry the cookie. A client that sends no `Sec-Fetch-Site`, such as
+`curl`, is not affected. WebSocket upgrades — the exec
 terminal — are gated on origin alone, because a browser cannot set headers on
 a handshake, which makes that check load-bearing rather than defence in depth.
 
@@ -182,43 +198,53 @@ own ReverseProxy drops only the three forwarded headers it manages itself.
 ## The node shell
 
 The dashboard can open a root shell on a node. It does this the way
-`kubectl debug node/` does: create a pod pinned to that node with
+`kubectl debug node/` does: create a Job whose pod is pinned to that node with
 `hostPID: true` and a `privileged` container, then
 `nsenter -t 1 -m -u -i -n -p -- sh` into the host's namespaces. Anyone who
 gets one has left the cluster's isolation behind and is root on the machine.
 
-It is **on by default**, unless the node's profile turns it off. By default the only gate is
-the apiserver's: the signed-in user's own RBAC and Pod Security admission. The
-in-cluster dashboard's admin sign-in token is `cluster-admin`, so whoever holds
-it can open a root shell on any node. Turning the shell off adds a second gate
-in the server. Both gates are outside the UI.
+It is **off by default**. `--enable-node-shell`, or
+`spec.dashboard.enableNodeShell: true` for the in-cluster dashboard, turns it
+on, and then the only gate is the apiserver's: the signed-in user's own RBAC and
+Pod Security admission. While it is off, the server is a second gate. Both gates
+are outside the UI.
 
-**Gate one — the server, when the shell is off.** With
-`--enable-node-shell=false` (or `spec.dashboard.enableNodeShell: false` for the
-in-cluster dashboard), the proxy refuses, *before forwarding anything to the
-apiserver*:
+Shells run in the namespace `stratum-node-shell` and nowhere else. `pods/exec`
+into an open shell's pod is root on its node, so a right to exec in a namespace
+people share must not include it. A right to exec in every namespace, which the
+built-in `edit` role gives when it is bound cluster-wide, still does.
 
-- a pod create whose body names `generateName: stratum-node-shell-` (or a
-  literal `name` with that prefix);
-- a pod create whose body sets `hostPID: true`, whatever the pod is called —
-  renaming it is not enough, because `hostPID` is the property that makes
-  `nsenter -t 1` a host shell;
+A shell's Job may run for five minutes, and the open drawer moves that ahead
+every minute, up to an hour. Ending the shell, closing the drawer or the tab and
+signing out delete the Job at once. A session that ends any other way may leave
+no working credential to delete it with, so the Job controller ends it when the
+five minutes run out.
+
+**Gate one — the server, when the shell is off.** The proxy refuses, *before
+forwarding anything to the apiserver*:
+
+- a pod or Job create whose pod is named `generateName: stratum-node-shell-` (or
+  a literal `name` with that prefix);
+- a pod or Job create whose pod sets `hostPID: true`, runs a `privileged`
+  container or mounts a `hostPath` volume, whatever it is called: each one alone
+  is enough to become root on the node;
+- a `privileged` ephemeral container added to a running pod;
 - an `exec` or `attach` into a pod named `stratum-node-shell-*` (attach as
   well as exec: that container runs with a tty, so attaching lands on the same
   shell);
-- a pod create whose body cannot be parsed as JSON, so it cannot be inspected.
+- a create whose body cannot be parsed as JSON, so it cannot be inspected.
   This is deliberate fail-closed behaviour: the apiserver also accepts YAML
   and protobuf, and a gate that waved through what it could not read would be
   the bypass rather than the gate. YAML that is also valid JSON still parses
   and is still judged; `kubectl` and the dashboard both send JSON.
 
-A `PATCH` to a named pod counts as a create here, because a server-side apply
-(`application/apply-patch+yaml`) creates the pod when it does not exist. The
-same rules apply to it: a patch to a pod named `stratum-node-shell-*`, or whose
-body sets `hostPID: true` or a node-shell name, is refused. Apply, merge and
-strategic-merge bodies are read as the pod they describe; a JSON patch is
-refused when any operation targets the document root, `/spec` or
-`/spec/hostPID`. A patch body that cannot be parsed, or that uses any other
+A `PATCH` to a named pod or Job counts as a create here, because a server-side
+apply (`application/apply-patch+yaml`) creates the object when it does not
+exist. The same rules apply to it, and a patch to an object named
+`stratum-node-shell-*` is refused. Apply, merge and strategic-merge bodies are
+read as the object they describe; a JSON patch is refused when any operation
+targets the document root, the pod's `spec`, its `hostPID`, or what holds them.
+Every JSON patch that adds an ephemeral container is refused. A patch body that cannot be parsed, or that uses any other
 content type, is refused rather than forwarded.
 
 Because this is server-side, someone driving `/k8s/` with `curl` gets exactly
@@ -227,12 +253,12 @@ dashboard can hide the control — that is a convenience so a user is not
 offered a button that always fails, **not** the gate.
 
 **Gate two — the apiserver.** Even with the flag on, the request runs as the
-signed-in user. The apiserver still has to grant that identity `pods` create
-and `pods/exec` create, and any Pod Security admission or hardening profile
+signed-in user. The apiserver still has to grant that identity `jobs` create,
+patch and delete, `pods` get and list, and `pods/exec` create, and any Pod Security admission or hardening profile
 still applies. The dashboard never grants what the token lacks.
 
-Scope worth naming: the gate covers *direct pod creates*. A user whose RBAC
-lets them create a DaemonSet with `hostPID` can reach the host that way, flag
+Scope worth naming: the gate covers *pods and Jobs*. A user whose RBAC lets them
+create a DaemonSet, a Deployment or a CronJob with `hostPID` can reach the host that way, flag
 or no flag — which is their own RBAC's decision, and equally true through
 `kubectl`. Turning the shell off exists so that a dashboard deployment can
 decline to *offer* a host shell, not to contain an identity the cluster has
