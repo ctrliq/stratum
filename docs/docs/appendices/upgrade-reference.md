@@ -922,9 +922,10 @@ certificate only for a node name no other node holds. Every upgraded controller
 empties the binding when it starts, whether or not it runs an operator.
 
 During the upgrade, mint join tokens on an upgraded controller, and join new
-workers once the operator's leader is upgraded. Until then a worker's
-certificate request stays pending. Approve it by hand as
-[Installation](../installation/index.md) describes.
+workers once an upgraded control plane runs the operator. Until then a worker's
+certificate request stays pending.
+[Check the request](../installation/index.md#check-a-request-before-you-approve-it),
+then approve it by hand with `stratum kubectl certificate approve <csr>`.
 
 #### Rolling back node certificate approval
 

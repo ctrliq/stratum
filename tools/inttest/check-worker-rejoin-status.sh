@@ -3,9 +3,9 @@
 #
 # A worker that is reinstalled and joins again under the name its Node still
 # holds waits for a person to approve its bootstrap CSR: a join token may not
-# take a registered name. While it waits, the worker prints the operator's
-# reason from its log; once the CSR is approved and the certificate arrives, it
-# prints nothing more about the TLS bootstrap.
+# take a registered name. While it waits, the worker says why in its log;
+# once the CSR is approved and the certificate arrives, it prints nothing more
+# about the TLS bootstrap.
 . "$(dirname "$0")/harness-ha.sh"
 trap finish EXIT
 
@@ -88,10 +88,10 @@ IFS=$'\t' read -r csr why <<<"$(pending_rejoin)"
 # Which refusal it records depends on whether the first join's CSR is still
 # there, so only the name is asserted.
 assert_contains "the operator leaves a join token's CSR for a registered name to a person" "cp2" "$why"
-# The worker polls every 15 seconds and prints the operator's reason once it is on the CSR.
-waiting_line="stratum: certificate request $csr for node cp2 is waiting: $why."
-worker_says_why() { on cp2 "grep -qF -e $(printf %q "$waiting_line") /tmp/stratum.log" 2>/dev/null; }
-wait_for "the worker to print its CSR and the operator's reason" 90 worker_says_why ||
+# The worker polls every 15 seconds and prints its own sentence for the operator's reason code.
+waiting_line="^stratum: certificate request $csr for node cp2 is waiting: (node cp2 is already registered|another certificate request claims node cp2)"
+worker_says_why() { on cp2 "grep -qE -e $(printf %q "$waiting_line") /tmp/stratum.log" 2>/dev/null; }
+wait_for "the worker to print its CSR and the reason" 90 worker_says_why ||
   { fail "the worker never printed: $waiting_line"; node_log cp2; }
 
 # --- approving it ends the worker's reports -------------------------------------
