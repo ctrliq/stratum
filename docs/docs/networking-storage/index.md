@@ -234,6 +234,9 @@ provisioned dynamically. The examples use a WEKA filesystem mounted at
 Mounting the filesystem on the nodes is outside Stratum. Mount it on every
 node that can run a pod that uses it, before those pods start.
 
+The [Static Volume Runbook](../cluster-admin/static-volumes.md) puts these
+steps in order for giving a team a volume, taking it back and recovering it.
+
 ### Turn the default StorageClass off
 
 Set `spec.storage.default: none` on every control plane, as described under

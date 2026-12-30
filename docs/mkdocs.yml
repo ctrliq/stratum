@@ -98,6 +98,7 @@ nav:
       - Hardening: cluster-admin/hardening.md
       - MCP Server: cluster-admin/mcp.md
       - GPUs: cluster-admin/gpus.md
+      - Static Volume Runbook: cluster-admin/static-volumes.md
   - Container Runtime: runtime/index.md
   - Networking & Storage: networking-storage/index.md
   - Stratum PRO: pro/index.md

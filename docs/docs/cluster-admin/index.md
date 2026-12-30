@@ -16,6 +16,7 @@ plane.
 | [Hardening](hardening.md) | The security controls every cluster runs. The Center for Internet Security (CIS) profile is in [Stratum PRO](../pro/index.md) |
 | [MCP Server](mcp.md) | Serving Stratum's tools to an AI agent over the Model Context Protocol (MCP), and the tiers that bound it |
 | [GPUs](gpus.md) | Giving pods an NVIDIA GPU through a runtime handler, its RuntimeClass and the device plugin |
+| [Static Volume Runbook](static-volumes.md) | Giving a team a directory of a shared filesystem as a static volume, taking it back, and recovering it |
 
 The rest of this page covers the day-2 tasks that have no page of their own:
 running `kubectl` and `etcdctl`, deploying manifests from a node, the cluster
