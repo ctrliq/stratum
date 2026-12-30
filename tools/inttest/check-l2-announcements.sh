@@ -7,6 +7,10 @@
 # that runs no Cilium reaches the Service through it. Both a Service with no
 # class and one that asks for the L2 announcer's class are covered.
 #
+# The agent's token is on every node's disk, and its ClusterRole lets it write
+# any Lease. The stratum-cilium-agent-leases policy must refuse it every Lease
+# but the announcement ones, which it must still delete and take again.
+#
 # The cluster is cp1 alone. cp2 never starts Stratum: it is a plain host on the
 # same L2 segment, so its only way to the address is ARP, and cp1's socket load
 # balancing never sees its traffic.
@@ -97,5 +101,33 @@ for svc in web-lb web-l2; do
     fail "$CLIENT could not reach $svc at $ip: $(fetch "$ip"); $CLIENT's neighbours: $(on "$CLIENT" "ip neigh show $ip")"
   fi
 done
+
+# --- the agent's token writes no other Lease -----------------------------------
+# The token as root on the node finds it, in the agent pod's own volume.
+uid=$(on cp1 "$K -n kube-system get pod -l k8s-app=cilium -o jsonpath='{.items[0].metadata.uid}'" 2>/dev/null) || fail "could not read the agent's pod"
+agent() {  # kubectl arguments: kubectl with the agent's token and nothing else
+  on cp1 "cd $ROOT/kubelet/pods/$uid/volumes/kubernetes.io~projected/kube-api-access-* &&
+    KUBECONFIG=/dev/null $ROOT/bin/kubectl --server https://$(ip_of cp1):6443 --certificate-authority ca.crt --token \"\$(cat token)\" -n kube-system $*" 2>&1
+}
+who=$(agent "auth whoami -o jsonpath='{.status.userInfo.username}'" || true)
+assert_eq "the token on the node's disk is the Cilium agent's" "system:serviceaccount:kube-system:cilium" "$who"
+out=$(agent "delete lease plndr-cp-lock --dry-run=server" || true)
+assert_contains "the policy refuses the agent's token a delete of the VIP's Lease" stratum-cilium-agent-leases "$out"
+out=$(agent "get lease plndr-cp-lock -o json" | sed 's/"holderIdentity": "[^"]*"/"holderIdentity": "attacker"/' | agent "replace --dry-run=server -f -" || true)
+assert_contains "…and a takeover of it" stratum-cilium-agent-leases "$out"
+out=$(agent "create --dry-run=server -f -" <<'EOF' || true
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata: {name: stratum-cluster-maintenance}
+spec: {holderIdentity: attacker, leaseDurationSeconds: 60}
+EOF
+)
+assert_contains "…and the maintenance fence" stratum-cilium-agent-leases "$out"
+if out=$(agent "delete lease cilium-l2announce-default.web-lb"); then pass "the agent's token still deletes an announcement Lease"
+else fail "the agent's token cannot delete an announcement Lease: $out"
+fi
+if wait_for "an agent takes the deleted announcement Lease again" 120 lease_held web-lb; then pass "an agent took the deleted announcement Lease again"
+else fail "no agent took cilium-l2announce-default.web-lb again"
+fi
 
 done_testing

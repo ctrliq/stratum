@@ -1,0 +1,55 @@
+# The Cilium agent may write only its own L2 announcement Leases. Its
+# ClusterRole lets it create, update and delete every Lease in every namespace,
+# since a Lease is named after the Service it announces and RBAC can limit
+# neither a create nor a name prefix. The agent runs on every node, so its token
+# is on every worker's disk. Without this policy, root on a worker could take or
+# delete the lease that holds the VIP, the maintenance leases an upgrade or a CA
+# rotation runs under, the control plane's leader elections and other nodes'
+# heartbeats.
+#
+# The agent writes only cilium-l2announce-<namespace>.<service> in kube-system.
+# Every other identity is unaffected.
+#
+# Every control plane's supervisor puts this policy in place and restores it,
+# with the operator on or off, since the VIP and the maintenance leases are used
+# either way. The supervisor rewrites a spec that differs from this one, so every
+# field the apiserver defaults is spelled out.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stratum-cilium-agent-leases
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+      - apiGroups: ["coordination.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["leases"]
+        scope: "*"
+  # A condition that errors would deny every Lease write in the cluster, the
+  # control plane's own leader elections included, so it guards the field it
+  # reads.
+  matchConditions:
+    - name: cilium-agent
+      expression: >-
+        has(request.userInfo.username) &&
+        request.userInfo.username == 'system:serviceaccount:kube-system:cilium'
+  variables:
+    - name: name
+      expression: "request.operation == 'DELETE' ? oldObject.metadata.name : object.metadata.name"
+  validations:
+    - expression: "request.namespace == 'kube-system' && variables.name.startsWith('cilium-l2announce-')"
+      reason: Forbidden
+      message: the Cilium agent may write only its L2 announcement leases, cilium-l2announce-* in kube-system
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stratum-cilium-agent-leases
+spec:
+  policyName: stratum-cilium-agent-leases
+  validationActions: [Deny]

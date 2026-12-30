@@ -692,6 +692,37 @@ Do not delete a Lease held by another maintenance run. If its renewal time is
 in the future, check that run's clock and confirm it has stopped before
 clearing its fence.
 
+## The Cilium agent's Leases
+
+The Cilium agent runs on every node, so the token of its ServiceAccount,
+`kube-system/cilium`, is on every worker's disk. Its ClusterRole lets it create,
+update and delete any Lease in the cluster. It needs that right to announce
+Services on the local network: each announced Service has a Lease named after it,
+and RBAC cannot limit a create by name, or any right to a name prefix.
+
+The ValidatingAdmissionPolicy `stratum-cilium-agent-leases` and its binding of
+the same name hold the agent to those Leases, `cilium-l2announce-*` in
+`kube-system`. The API server refuses the agent's token every other Lease write.
+So root on a worker cannot use that token to take or delete:
+
+- the VIP's Lease, `kube-system/plndr-cp-lock`;
+- the maintenance fence, `kube-system/stratum-cluster-maintenance` and
+  `kube-system/stratum-cluster-upgrade`;
+- the leader election of the operator, kube-controller-manager or
+  kube-scheduler;
+- another node's heartbeat in `kube-node-lease`.
+
+The agent can still read every Lease, and root on a worker can still take the
+announcement Lease of any Service, and so receive that Service's traffic.
+
+Other identities are unaffected. That includes cilium-operator, whose own
+ServiceAccount may also write any Lease and whose pod can run on a worker; see
+[Broad rights](../appendices/rbac-matrix.md#broad-rights).
+
+Every control plane creates the policy and its binding when it starts, with the
+operator on or off. It checks them every minute, and restores them if they were
+changed or deleted.
+
 ## Control-plane labels
 
 Each control plane labels its own Node with two labels when it starts, using

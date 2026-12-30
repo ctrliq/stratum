@@ -81,7 +81,9 @@ goes down, another agent takes the Lease once it expires, after 15 seconds,
 and starts answering. All the traffic for one address passes through the node
 that holds its Lease. Each agent renews its Leases every few seconds, and
 those requests count against the agent's Kubernetes API rate limit. Test
-before you announce hundreds of Services from one cluster.
+before you announce hundreds of Services from one cluster. An admission policy
+lets the agents write only these Leases; see
+[The Cilium agent's Leases](../cluster-admin/hardening.md#the-cilium-agents-leases).
 
 A Stratum upgrade, or a change to [Cilium settings](#cilium-settings), that
 changes the Cilium configuration restarts the Cilium agents one node at a time,
