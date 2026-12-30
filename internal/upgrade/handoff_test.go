@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ctrliq/stratum/internal/selinux"
 	"github.com/ctrliq/stratum/internal/version"
@@ -341,6 +342,101 @@ func TestHandOffProbesTheBareNameItExecs(t *testing.T) {
 			}
 			if err != nil || len(*calls) != 1 || (*calls)[0].path != "./stratum-next" {
 				t.Fatalf("HandOff = %v, execs %+v, want ./stratum-next exec'd", err, *calls)
+			}
+		})
+	}
+}
+
+// The probe returns near its limits although a child of the upgrade binary
+// still holds stdout, and a row printed before then still answers.
+func TestStagedKubernetesVersionIsBoundedInTime(t *testing.T) {
+	swap(t, &probeTimeout, 2*time.Second)
+	swap(t, &probeWaitDelay, 200*time.Millisecond)
+	const hang = "sleep 20 &\nsleep 20\n"
+	for _, tc := range []struct {
+		name, script, want string // want "" => error
+	}{
+		{"stalls after the row", components("1.37.9") + hang, "v1.37.9"},
+		{"exits, child stays, after the row", components("1.37.9") + "sleep 20 &\n", "v1.37.9"},
+		{"stalls before the row", "#!/bin/sh\n" + hang, ""},
+		{"stalls inside the row", "#!/bin/sh\nprintf '  kubernetes 1.37.1'\n" + hang, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "stratum-next")
+			writeFile(t, path, tc.script, 0o755)
+			start := time.Now()
+			got, err := stagedKubernetesVersion(path)
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("probe took %v, want about %v", d, probeTimeout+probeWaitDelay)
+			}
+			if got != tc.want || (err == nil) != (tc.want != "") {
+				t.Errorf("stagedKubernetesVersion = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// Output past the cap is not kept: a row there is not seen, one before it is,
+// and one the cap cuts in two is not read as a shorter version.
+func TestStagedKubernetesVersionIsBoundedInSize(t *testing.T) {
+	const row = "  kubernetes 1.37.10\n"
+	filler := func(n int) string { return strings.Repeat("x", n-1) + "\n" }
+	for _, tc := range []struct {
+		name, out, want string // want "" => error
+	}{
+		{"row before the cap", row + filler(4*probeOutputLimit), "v1.37.10"},
+		{"row after the cap", filler(4*probeOutputLimit) + row, ""},
+		{"row cut by the cap", filler(probeOutputLimit-len(row)+2) + row, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			data := filepath.Join(dir, "out")
+			writeFile(t, data, tc.out, 0o644)
+			path := filepath.Join(dir, "stratum-next")
+			writeFile(t, path, "#!/bin/sh\ncat '"+data+"'\n", 0o755)
+			got, err := stagedKubernetesVersion(path)
+			if got != tc.want || (err == nil) != (tc.want != "") {
+				t.Errorf("stagedKubernetesVersion = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// A node version that cannot be read refuses nothing, and both downgrade
+// checks say they were skipped, and why.
+func TestSkippedDowngradeCheckWarns(t *testing.T) {
+	const warning = "WARN: skipped the downgrade check: cannot read this node's Kubernetes version: "
+	for _, tc := range []struct {
+		name, kubelet, why string
+	}{
+		{"kubelet fails", "#!/bin/sh\nexit 1\n", "kubelet --version: exit status 1"},
+		{"version does not parse", "#!/bin/sh\necho Kubernetes v1.x\n", `kubelet reports "v1.x"`},
+	} {
+		t.Run("hand-off/"+tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			self := writeBinary(t, filepath.Join(dir, "stratum"), 0o755)
+			next := filepath.Join(dir, "stratum-next")
+			writeFile(t, next, components("1.37.8"), 0o755)
+			calls := stubHandOff(t, self, nil)
+			writeFile(t, filepath.Join(version.BinDir, "kubelet"), tc.kubelet, 0o755)
+			t.Setenv(handoffEnv, "")
+			var out strings.Builder
+			if err := HandOff(&out, next, []string{"upgrade", "--from", next}, false); err != nil || len(*calls) != 1 {
+				t.Fatalf("HandOff = %v after %d execs, want one exec", err, len(*calls))
+			}
+			if !strings.Contains(out.String(), warning+tc.why) {
+				t.Errorf("output %q, want %q", out.String(), warning+tc.why)
+			}
+		})
+		t.Run("UpgradeNode/"+tc.name, func(t *testing.T) {
+			controllerUpgradeFixture(t, "v1.37.9", 0)
+			writeFile(t, filepath.Join(version.BinDir, "kubelet"), tc.kubelet, 0o755)
+			out, err := runWriter(t, func(w io.Writer) error { return UpgradeNode(w, NodeOptions{DryRun: true}) })
+			if err != nil {
+				t.Fatalf("UpgradeNode: %v", err)
+			}
+			if !strings.Contains(out, warning+tc.why) {
+				t.Errorf("output %q, want %q", out, warning+tc.why)
 			}
 		})
 	}
