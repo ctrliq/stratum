@@ -45,24 +45,22 @@ type ApplyRegistryResult struct {
 // apply` — lets an operator update mirrors without reinstalling. Restarted, not
 // Changed, is the restart fact a caller reports from. When a file in the shared
 // conf.d does not parse it writes the config but does not restart containerd
-// into it, and returns an error naming the file.
+// into it, and returns an error naming the file. A drop-in that was replaced but
+// could not be made durable gets its restart too, and its error is returned.
 func ApplyRegistry() (ApplyRegistryResult, error) {
 	res, err := registry.Apply()
 	out := ApplyRegistryResult{Result: res}
-	if err != nil {
-		return out, err
-	}
+	// Changed beside an error means the new drop-in is in place: the next apply
+	// sees no change, so this one restarts.
 	if out.Changed && Active() {
-		if err := sharedConfDParseError(); err != nil {
-			return out, fmt.Errorf("%w; the registry config was written, but containerd was not restarted to load it. Fix or remove that file, then run `stratum runtime restart`", err)
+		if parseErr := sharedConfDParseError(); parseErr != nil {
+			return out, errors.Join(err, fmt.Errorf("%w; the registry config was written, but containerd was not restarted to load it. Fix or remove that file, then run `stratum runtime restart`", parseErr))
 		}
-		restarted, err := restartContainerd(" after registry config change")
+		restarted, restartErr := restartContainerd(" after registry config change")
 		out.Restarted = restarted
-		if err != nil {
-			return out, err
-		}
+		err = errors.Join(err, restartErr)
 	}
-	return out, nil
+	return out, err
 }
 
 // containerdRestartWait is how long a restarted containerd has to report

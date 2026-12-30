@@ -2,13 +2,17 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/registry"
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -32,8 +36,11 @@ func redirectRegistryPaths(t *testing.T) (certsDir, regYaml string) {
 	root := t.TempDir()
 	certsDir = filepath.Join(root, "certs.d")
 	regYaml = filepath.Join(root, "registries.yaml")
-	oc, od, or := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig
-	t.Cleanup(func() { version.CertsDir, version.ContainerdConfD, version.RegistriesConfig = oc, od, or })
+	oc, od, or, ol := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath
+	t.Cleanup(func() {
+		version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath = oc, od, or, ol
+	})
+	version.RegistryLockPath = filepath.Join(root, "registry.lock")
 	version.CertsDir = certsDir
 	version.ContainerdConfD = filepath.Join(root, "conf.d", "stratum-registry.toml")
 	version.RegistriesConfig = regYaml
@@ -213,5 +220,53 @@ func TestRegistryConfiguredSchemaStrings(t *testing.T) {
 		if got := configuredSchemaTag(t, row.out); got != row.want {
 			t.Errorf("%s.Configured jsonschema = %q, want %q", row.typeName, got, row.want)
 		}
+	}
+}
+
+// registry_apply never restarts containerd, so when the drop-in is replaced but
+// the folder sync fails, its error has to say the restart is still owed.
+func TestRegistryApplyNamesTheRestartWhenTheDropinSyncFails(t *testing.T) {
+	fakeStratumHost(t)
+	_, regYaml := redirectRegistryPaths(t)
+	if err := os.WriteFile(regYaml, []byte("mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := registry.SyncDir
+	t.Cleanup(func() { registry.SyncDir = old })
+	registry.SyncDir = func(string) error { return errors.New("input/output error") }
+
+	_, _, err := RegistryApplyHandler()(context.Background(), nil, RegistryApplyIn{})
+	if !errors.Is(err, atomicfile.ErrNotDurable) || !strings.Contains(err.Error(), "stratum runtime restart") {
+		t.Errorf("registry_apply = %v, want ErrNotDurable naming the restart to run", err)
+	}
+}
+
+// A cancelled request must not stay queued behind another apply.
+func TestRegistryApplyStopsWaitingWhenCancelled(t *testing.T) {
+	fakeStratumHost(t)
+	redirectRegistryPaths(t)
+	held, err := os.OpenFile(version.RegistryLockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := RegistryApplyHandler()(ctx, nil, RegistryApplyIn{})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("registry_apply = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("registry_apply is still waiting for the lock")
 	}
 }
