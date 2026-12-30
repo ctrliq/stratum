@@ -66,8 +66,10 @@ cannot repair `etcd` or `apiserver-etcd-client` while the etcd CA is on disk,
 or `apiserver-kubelet-client` on a control plane
 [part way through the kubelet client CA migration](#a-damaged-kubelet-client-certificate-part-way).
 It can repair `apiserver-kubelet-client` before that migration, after it, and on
-a cluster that never needed it. If a directory stands where a leaf belongs, move it aside first, as the error shows:
-rotation replaces the file by rename, which cannot replace a directory. A
+a cluster that never needed it. Part way through, if `kubelet-client-ca.crt` is
+missing, rotation [fails for every leaf](#a-lost-kubelet-client-ca-certificate-part-way),
+damaged or not. If a directory stands where a leaf belongs, move it aside
+first, as the error shows: rotation replaces the file by rename, which cannot replace a directory. A
 damaged CA cannot be reissued this way. A forced rotation whose `certs check` fails
 cannot use the expired-leaf fallback that skips the cluster maintenance lease,
 so it still needs the lease.
@@ -88,6 +90,11 @@ migration: Stratum
 [refuses to start](#a-damaged-kubelet-client-certificate-part-way). If the
 `.key` file is present, a damaged `.crt` file stops every start, whichever leaf
 it is.
+
+Part way through that migration, Stratum also refuses to start if
+`apiserver-kubelet-client` needs any reissue, a missing or mismatched `.key`
+included, while
+[`kubelet-client-ca.crt` is missing](#a-lost-kubelet-client-ca-certificate-part-way).
 
 `certs check` also lists the root CAs, which are valid for 10 years. Stratum
 never renews a CA automatically. To replace one, run `rotate-ca`.
@@ -1607,7 +1614,9 @@ On a control plane in `trust-both` or `issue-new`, either CA can have signed
 `apiserver-kubelet-client`. If its `.crt` file is damaged, Stratum cannot tell
 which one did, so it does not reissue the leaf. Stratum does not start,
 `certs rotate` fails, and so does `migrate-kubelet-client-ca`, with or without
-`--rollback`. To recover:
+`--rollback`. If `kubelet-client-ca.crt` is missing too,
+[copy the CA back](#a-lost-kubelet-client-ca-certificate-part-way) first, or step 1 is
+refused. To recover:
 
 1. On that control plane, move the damaged file aside and restart Stratum. It
    reissues the leaf under the cluster root:
@@ -1627,3 +1636,26 @@ Do not stop after step 1. A kubelet that has completed `drop-root` refuses the
 root-signed leaf, so `kubectl logs` and `exec` through this control plane fail on
 that node until step 2 finishes. To go back to the cluster root instead, run
 step 2 with `--rollback`, and `--force` if any node has completed `drop-root`.
+
+### A lost kubelet client CA certificate part way
+
+If `kubelet-client-ca.crt` goes missing on a control plane in `trust-both` or
+`issue-new`, Stratum refuses to reissue `apiserver-kubelet-client` there, and
+`certs rotate` fails before it reissues any leaf. Stratum still starts while
+that leaf needs no repair, and `certs check` does not report the missing file.
+The daily rotation starts to fail only once a leaf is within 45 days of expiry,
+or if an earlier rotation did not finish. It then fails every day, and the
+leaves expire if nobody acts.
+
+To recover, copy `kubelet-client-ca.crt` and `kubelet-client-ca.key` into
+`/var/lib/stratum/pki/` from another control plane that has them. If the leaf's
+`.crt` file is damaged too, continue with the steps in the previous section. Otherwise,
+restart Stratum if it had refused to start, then rotate again:
+
+```console
+# /usr/local/bin/stratum certs rotate --yes
+```
+
+Copy the files before you run `migrate-kubelet-client-ca --cluster` from this
+control plane. Without them, it creates a different CA, which kubelets that have
+completed `drop-root` do not trust.
