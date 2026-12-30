@@ -628,6 +628,42 @@ func TestRestoreAll(t *testing.T) {
 	}
 }
 
+// The automatic rollback keeps the new stratum after any failed restore, and
+// warns against restarting it only until the old one is back.
+func TestRollbackNodeKeepsStratumWhenAHostBinaryFails(t *testing.T) {
+	const warning = "Do not restart stratum or reboot"
+	dir := t.TempDir()
+	swap(t, &stratumInstallPath, filepath.Join(dir, "stratum"))
+	writeTestFile(t, stratumInstallPath, "new")
+	writeTestFile(t, stratumInstallPath+".bak", "old")
+	kubelet := filepath.Join(dir, "kubelet")
+	writeTestFile(t, kubelet, "new")
+	items := []backupItem{
+		{name: "stratum", bak: stratumInstallPath + ".bak", dst: stratumInstallPath},
+		{name: "kubelet", bak: kubelet + ".bak", dst: kubelet},
+	}
+
+	err := rollbackNode(io.Discard, os.ErrDeadlineExceeded, items, false, "ts")
+
+	for _, want := range []string{"INCOMPLETE — kubelet, stratum still", warning} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to say %q", err, want)
+		}
+	}
+	if got := readTestFile(t, stratumInstallPath); got != "new" {
+		t.Errorf("stratum = %q, want the new one kept", got)
+	}
+
+	writeTestFile(t, kubelet+".bak", "old")
+	err = rollbackNode(io.Discard, os.ErrDeadlineExceeded, items, false, "ts")
+	if err == nil || strings.Contains(err.Error(), "INCOMPLETE") || strings.Contains(err.Error(), warning) {
+		t.Errorf("err = %v, want a complete rollback with no warning", err)
+	}
+	if got := readTestFile(t, stratumInstallPath); got != "old" {
+		t.Errorf("stratum = %q, want it restored", got)
+	}
+}
+
 // TestRollbackNodeIncompleteError: the honesty contract — a rollback whose
 // restores failed must say "rollback was INCOMPLETE" and name what is still
 // on the new version.

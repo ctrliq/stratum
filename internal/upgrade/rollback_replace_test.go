@@ -148,7 +148,7 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 				}
 				if tc.startErr != nil {
 					// The new build stays, so that running the rollback again runs this one.
-					for _, want := range []string{"INCOMPLETE — stratum still", "start limit"} {
+					for _, want := range []string{"INCOMPLETE — stratum still", "start limit", "Do not restart stratum or reboot"} {
 						if err == nil || !strings.Contains(err.Error(), want) {
 							t.Errorf("err = %v, want it to say %q", err, want)
 						}
@@ -162,8 +162,9 @@ func TestRollbackStopsReplacedPodsBeforeRestoringThem(t *testing.T) {
 				if tc.kubeletErr != nil || tc.podErr != nil {
 					if err == nil || !strings.Contains(err.Error(), "INCOMPLETE") {
 						t.Errorf("err = %v, want an incomplete rollback", err)
-					} else if !strings.Contains(err.Error(), "manifests, stratum") {
-						t.Errorf("err = %v, want it to name what was not restored", err)
+					} else if !strings.Contains(err.Error(), "manifests, stratum") ||
+						!strings.Contains(err.Error(), "Do not restart stratum or reboot") {
+						t.Errorf("err = %v, want it to name what was not restored and warn against a restart", err)
 					}
 					untouched("afterwards")
 					return

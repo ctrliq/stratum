@@ -1375,18 +1375,28 @@ func splitStratum(items []backupItem) (rest, stratum []backupItem) {
 }
 
 // restoreStratum is the automatic rollback's restore of the stratum binary,
-// after the manifests; it adds what it did not restore to failed. While the
-// manifests are not back, or a host process did not come back (hostDown), the
+// after everything else; it adds what it did not restore to failed. After a
+// failed restore, or while a host process has not come back (hostDown), the
 // installed build stays, so that running the rollback again runs this one: it
 // stops the pods it replaces, and continues past a kubelet it stopped itself.
 func restoreStratum(w io.Writer, items []backupItem, failed []string, hostDown bool) []string {
-	if hostDown || slices.Contains(failed, manifestsItem) {
+	if hostDown || len(failed) > 0 {
 		for _, it := range items {
 			failed = append(failed, it.name)
 		}
 		return failed
 	}
 	return append(failed, restoreAll(w, items)...)
+}
+
+// keptStratumNote is what an error says when a rollback leaves the stratum in
+// items unrestored: the new one writes its own manifests again when it starts.
+func keptStratumNote(items []backupItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	return "\n`stratum` is still the new version: fix the cause, then run `stratum rollback` again. " +
+		"Do not restart stratum or reboot first, which starts the new release again"
 }
 
 // restoreManifests puts the backed-up manifests in place. Where that replaces
@@ -1639,8 +1649,8 @@ func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bo
 			also = fmt.Sprintf("; %s also did not come back", strings.Join(notBack, ", "))
 		}
 		// The marker stays: a retry must keep this baseline.
-		return fmt.Errorf("upgrade failed and rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s%s: %w",
-			strings.Join(failed, ", "), ts, also, stoppedEtcdNote(), cause)
+		return fmt.Errorf("upgrade failed and rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s%s: %w%s",
+			strings.Join(failed, ", "), ts, also, stoppedEtcdNote(), cause, keptStratumNote(stratumItems))
 	}
 	if len(notBack) > 0 {
 		return fmt.Errorf("upgrade failed and rollback was INCOMPLETE — every backup was restored, but %s did not "+
@@ -2867,8 +2877,8 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 			if err := errors.Join(restartErrs...); err != nil {
 				notBack = fmt.Sprintf("; a host process also did not come back on its restored binary (%v)", err)
 			}
-			return fmt.Errorf("rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s%s",
-				strings.Join(failed, ", "), ts, notBack, stoppedEtcdNote())
+			return fmt.Errorf("rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s%s%s",
+				strings.Join(failed, ", "), ts, notBack, stoppedEtcdNote(), keptStratumNote(stratumItems))
 		}
 		if err := errors.Join(restartErrs...); err != nil {
 			return fmt.Errorf("rollback restored backup set %s, but a host process did not come back on it%s: %w", ts,
@@ -2886,10 +2896,9 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 		}
 		// stratum goes back only once these gates pass: until then, running the
 		// rollback again has to run this build's.
-		kept := ""
-		if len(stratumItems) > 0 {
-			kept = fmt.Sprintf("\n`stratum` is still the new version: fix the cause, then run `stratum rollback` again. "+
-				"Do not restart stratum or reboot first, which starts the new release again (backups: *.bak-%s)", ts)
+		kept := keptStratumNote(stratumItems)
+		if kept != "" {
+			kept += fmt.Sprintf(" (backups: *.bak-%s)", ts)
 		}
 		for _, name := range replacing.gateOrder(gated) {
 			if err := replacing.wait(name, mark); err != nil {
@@ -2905,8 +2914,8 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 			return fmt.Errorf("rollback health gate failed: %w%s", err, kept)
 		}
 		if left := restoreAll(w, stratumItems); len(left) > 0 {
-			return fmt.Errorf("rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)",
-				strings.Join(left, ", "), ts)
+			return fmt.Errorf("rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s",
+				strings.Join(left, ", "), ts, keptStratumNote(stratumItems))
 		}
 		// Operator restart last, matching UpgradeNode: the disruptive re-exec
 		// of the (just restored) stratum binary happens on a proven-healthy

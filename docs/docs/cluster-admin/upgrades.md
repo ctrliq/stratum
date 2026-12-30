@@ -393,7 +393,7 @@ replaced. The automatic rollback after a failed upgrade works the same way.
 
 `stratum rollback` restores the `stratum` binary last, after the restored node
 passes its [health gate](../appendices/upgrade-reference.md#the-node-health-gate).
-The automatic rollback waits for no gate and restores it after the manifests.
+The automatic rollback waits for no gate and restores it after everything else.
 
 ### If a rollback is INCOMPLETE
 
@@ -404,9 +404,9 @@ rollback was INCOMPLETE — <names> still on the new version (backups: *.bak-<st
 ```
 
 The node is running a mix of versions. The error names what was not restored;
-`manifests` means the control-plane manifests. While they are not restored, or
-when a host process did not come back, the `stratum` binary stays on the new
-version too, and the error names it, so that the rerun uses the same build.
+`manifests` means the control-plane manifests. While anything is not restored, or
+a host process has not come back, the `stratum` binary stays on the new version
+too, so that the rerun uses the same build.
 A `WARN` line above the error gives the cause. If kubelet or a static pod does
 not stop in time, for example, the rollback leaves the manifests as they were
 and starts kubelet again.
