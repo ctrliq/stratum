@@ -1,0 +1,25 @@
+# NetworkManager configuration: /etc/NetworkManager/NetworkManager.conf, /run/NetworkManager/conf.d/15-carrier-timeout.conf, /etc/NetworkManager/conf.d/{30-cloud-init-ip6-addr-gen-mode.conf,dhcp-timeout.conf}
+
+[main]
+# plugins=
+# rc-manager=auto
+# migrate-ifcfg-rh=false
+# auth-polkit=true
+# dhcp=internal
+# iwd-config-path=
+configure-and-quit=no
+
+[logging]
+# backend=journal
+# audit=false
+
+[device]
+# wifi.backend=wpa_supplicant
+
+[connection]
+ipv4.dhcp-timeout=300
+
+[connection.30-cloud-init-ip6-addr-gen-mode]
+ipv6.addr-gen-mode=0
+
+# no-auto-default file "/var/lib/NetworkManager/no-auto-default.state"
