@@ -505,8 +505,11 @@ shows how to list the request and what to check before you approve it.
 Give the rebuilt machine a new name when you can. To reuse the name, first make
 sure the old node's credential can no longer authenticate, and
 [check the request](index.md#check-a-request-before-you-approve-it): its
-annotations may not come from the operator. Then list the name
-claims, delete the claim for that name and approve the request by hand:
+annotations may not come from the operator. If more than one request for the name
+is pending, do not delete the claim yet: follow the order in those checks until
+only the rebuilt machine's new request is pending. Then list the name claims,
+delete the claim for that name and approve the request by hand, within 15 minutes
+of the join:
 
 ```console
 # /usr/local/bin/stratum kubectl -n kube-system get configmaps -l stratum.ciq.com/node-client-claim=true -o custom-columns=CLAIM:.metadata.name,NODE:.data.nodeName,OWNER:.data.csrName

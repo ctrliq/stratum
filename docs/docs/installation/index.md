@@ -894,13 +894,27 @@ sentence by a code recorded on the request, so make the checks below before you
 delete or approve anything.
 
 When its join token sent several requests for this node name, the worker lists
-them all, and any of them may come from another machine. For a request with no
-reason recorded, it says that the operator has not acted on it and that no
-control plane may be running the operator. If the operator is running, a new
-request can get that line for up to a minute, until the operator answers it.
+them all. They can all be its own, because a waiting worker sends a new request
+about every 15 minutes, but any of them may come from another machine. For a
+request with no reason recorded, it says that the operator has not acted on it
+and that no control plane may be running the operator. If the operator is
+running, a new request can get that line for up to a minute, until the operator
+answers it.
+
+When more than one request may ask for the name, whichever token sent them, the
+worker says not to approve or delete any of them yet. Follow
+[Check a request before you approve it](#check-a-request-before-you-approve-it),
+which gives the safe order.
+
+When the worker says that a request was approved but this host has no
+certificate, another machine may hold that certificate. Follow
+[If the wrong request was approved](#if-the-wrong-request-was-approved) before
+you join again.
 
 When another host already uses the node name, for example two machines left at
-an image's default hostname:
+an image's default hostname, follow these steps. If the worker says not to
+approve or delete any request yet, do the checks above first, and if they have
+you create a new token, use it in step 3.
 
 1. On the joining host, set a unique hostname:
 
@@ -921,11 +935,18 @@ an image's default hostname:
    the join token has expired, run `stratum token create` on a control plane to
    print a new command.
 
-4. On a control plane, delete the pending request made under the old name:
+4. On a control plane, look for every request for the old name, as in steps 1, 2
+   and 4 of
+   [Check a request before you approve it](#check-a-request-before-you-approve-it).
+   If the only one still pending is the request this host printed, delete it:
 
     ```console
     # /usr/local/bin/stratum kubectl delete csr <csr>
     ```
+
+    If any other request for that name is pending, do not delete one. Once this
+    host has joined, delete the tokens and deny the requests in the order that
+    section gives.
 
 When the node name is already in use, approve a pending request by hand only if
 it comes from the same machine, re-provisioned, never to let a different host
@@ -1004,9 +1025,15 @@ On a control plane:
 
 If another pending request asks for the same node name, more than one machine
 was given the token, or you cannot tell which machine sent the request, do not
-approve any request for that name. Delete the tokens of all pending requests for
-the name in one command, before you deny any of them: once only one request is
-left, the operator can approve it by itself.
+approve any request for that name, and do not delete one. A waiting worker sends
+a new request about every 15 minutes, so several requests from one token can all
+be its own, and only the newest can still work. The requests do not show which
+machine sent them, so start over with a new token in that case too.
+
+First finish the checks on the name and the machine, steps 5 and 6, because you
+have 15 minutes to approve the new request. Then delete the tokens of all
+pending requests for the name in one command, before you deny any of them: once
+only one request is left, the operator can approve it by itself.
 
 ```console
 # /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id> bootstrap-token-<other-token-id>
@@ -1020,9 +1047,14 @@ Then deny any that stay pending. On the intended machine, stop the `stratum up`
 that is still waiting, with Ctrl-C or, when it runs as the unit,
 `systemctl stop stratum`. Run `stratum token create` on a control plane, and
 join only that machine with the new token. Its new request then carries the new
-token ID.
+token ID. If that request stays pending, check it from step 1 and approve it
+within 15 minutes of the join: a machine that waits longer sends another
+request.
 
-When the checks pass and the name was never used, approve the request:
+When the checks pass, list the requests again just before you approve. If another
+request for the name has arrived, approve none and start over as above.
+
+If the name was never used, approve the request:
 
 ```console
 # /usr/local/bin/stratum kubectl certificate approve <csr>
