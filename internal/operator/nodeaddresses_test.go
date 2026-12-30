@@ -304,6 +304,19 @@ func TestServingFirstRecord(t *testing.T) {
 		c.want(isDenied, "recorded for node cp1", "a1", nil, testCP)
 		c.want(isApproved, "", "cp1", []string{"cp1"}, testCP)
 	})
+	t.Run("a registered control plane has its address before its claim is written", func(t *testing.T) {
+		c := newServingCluster(t, makeNode("w1", testCP, "w1"))
+		reconcileNodeClientCSRs(context.Background(), c.cs, time.Now())
+		if _, err := c.cs.CoreV1().Nodes().Create(context.Background(), labelledControlPlane("cp1", testCP), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		reconcileServingCSRs(context.Background(), c.cs, testServingRules(t))
+		if got := record(c, "w1"); got != "" {
+			t.Errorf("w1 recorded with %q, which cp1 reports", got)
+		}
+		c.want(isApproved, "", "cp1", []string{"cp1"}, testCP)
+		c.want(isDenied, "recorded for node cp1", "w1", nil, testCP)
+	})
 	t.Run("an address of a Node that is gone can be used again", func(t *testing.T) {
 		c := newServingCluster(t, makeNode("w1", testWorker, "w1"))
 		c.pass()

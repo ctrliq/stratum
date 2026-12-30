@@ -5,7 +5,7 @@
 // worker, which has no local PKI to pin and so bootstraps its serving cert this
 // way. Kubernetes deliberately does NOT auto-approve that CSR (unlike
 // the kubelet CLIENT CSR), because serving-cert SANs (node IPs/DNS) are spoofable
-// and must be validated against the node's real addresses.
+// and must be validated against addresses the node cannot write.
 // An unapproved kubelet has no serving cert at all, so the apiserver cannot
 // complete a TLS handshake with it → cluster-wide kubectl logs/exec/top +
 // metrics outage. This reconciler is what makes serverTLSBootstrap

@@ -139,23 +139,27 @@ func recordNodeAddresses(ctx context.Context, cs kubernetes.Interface, rules ser
 		n := &nodes.Items[i]
 		b.nodes[n.Name] = n
 		claim := claims[n.Name]
-		if claim == nil {
-			b.unrecorded[n.Name] = "nothing claims its name yet"
-			continue
-		}
-		if raw, ok := claim.Data[servingAddressesKey]; ok {
-			b.add(n.Name, parseAddresses(strings.Fields(raw)))
-			continue
+		if claim != nil {
+			if raw, ok := claim.Data[servingAddressesKey]; ok {
+				b.add(n.Name, parseAddresses(strings.Fields(raw)))
+				continue
+			}
 		}
 		addrs, why := rules.recordable(n)
 		if why != "" {
 			b.unrecorded[n.Name] = why
 			continue
 		}
-		candidates[n.Name] = addrs
+		// A node that registered since the claims were read is a rival as well,
+		// or another could take its address before its own claim exists.
 		for _, a := range addrs {
 			rivals[a] = append(rivals[a], n.Name)
 		}
+		if claim == nil {
+			b.unrecorded[n.Name] = "nothing claims its name yet"
+			continue
+		}
+		candidates[n.Name] = addrs
 	}
 
 	controlPlane := func(name string) bool { return b.nodes[name].Labels[k8sutil.ControlPlaneLabel] == "true" }
