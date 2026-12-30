@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -14,7 +17,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/ctrliq/stratum/internal/mcp/kube"
+	"github.com/ctrliq/stratum/internal/mcp/kube/kubetest"
 )
 
 // An apply to a namespace or a CRD needs --allow-destructive, and the refusal
@@ -877,5 +884,69 @@ func TestUserCertRecordsAreNotWritable(t *testing.T) {
 	}
 	if err := checkEngineConfigMap(cm, metav1.NamespaceDefault, "stratum-user-cert-0123456789abcdef"); err != nil {
 		t.Errorf("default/stratum-user-cert-0123456789abcdef: %v, want it allowed", err)
+	}
+}
+
+// A joining node takes its trust from two kube-public ConfigMaps, so neither
+// tool writes them at any tier, and no write reaches the API server.
+func TestJoinTrustConfigMapsAreNotWritable(t *testing.T) {
+	var mu sync.Mutex
+	var writes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodGet {
+			mu.Lock()
+			writes = append(writes, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"written"}}`)
+			return
+		}
+		switch r.URL.Path {
+		case "/api":
+			fmt.Fprint(w, `{"kind":"APIVersions","versions":["v1"]}`)
+		case "/apis":
+			fmt.Fprint(w, `{"kind":"APIGroupList","apiVersion":"v1","groups":[]}`)
+		case "/api/v1":
+			fmt.Fprint(w, `{"kind":"APIResourceList","groupVersion":"v1","resources":[`+
+				`{"name":"configmaps","singularName":"configmap","namespaced":true,"kind":"ConfigMap","verbs":["get","patch","delete"]}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	conn := kube.NewConnector(kube.Options{Kubeconfig: kubetest.Kubeconfig(t, &rest.Config{Host: srv.URL})})
+	apply := func(p WritePolicy, ns, name string) error {
+		_, _, err := ResourceApplyHandler(conn, p)(t.Context(), nil, ResourceApplyIn{Force: true, Manifest: map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"name": name, "namespace": ns},
+			"data":     map[string]any{"ca.crt": "another CA"},
+		}})
+		return err
+	}
+	del := func(p WritePolicy, ns, name string) error {
+		_, _, err := ResourceDeleteHandler(conn, p)(t.Context(), nil, ResourceDeleteIn{Resource: "configmaps", ObjectRef: ObjectRef{Namespace: ns, Name: name}})
+		return err
+	}
+	for verb, write := range map[string]func(WritePolicy, string, string) error{"apply": apply, "delete": del} {
+		for _, name := range []string{"stratum-kubelet-client-ca", "cluster-info"} {
+			for _, destructive := range []bool{false, true} {
+				err := write(WritePolicy{AllowDestructive: destructive}, "kube-public", name)
+				if err == nil || !strings.Contains(err.Error(), "a joining node takes the CAs") || !strings.Contains(err.Error(), "fixed policy") {
+					t.Errorf("%s kube-public/%s, destructive=%t: %v, want the fixed refusal", verb, name, destructive, err)
+				}
+			}
+		}
+		if len(writes) != 0 {
+			t.Fatalf("a refused %s reached the API server: %v", verb, writes)
+		}
+		for _, other := range [][2]string{{"default", "cluster-info"}, {"kube-public", "motd"}} {
+			if err := write(WritePolicy{}, other[0], other[1]); err != nil {
+				t.Errorf("%s %s/%s: %v, want it allowed", verb, other[0], other[1], err)
+			}
+			if len(writes) == 0 {
+				t.Errorf("%s %s/%s never reached the API server", verb, other[0], other[1])
+			}
+			writes = nil
+		}
 	}
 }

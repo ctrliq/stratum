@@ -847,6 +847,12 @@ link. To name another endpoint, such as a load balancer, run
 `stratum token create --server https://<endpoint>:6443`. The command prints the
 URL you give with `--server` as it is, without checking it.
 
+On a cluster whose kubelets trust their own client CA, a worker that runs this
+release refuses to join while an earlier release was the last to publish the
+join information. It says that the signed `cluster-info` carries no digest. Run `stratum token create` on a control plane
+that runs this release, and join with the command it prints. See
+[The kubelet's client trust](../cluster-admin/hardening.md#the-kubelets-client-trust).
+
 On a cluster with a non-default pod CIDR, service CIDR or cluster domain,
 `stratum token create` adds `--pod-cidr`, `--service-cidr` or
 `--cluster-domain` to the command. Run the command it prints as it is.

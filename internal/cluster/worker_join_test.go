@@ -10,6 +10,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/ctrliq/stratum/internal/bootstrap/clusterinfo"
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/nodestate"
 	"github.com/ctrliq/stratum/internal/profile"
@@ -41,6 +42,7 @@ type joinHostStubs struct {
 	// nil answers as a cluster that predates the split and publishes none.
 	kubeletCA      []byte
 	split          bool
+	signedDigest   string // the bundle digest cluster-info carries
 	kubeletFetchCA []byte // the trust FetchKubeletClientCA was asked to verify with
 }
 
@@ -60,9 +62,9 @@ func stubJoinHost(t *testing.T, hostname, nodeIPs string, ca []byte) *joinHostSt
 	}
 	hostDirs = func() error { return nil }
 	hostPrereqs = func(host.PrereqOptions) error { return nil }
-	discoverJoin = func(server, token, caHash string) ([]byte, bool, error) {
+	discoverJoin = func(server, token, caHash string) ([]byte, clusterinfo.KubeletClientTrust, error) {
 		rec.discover = []string{server, token, caHash}
-		return ca, rec.split, nil
+		return ca, clusterinfo.KubeletClientTrust{Split: rec.split, BundleSHA256: rec.signedDigest}, nil
 	}
 	writeBootstrapKubeconfig = func(server, token string, ca []byte) error {
 		rec.bootstrapServer, rec.bootstrapToken, rec.bootstrapCA = server, token, ca
@@ -187,6 +189,7 @@ func TestWorkerJoinSavesTheStateItsFlagsDescribe(t *testing.T) {
 		rec := stubJoinHost(t, "w-7", detected, ca)
 		rec.kubeletCA = []byte("-----BEGIN CERTIFICATE-----\nthe kubelet-client CA\n-----END CERTIFICATE-----\n")
 		rec.split = true
+		rec.signedDigest = clusterinfo.BundleDigest(rec.kubeletCA)
 		recordTrust(t)
 		if _, err := PrepareWorker(context.Background(), WorkerOptions{Server: server, Token: tok, CAHash: caHash, DualStack: true}); err != nil {
 			t.Fatalf("PrepareWorker = %v", err)
@@ -219,6 +222,38 @@ func TestWorkerJoinSavesTheStateItsFlagsDescribe(t *testing.T) {
 			t.Fatalf("failed split join published worker state: %v", err)
 		}
 	})
+
+	// Whoever can write the unsigned ConfigMap must not choose the CA the
+	// worker's kubelet accepts clients from.
+	for name, tc := range map[string]struct{ digest, want string }{
+		"split cluster with a replaced bundle": {
+			clusterinfo.BundleDigest([]byte("the cluster's own bundle")), "is not the one the signed cluster-info names"},
+		"split cluster whose cluster-info carries no digest": {"", "carries no digest"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, pki := redirectJoinDirs(t)
+			rec := stubJoinHost(t, "w-7", detected, ca)
+			rec.kubeletCA = []byte("another CA")
+			rec.split = true
+			rec.signedDigest = tc.digest
+			recordTrust(t)
+			_, err := PrepareWorker(context.Background(), WorkerOptions{Server: server, Token: tok, CAHash: caHash, DualStack: true})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("PrepareWorker = %v, want a refusal containing %q", err, tc.want)
+			}
+			for _, f := range []string{"ca.crt", "ca-bundle.crt", "kubelet-client-ca-bundle.crt"} {
+				if _, err := os.Stat(filepath.Join(pki, f)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the refused join wrote %s: %v", f, err)
+				}
+			}
+			if rec.bootstrapServer != "" {
+				t.Error("the refused join wrote a bootstrap kubeconfig")
+			}
+			if _, err := nodestate.LoadState(); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused join published worker state: %v", err)
+			}
+		})
+	}
 
 	t.Run("legacy cluster with unexpected published bundle", func(t *testing.T) {
 		_, pki := redirectJoinDirs(t)
@@ -447,9 +482,9 @@ func TestWorkerJoinStopsBeforeTheNextPreparationStep(t *testing.T) {
 			hostDirs = func() error { step("directories"); return nil }
 			hostPrereqs = func(host.PrereqOptions) error { step("prerequisites"); return nil }
 			hostTrustPodCIDRs = func(string) { step("firewall") }
-			discoverJoin = func(string, string, string) ([]byte, bool, error) {
+			discoverJoin = func(string, string, string) ([]byte, clusterinfo.KubeletClientTrust, error) {
 				step("discovery")
-				return []byte("discovered CA"), false, nil
+				return []byte("discovered CA"), clusterinfo.KubeletClientTrust{}, nil
 			}
 			writeBootstrapKubeconfig = func(string, string, []byte) error { step("bootstrap"); return nil }
 			if _, err := PrepareWorker(ctx, WorkerOptions{Server: "https://cp:6443", Token: "token", CAHash: "pin"}); !errors.Is(err, context.Canceled) {

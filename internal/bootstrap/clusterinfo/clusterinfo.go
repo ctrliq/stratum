@@ -41,6 +41,9 @@ const (
 	JWSSignatureKeyPrefix = "jws-kubeconfig-"
 )
 
+// ConfigMap is the kube-public ConfigMap a joining node reads first.
+const ConfigMap = "cluster-info"
+
 // KubeletClientCAConfigMap is the kube-public ConfigMap holding a split
 // cluster's kubelet client-CA bundle under KubeletClientCAKey.
 const (
@@ -53,37 +56,93 @@ const (
 	KubeletClientCAModeSplit     = "split"
 )
 
-// KubeletClientCASplit reports the mode carried in the token-authenticated
-// kubeconfig. A malformed or unknown mode is never treated as legacy.
-func (a Authenticated) KubeletClientCASplit() (bool, error) {
+// kubeletClientCAMarker is the content of KubeletClientCAModeExtension.
+type kubeletClientCAMarker struct {
+	Mode         string `json:"mode"`
+	BundleSHA256 string `json:"bundleSHA256,omitempty"`
+}
+
+// KubeletClientTrust is what the token-authenticated cluster-info says about
+// the kubelets' client trust.
+type KubeletClientTrust struct {
+	// Split is whether the cluster publishes a bundle of its own for it.
+	Split bool
+	// BundleSHA256 is the digest of that bundle, as BundleDigest writes it. It
+	// is empty when an earlier release published cluster-info.
+	BundleSHA256 string
+}
+
+// BundleDigest returns the "sha256:<hex>" of a published bundle's exact bytes.
+func BundleDigest(bundle []byte) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(bundle))
+}
+
+// Extension returns the value to publish under KubeletClientCAModeExtension.
+func (k KubeletClientTrust) Extension() (*runtime.Unknown, error) {
+	m := kubeletClientCAMarker{Mode: KubeletClientCAModeLegacy}
+	if k.Split {
+		m = kubeletClientCAMarker{Mode: KubeletClientCAModeSplit, BundleSHA256: k.BundleSHA256}
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	return &runtime.Unknown{Raw: raw}, nil
+}
+
+// CheckBundle refuses a split cluster's fetched bundle unless it is the one
+// the signed cluster-info names. The ConfigMap that carries the bundle is not
+// signed itself, so whoever can write it could otherwise choose the CA a
+// joining worker's kubelet accepts clients from.
+func (k KubeletClientTrust) CheckBundle(bundle []byte) error {
+	if k.BundleSHA256 == "" {
+		return fmt.Errorf("the signed cluster-info carries no digest of the kubelet client-CA bundle, so the bundle cannot be checked: " +
+			"an earlier release published it. Run `stratum token create` on a control plane that runs this release or later, " +
+			"and join with the command it prints")
+	}
+	if got := BundleDigest(bundle); got != k.BundleSHA256 {
+		return fmt.Errorf("the published kubelet client-CA bundle (%s) is not the one the signed cluster-info names (%s). "+
+			"The control plane may have been republishing it: run `stratum token create` on a control plane, which publishes both again, "+
+			"and join with the command it prints. If the bundle differs again, something else is writing the ConfigMap kube-public/%s",
+			got, k.BundleSHA256, KubeletClientCAConfigMap)
+	}
+	return nil
+}
+
+// KubeletClientTrust reads the kubelet client trust carried in the
+// token-authenticated kubeconfig. A malformed or unknown mode is never treated
+// as legacy, nor a malformed digest as an absent one.
+func (a Authenticated) KubeletClientTrust() (KubeletClientTrust, error) {
+	var none KubeletClientTrust
 	if a.kubeconfig == "" {
-		return false, fmt.Errorf("clusterinfo: kubelet client-CA mode requested from an unauthenticated value")
+		return none, fmt.Errorf("clusterinfo: kubelet client-CA mode requested from an unauthenticated value")
 	}
 	cfg, err := clientcmd.Load([]byte(a.kubeconfig))
 	if err != nil {
-		return false, fmt.Errorf("parse cluster-info kubeconfig: %w", err)
+		return none, fmt.Errorf("parse cluster-info kubeconfig: %w", err)
 	}
 	obj, ok := cfg.Extensions[KubeletClientCAModeExtension]
 	if !ok {
-		return false, nil // cluster-info published before this mode existed
+		return none, nil // cluster-info published before this mode existed
 	}
 	u, ok := obj.(*runtime.Unknown)
 	if !ok {
-		return false, fmt.Errorf("cluster-info has an invalid kubelet client-CA mode extension")
+		return none, fmt.Errorf("cluster-info has an invalid kubelet client-CA mode extension")
 	}
-	var marker struct {
-		Mode string `json:"mode"`
-	}
+	var marker kubeletClientCAMarker
 	if err := json.Unmarshal(u.Raw, &marker); err != nil {
-		return false, fmt.Errorf("parse cluster-info kubelet client-CA mode: %w", err)
+		return none, fmt.Errorf("parse cluster-info kubelet client-CA mode: %w", err)
 	}
 	switch marker.Mode {
 	case KubeletClientCAModeSplit:
-		return true, nil
+		if marker.BundleSHA256 != "" && !pinPattern.MatchString(marker.BundleSHA256) {
+			return none, fmt.Errorf("cluster-info has a malformed kubelet client-CA bundle digest %q", marker.BundleSHA256)
+		}
+		return KubeletClientTrust{Split: true, BundleSHA256: marker.BundleSHA256}, nil
 	case KubeletClientCAModeLegacy:
-		return false, nil
+		return none, nil
 	default:
-		return false, fmt.Errorf("cluster-info has unknown kubelet client-CA mode %q", marker.Mode)
+		return none, fmt.Errorf("cluster-info has unknown kubelet client-CA mode %q", marker.Mode)
 	}
 }
 

@@ -162,9 +162,12 @@ kubelet.
   `kube-public` when they join. It is published beside `cluster-info`, readable
   the same anonymous way, and fetched over TLS verified by the cluster CA the
   join token pinned. The signed `cluster-info` kubeconfig records whether the
-  cluster uses the separate CA. On a split cluster, a missing ConfigMap or a
-  denied read stops the join; it never installs the cluster root as kubelet
-  client trust.
+  cluster uses the separate CA, and the SHA-256 of the bundle. On a split
+  cluster, a missing ConfigMap, a denied read, or a bundle that does not match
+  the signed SHA-256 stops the join; it never installs the cluster root as
+  kubelet client trust. A `cluster-info` with no SHA-256, which an earlier
+  release published, stops the join too: run `stratum token create` on a control
+  plane that runs this release or later, and join with the command it prints.
 - **`certs rotate-ca`** rotates this CA with the cluster root, in the same
   phases. `trust-new` makes every kubelet trust the new and the old one, workers
   through the republished ConfigMap. `sign-new` reissues

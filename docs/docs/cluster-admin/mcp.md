@@ -346,6 +346,11 @@ grant itself more than you gave it:
   apiserver signs a person's client certificate for; see
   [User certificate lifetime](certificates.md#user-certificate-lifetime). It is
   refused for apply and delete.
+- **Writing `kube-public/cluster-info` or `kube-public/stratum-kubelet-client-ca`** —
+  a joining node takes the CAs it trusts from them, so writing one could choose
+  who that node accepts; see
+  [The kubelet's client trust](hardening.md#the-kubelets-client-trust). Both are
+  refused for apply and delete.
 - **Applying a pod spec that escapes its namespace** — `hostPath` volumes,
   `hostNetwork`, `hostPID`, `hostIPC`, `privileged`, added Linux capabilities
   and an unmasked `procMount`. Each reaches the node itself.

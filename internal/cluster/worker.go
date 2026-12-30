@@ -380,7 +380,7 @@ func PrepareWorker(ctx context.Context, o WorkerOptions) (*NodeState, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ca, split, err := discoverJoin(o.Server, o.Token, o.CAHash)
+	ca, trust, err := discoverJoin(o.Server, o.Token, o.CAHash)
 	if err != nil {
 		return nil, err
 	}
@@ -398,10 +398,14 @@ func PrepareWorker(ctx context.Context, o WorkerOptions) (*NodeState, error) {
 	if err != nil {
 		return nil, err
 	}
-	if found != split {
-		return nil, fmt.Errorf("kubelet client-CA discovery disagrees with token-authenticated cluster-info: split=%t, bundle published=%t", split, found)
+	if found != trust.Split {
+		return nil, fmt.Errorf("kubelet client-CA discovery disagrees with token-authenticated cluster-info: split=%t, bundle published=%t", trust.Split, found)
 	}
-	if !split {
+	if trust.Split {
+		if err := trust.CheckBundle(kubeletCA); err != nil {
+			return nil, fmt.Errorf("worker join: %w", err)
+		}
+	} else {
 		kubeletCA = ca
 	}
 	if err := ctx.Err(); err != nil {

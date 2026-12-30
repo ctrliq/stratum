@@ -206,22 +206,23 @@ func DiscoverCA(server, token, caHash string) ([]byte, error) {
 	return auth.TrustBundle(caHash)
 }
 
-// DiscoverJoin returns both the pinned cluster root and the kubelet client-CA
-// mode from the same token-authenticated cluster-info payload.
-func DiscoverJoin(server, token, caHash string) ([]byte, bool, error) {
+// DiscoverJoin returns both the pinned cluster root and the kubelet client
+// trust from the same token-authenticated cluster-info payload.
+func DiscoverJoin(server, token, caHash string) ([]byte, clusterinfo.KubeletClientTrust, error) {
+	var none clusterinfo.KubeletClientTrust
 	auth, err := discoverClusterInfo(server, token)
 	if err != nil {
-		return nil, false, err
+		return nil, none, err
 	}
 	ca, err := auth.TrustBundle(caHash)
 	if err != nil {
-		return nil, false, err
+		return nil, none, err
 	}
-	split, err := auth.KubeletClientCASplit()
+	trust, err := auth.KubeletClientTrust()
 	if err != nil {
-		return nil, false, err
+		return nil, none, err
 	}
-	return ca, split, nil
+	return ca, trust, nil
 }
 
 func discoverClusterInfo(server, token string) (clusterinfo.Authenticated, error) {

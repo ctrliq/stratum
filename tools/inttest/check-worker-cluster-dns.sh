@@ -53,6 +53,23 @@ import shlex, sys
 a = shlex.split(sys.stdin.read())
 print(a[a.index("--token") + 1], a[a.index("--discovery-token-ca-cert-hash") + 1])
 ' <<<"$line") || { fail "no parseable worker join line in token output"; done_testing; exit 1; }
+
+# The ConfigMap that carries the kubelet client CA is not signed itself. With
+# another CA in it, the join must stop before it trusts anything.
+on cp1 "$K -n kube-public create configmap stratum-kubelet-client-ca --from-file=ca.crt=$ROOT/pki/front-proxy-ca.crt \
+  --dry-run=client -o yaml | $K replace -f -"
+if out=$(on cp2 "timeout 300 /dist/stratum up --worker --server https://$HA_VIP:6443 --token $token \
+    --discovery-token-ca-cert-hash $cahash --node-ip $(ip_of cp2)" 2>&1); then
+  fail "a worker joined with a replaced kubelet client CA: $out"
+fi
+assert_contains "a worker refuses a replaced kubelet client CA" \
+  "is not the one the signed cluster-info names" "$out"
+assert_eq "the refused join wrote no kubelet client CA" absent \
+  "$(on cp2 "test -e $ROOT/pki/kubelet-client-ca-bundle.crt && echo present || echo absent")"
+# Minting again republishes the bundle. The signed cluster-info does not change,
+# so the first token still joins.
+on cp1 "/dist/stratum token create --server https://$HA_VIP:6443" >/dev/null
+
 node_up cp2 --worker --server "https://$HA_VIP:6443" --token "$token" \
   --discovery-token-ca-cert-hash "$cahash" --node-ip "$(ip_of cp2)"
 wait_for "the worker to start" 600 node_started cp2 || { node_log cp2; exit 1; }

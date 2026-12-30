@@ -69,7 +69,7 @@ func TestTrustPublicationRefusesLeaseLostDuringFinalRead(t *testing.T) {
 					if kind == "cluster-info" {
 						err = putClusterInfoKubeconfig(t.Context(), cms, "stale holder trust", confirm)
 					} else {
-						err = publishKubeletClientCA(t.Context(), cms, confirm)
+						_, err = publishKubeletClientCA(t.Context(), cms, confirm)
 					}
 					if !errors.Is(err, maintlease.ErrTaken) || f.creates != 0 || f.updates != wantUpdates {
 						t.Fatalf("err=%v creates=%d updates=%d; lost holder must refuse publication", err, f.creates, f.updates)

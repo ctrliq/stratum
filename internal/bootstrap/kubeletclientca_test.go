@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -13,6 +14,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/ctrliq/stratum/internal/bootstrap/clusterinfo"
 )
@@ -139,4 +143,32 @@ func withPEMHeader(t *testing.T, b []byte) []byte {
 	blk, _ := pem.Decode(b)
 	blk.Headers = map[string]string{"Proc-Type": "4,ENCRYPTED"}
 	return pem.EncodeToMemory(blk)
+}
+
+// DiscoverJoin hands the join the digest the signature covers.
+func TestDiscoverJoinReturnsTheSignedKubeletClientTrust(t *testing.T) {
+	ca, pin := makeCA(t)
+	want := clusterinfo.KubeletClientTrust{Split: true, BundleSHA256: clusterinfo.BundleDigest([]byte("bundle"))}
+	ext, err := want.Extension()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := clientcmdapi.NewConfig()
+	cfg.Clusters[""] = &clientcmdapi.Cluster{Server: "https://apiserver", CertificateAuthorityData: ca}
+	cfg.Extensions[clusterinfo.KubeletClientCAModeExtension] = ext
+	raw, err := clientcmd.Write(*cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": signedData(string(raw))})
+	}))
+	t.Cleanup(srv.Close)
+	gotCA, got, err := DiscoverJoin(srv.URL, testToken, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want || !bytes.Equal(gotCA, ca) {
+		t.Errorf("DiscoverJoin = %q, %+v; want the published root and %+v", gotCA, got, want)
+	}
 }

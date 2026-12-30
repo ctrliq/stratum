@@ -818,16 +818,17 @@ func ensureClusterInfo(ctx context.Context, cs kubernetes.Interface, serverURL s
 	if err != nil {
 		return fmt.Errorf("tell whether kubelet client trust is split: %w", err)
 	}
-	mode := clusterinfo.KubeletClientCAModeLegacy
-	if split {
-		mode = clusterinfo.KubeletClientCAModeSplit
-	}
-	kc.Extensions[clusterinfo.KubeletClientCAModeExtension] = &runtime.Unknown{Raw: []byte(`{"mode":"` + mode + `"}`)}
-	raw, err := clientcmd.Write(*kc)
+	bundle, err := publishKubeletClientCA(ctx, cs.CoreV1().ConfigMaps("kube-public"), confirm)
 	if err != nil {
 		return err
 	}
-	if err := publishKubeletClientCA(ctx, cs.CoreV1().ConfigMaps("kube-public"), confirm); err != nil {
+	ext, err := clusterinfo.KubeletClientTrust{Split: split, BundleSHA256: clusterinfo.BundleDigest(bundle)}.Extension()
+	if err != nil {
+		return err
+	}
+	kc.Extensions[clusterinfo.KubeletClientCAModeExtension] = ext
+	raw, err := clientcmd.Write(*kc)
+	if err != nil {
 		return err
 	}
 	if err := putClusterInfoKubeconfig(ctx, cs.CoreV1().ConfigMaps("kube-public"), string(raw), confirm); err != nil {
@@ -913,21 +914,22 @@ func UnpublishKubeletClientCA() error {
 }
 
 // publishKubeletClientCA publishes this node's kubelet client-CA bundle in
-// kube-public when its kubelet trusts a kubelet-client CA.
-func publishKubeletClientCA(ctx context.Context, cms configMapAPI, confirm func(context.Context) error) error {
+// kube-public when its kubelet trusts a kubelet-client CA, and returns the
+// bytes it published, or nil when it published none.
+func publishKubeletClientCA(ctx context.Context, cms configMapAPI, confirm func(context.Context) error) ([]byte, error) {
 	inUse, err := pki.KubeletClientCAInUse()
 	if err != nil {
-		return fmt.Errorf("tell whether the kubelets trust a kubelet-client CA: %w", err)
+		return nil, fmt.Errorf("tell whether the kubelets trust a kubelet-client CA: %w", err)
 	}
 	if !inUse {
-		return nil
+		return nil, nil
 	}
 	bundle, err := os.ReadFile(pki.KubeletClientBundlePath())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	want := map[string]string{clusterinfo.KubeletClientCAKey: string(bundle)}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cur, err := cms.Get(ctx, clusterinfo.KubeletClientCAConfigMap, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if confirm != nil {
@@ -960,4 +962,8 @@ func publishKubeletClientCA(ctx context.Context, cms configMapAPI, confirm func(
 		_, err = cms.Update(ctx, cur, metav1.UpdateOptions{})
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return bundle, nil
 }
