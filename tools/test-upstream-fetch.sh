@@ -18,6 +18,7 @@ fail=0
 mkdir -p "$WORK/shim" "$WORK/tree/tools" "$WORK/tree/build"
 cp tools/gen-fences.sh tools/upstream_sources.py "$WORK/tree/tools/"
 echo 9.1 > "$WORK/tree/build/branches.txt"
+: > "$WORK/tree/build/versions.mk"  # read for etcd_security_floor; none here
 cat > "$WORK/tree/renovate.json5" <<'EOT'
 {
   // BEGIN GENERATED baseBranchPatterns
