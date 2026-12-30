@@ -462,7 +462,7 @@ On each node that pulls from the registry, create
 has none:
 
 ```toml
-version = 4
+version = 3
 
 [plugins."io.containerd.transfer.v1.local"]
   enforce_destination_policy = false
