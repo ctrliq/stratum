@@ -754,6 +754,15 @@ func TestAbandonCSR(t *testing.T) {
 	if got := abandonCSR(cs, "csr-y"); !strings.Contains(got, "kubectl delete csr csr-y") {
 		t.Fatalf("abandonCSR of a CSR it could not delete = %q, want the command that deletes it", got)
 	}
+	denied := &certificatesv1.CertificateSigningRequest{ObjectMeta: metav1.ObjectMeta{Name: "csr-z"}}
+	denied.Status.Conditions = []certificatesv1.CertificateSigningRequestCondition{{Type: certificatesv1.CertificateDenied}}
+	cs = fake.NewSimpleClientset(denied)
+	if got := abandonCSR(cs, "csr-z"); got != "" {
+		t.Fatalf("abandonCSR of a denied CSR = %q, want nothing: it is not pending", got)
+	}
+	if _, err := cs.CertificatesV1().CertificateSigningRequests().Get(t.Context(), "csr-z", metav1.GetOptions{}); err != nil {
+		t.Fatalf("the denied CSR, which holds the reason, is gone: %v", err)
+	}
 }
 
 // A restart proves only that a new kubelet process exists. One that still

@@ -106,6 +106,23 @@ func TestCheckNoPendingCSRFailsClosed(t *testing.T) {
 		}
 	})
 
+	t.Run("a pending kubelet client CSR is refused beside a pending serving one", func(t *testing.T) {
+		pending := func(name, signer string) *certificatesv1.CertificateSigningRequest {
+			return &certificatesv1.CertificateSigningRequest{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec:       certificatesv1.CertificateSigningRequestSpec{SignerName: signer},
+			}
+		}
+		serving := pending("a-serving", certificatesv1.KubeletServingSignerName)
+		if err := checkNoPendingCSR(ctx, fake.NewSimpleClientset(serving)); err != nil {
+			t.Errorf("a pending kubelet-serving CSR must not block a finalize: %v", err)
+		}
+		cs := fake.NewSimpleClientset(serving, pending("b-client", certificatesv1.KubeAPIServerClientKubeletSignerName))
+		if err := checkNoPendingCSR(ctx, cs); err == nil || !strings.Contains(err.Error(), "b-client") {
+			t.Errorf("err = %v, want a refusal naming the pending client CSR", err)
+		}
+	})
+
 	t.Run("issued and terminal CSRs do not block", func(t *testing.T) {
 		cs := fake.NewSimpleClientset(
 			&certificatesv1.CertificateSigningRequest{

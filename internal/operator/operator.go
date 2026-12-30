@@ -80,6 +80,9 @@ type Options struct {
 	// ClusterDomain is the cluster's DNS domain, for the dashboard's and the
 	// admission webhook's Service names.
 	ClusterDomain string
+	// ServiceCIDR is the cluster's Service range, "v4" or "v4,v6", whose
+	// addresses no kubelet serving certificate may name. Empty is the default range.
+	ServiceCIDR string
 	// ClusterStacks are rendered and applied by the leader each pass. Set by
 	// the embedding binary, not by a flag.
 	ClusterStacks []ClusterStack
@@ -104,6 +107,8 @@ func ParseFlags(args []string) (Options, error) {
 		"the cluster VIP, if any; Cilium's bundled manifest is pointed at it rather than at the control planes")
 	fs.StringVar(&o.ClusterDomain, "cluster-domain", netcfg.Default().ClusterDomain,
 		"the cluster's DNS domain; names the dashboard's and the admission webhook's Services in their serving certificates")
+	fs.StringVar(&o.ServiceCIDR, "service-cidr", netcfg.Default().ServiceCIDR,
+		"the cluster's Service range (v4 or v4,v6); no kubelet serving certificate is approved for an address in it")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -131,6 +136,10 @@ func Run(ctx context.Context, o Options) error {
 	// to do it — an Options built outside ParseFlags would otherwise mean two
 	// things in one process. Idempotent over the flag-parsed set.
 	o.PrivilegedNamespaces = normalizePrivilegedNamespaces(o.PrivilegedNamespaces)
+	rules, err := newServingRules(o.APIServerVIP, o.ServiceCIDR, o.ClusterDomain)
+	if err != nil {
+		return err
+	}
 	cfg, err := buildConfig(o.Kubeconfig)
 	if err != nil {
 		return err
@@ -185,7 +194,7 @@ func Run(ctx context.Context, o Options) error {
 		defer t.Stop()
 		for {
 			reconcileNodeClientCSRs(ctx, cs, time.Now())
-			reconcileServingCSRs(ctx, cs)
+			reconcileServingCSRs(ctx, cs, rules)
 			select {
 			case <-ctx.Done():
 				return

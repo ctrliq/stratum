@@ -256,6 +256,17 @@ func TestOperatorArgvCarriesTheClusterDomain(t *testing.T) {
 	}
 }
 
+// TestOperatorArgvCarriesTheServiceRange: the operator refuses kubelet serving
+// certificates for Service addresses, and knows the cluster's range only from
+// its argv.
+func TestOperatorArgvCarriesTheServiceRange(t *testing.T) {
+	const want = "10.200.0.0/16,fd00:96::/108"
+	args := namedProcess(t, Processes(&NodeState{Role: "controller", NodeIP: "10.0.0.11", ServiceCIDR: want}, true), "operator").Args
+	if i := slices.Index(args, "--service-cidr"); i < 0 || i+1 >= len(args) || args[i+1] != want {
+		t.Errorf("operator argv %q lacks --service-cidr %s", args, want)
+	}
+}
+
 // TestOperatorArgvMatchesTheRestorePattern: the restore's guidance
 // restarts the operator with `pkill -f` and comps.OperatorCommandLinePattern, which
 // matches flags in the order assembled here. A reordering would make the printed
@@ -271,6 +282,7 @@ func TestOperatorArgvMatchesTheRestorePattern(t *testing.T) {
 	}{
 		{"without a VIP", &NodeState{Role: "controller", NodeIP: "10.0.0.11"}},
 		{"with a VIP", &NodeState{Role: "controller", NodeIP: "10.0.0.11", VIP: VIP{Address: "10.0.0.10"}}},
+		{"with a VIP and a service range", &NodeState{Role: "controller", NodeIP: "10.0.0.11", VIP: VIP{Address: "10.0.0.10"}, ServiceCIDR: "10.96.0.0/12"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			found := false

@@ -1240,7 +1240,7 @@ func haltedBeforeSignNew(what string, err error) error {
 	return fmt.Errorf("%s: %w\n  the run halted after trust-new: every node trusts old‖new and nothing has been promoted. "+
 		"%sTo finish by hand instead, run `%s --phase=%s --yes` on each control plane and then on each worker "+
 		"(add --skip-workload-check only for workloads you will not restart, such as Jobs). "+
-		"Confirm every node is Ready, `kubectl get csr` shows none pending and the local apiserver /healthz responds, "+
+		"Confirm every node is Ready, `kubectl get csr` shows no client request pending and the local apiserver /healthz responds, "+
 		"then finish with \"Finishing a rotation by hand\" in the certificate-rotation documentation, not with a bare --phase=%s: "+
 		"that procedure checks every node's mounted service-account tokens before the first finalize, which one node's finalize does not. %s",
 		what, err, resume, bin, PhaseSignNew, PhaseFinalize, abandon)
@@ -1348,8 +1348,8 @@ func runInitiatorPhase(ctx context.Context, phase, doneThrough string, run func(
 }
 
 // FinalizePreflight refuses to drop the old CA unless the cluster is provably
-// healthy on the new signer: every node Ready, no pending CSRs (a worker awaiting
-// its new-CA client cert), every CP's apiserver serving, and every kubelet
+// healthy on the new signer: every node Ready, no pending client CSRs (a worker
+// awaiting its new-CA client cert), every CP's apiserver serving, and every kubelet
 // serving a cert the new CA signed (checkKubeletServingTrusted). Because the
 // orchestrator halts on the first node failure, reaching here already implies
 // every node completed sign-new; this is the explicit safety re-check. The
@@ -1424,6 +1424,11 @@ func finalizeKubeletCheck(ctx context.Context, w io.Writer, nodes []corev1.Node)
 // a swallowed list error here would wave the finalize through, so a transient
 // apiserver blip mid-rotation could collapse the trust bundle while a worker's
 // CSR was still pending.
+//
+// A kubelet-serving CSR does not count. Dropping the old CA locks no node out
+// for want of one, checkKubeletServingTrusted reads the certificates kubelets
+// really serve, and any node could otherwise stop a rotation by asking for a
+// certificate the operator does not approve.
 func checkNoPendingCSR(ctx context.Context, cs kubernetes.Interface) error {
 	csrs, err := cs.CertificatesV1().CertificateSigningRequests().List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -1431,8 +1436,8 @@ func checkNoPendingCSR(ctx context.Context, cs kubernetes.Interface) error {
 	}
 	for i := range csrs.Items {
 		c := &csrs.Items[i]
-		if len(c.Status.Certificate) > 0 || csrTerminal(c) {
-			continue // issued, or denied/failed (not our concern)
+		if len(c.Status.Certificate) > 0 || csrTerminal(c) || c.Spec.SignerName == certificatesv1.KubeletServingSignerName {
+			continue // issued, denied/failed, or not a client cert (not our concern)
 		}
 		return fmt.Errorf("CSR %s is still pending (a node awaiting its new-CA cert) — retry finalize shortly", c.Name)
 	}

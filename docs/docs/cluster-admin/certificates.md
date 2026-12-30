@@ -694,8 +694,8 @@ To finish the rotation by hand instead:
    not restart, such as Jobs. Unlike `--cluster`, this runs the
    [client check](#before-sign-new-phasesign-new) on each control plane and
    does not wait for the node to be Ready.
-3. Confirm every node is Ready, `kubectl get csr` shows none pending and the
-   local API server's `/healthz` responds.
+3. Confirm every node is Ready, `kubectl get csr` shows no client request
+   pending and the local API server's `/healthz` responds.
 4. Follow [Finishing a rotation by hand](#finishing-a-rotation-by-hand) from
    step 1. It checks every node's mounted tokens and kubelet serving
    certificates before the first `finalize`, finalizes the control planes and
@@ -803,8 +803,9 @@ With `--cluster`, after `sign-new` has completed on every node, the run:
 4. Once every node is clean, waits 2 minutes, so that clients re-read their
    token files. client-go re-reads its token file once a minute.
 5. Checks node health again: every node is Ready, the local API server is
-   healthy, and no CSR is pending. The token check can restart kubelets and
-   take up to an hour, so a node can go NotReady in the meantime. A failure
+   healthy, and no client CSR is pending. A pending
+   `kubernetes.io/kubelet-serving` request does not count. The token check can
+   restart kubelets and take up to an hour, so a node can go NotReady in the meantime. A failure
    halts the run before any node finalizes, with the same `finalize refused`
    message.
 
@@ -1041,7 +1042,8 @@ yourself.
 4. Wait 2 minutes, so that clients re-read their token files.
 5. Check that the cluster is still healthy on the new CA. The run checks the
    same things before it finalizes. Check that every node is Ready, that no CSR
-   is Pending, and that `/healthz` answers `ok` on each control plane:
+   is Pending other than for `kubernetes.io/kubelet-serving`, and that
+   `/healthz` answers `ok` on each control plane:
 
     ```console
     $ kubectl get nodes
@@ -1119,7 +1121,7 @@ refusal offers two ways out: run the missing phase on this node, or
 | Worker | `sign-new` | The worker's `ca-bundle.crt`, `kubelet-client-ca-bundle.crt`, `kubelet.kubeconfig` or `bootstrap-kubeconfig` holds fewer than two distinct CAs, so its `trust-new` has not run or stopped part way | Run `--phase=trust-new` on this node again, then `sign-new` |
 | Worker | `finalize` | The CA that `finalize` drops still signs the kubelet client certificate. A worker with no CA left to drop is not checked, so you can run a finished `finalize` again | Run `--phase=sign-new` on this node, then `finalize` |
 | Worker | `sign-new` or `finalize` | The kubelet has no usable client certificate. `sign-new` renews with the current certificate, so it cannot repair this | Remove the worker with `stratum uninstall` and join it again with a token from `stratum token create` |
-| Worker | `sign-new` | The kubelet has no serving certificate, or its renewal CSR under the new CA stays pending or is denied | Check that the operator is running (`spec.operator: false` turns it off) and why `stratum kubectl get csr` shows the request unapproved. A CSR for a subject alternative name (SAN) the node no longer reports among its addresses stays pending. Approve the CSR by hand if you trust it, then run `--phase=sign-new` on this node again |
+| Worker | `sign-new` | The kubelet has no serving certificate, or its renewal CSR under the new CA stays pending or is denied | Check that the operator is running (`spec.operator: false` turns it off) and why `stratum kubectl get csr` shows the request unapproved. A CSR for an address that is not [recorded for the node](hardening.md#disable-the-operator-and-remove-its-admission-webhook) is denied, and one for an address the node no longer reports stays pending. `stratum kubectl describe csr` shows why one was denied. Approve a pending CSR by hand if you trust it, or [clear the record](../installation/configuration.md#the-saved-address) of a worker you moved, then run `--phase=sign-new` on this node again |
 | Worker | `finalize` | The kubelet serving certificate is missing, unreadable, or still signed by the CA `finalize` drops | Run `--phase=sign-new` on this node again, then `finalize` |
 | Control plane (`--cluster`) | `finalize` | A worker's kubelet serves a certificate the new CA did not sign, or so does the kubelet of a control plane whose profile does not bootstrap its serving certificate, or that kubelet cannot be checked at its InternalIP | For a worker, run `--phase=sign-new` on it again. For a control plane, make its kubelet reachable and restart Stratum there (`sudo systemctl restart stratum`) so the kubelet serves its new-CA certificate. Then run `--cluster` again |
 

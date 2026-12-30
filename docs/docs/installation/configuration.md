@@ -476,6 +476,22 @@ A refused restart stops without starting the worker and saves nothing. A worker
 that joins again (`stratum up --worker --server ...`) picks its address afresh
 from the list above.
 
+The operator approves a serving certificate only for the addresses it
+[recorded](../cluster-admin/hardening.md#disable-the-operator-and-remove-its-admission-webhook)
+when it first saw the worker. After a move it denies the worker's requests, and
+`kubectl logs`, `exec` and `top` fail for its pods, until you remove the record.
+On a control plane, find the worker's claim and remove its addresses:
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system get configmaps -l stratum.ciq.com/node-client-claim=true -o custom-columns=CLAIM:.metadata.name,NODE:.data.nodeName,ADDRESSES:.data.servingAddresses
+
+# /usr/local/bin/stratum kubectl -n kube-system patch configmap <claim> --type=json -p '[{"op":"remove","path":"/data/servingAddresses"}]'
+```
+
+The operator records the address the worker reports now, and approves its next
+request, within about a minute. Do this only once the worker runs on its new
+address.
+
 A control plane's address cannot change in place. `--node-ip` outranks the
 saved address on a control plane, but `stratum up` then refuses to start etcd
 on an address its cluster does not know. To move a control plane in a
@@ -513,6 +529,10 @@ claims, delete the claim for that name and approve the request by hand:
 
 # /usr/local/bin/stratum kubectl certificate approve <csr>
 ```
+
+Deleting the claim also removes the addresses recorded for the name. If you
+approve the request without deleting it and the rebuilt machine has another
+address, clear the record as for [a worker you move](#the-saved-address).
 
 If the old Node is still registered when you approve the request, the operator
 holds the node until you release it; see

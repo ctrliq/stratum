@@ -234,13 +234,22 @@ func storeKubeletClientCert(certPath string) func(certPEM, keyPEM []byte) error 
 	}
 }
 
-// abandonCSR deletes a CSR the wait gave up on, since one left pending blocks
-// FinalizePreflight until kube-controller-manager collects it a day later. The
-// kubelet's own credentials may not delete it, so a failure only names it.
+// abandonCSR deletes a CSR the wait gave up on, since a client one left pending
+// blocks FinalizePreflight until kube-controller-manager collects it a day
+// later. The kubelet's own credentials may not delete it, so a failure only
+// names it. A denied one is left: it holds the reason and blocks nothing.
 func abandonCSR(cs kubernetes.Interface, name string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := cs.CertificatesV1().CertificateSigningRequests().Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+	client := cs.CertificatesV1().CertificateSigningRequests()
+	c, err := client.Get(ctx, name, metav1.GetOptions{})
+	if err == nil && csrTerminal(c) {
+		return ""
+	}
+	if err := client.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+		if c != nil && c.Spec.SignerName == certificatesv1.KubeletServingSignerName {
+			return fmt.Sprintf(" (it is still pending; delete it with `stratum kubectl delete csr %s`)", name)
+		}
 		return fmt.Sprintf(" (it is still pending and blocks finalize until deleted: `stratum kubectl delete csr %s`)", name)
 	}
 	return " (the pending CSR was deleted)"

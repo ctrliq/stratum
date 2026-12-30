@@ -280,7 +280,7 @@ func TestHaltedBeforeSignNewGivesOneResumePath(t *testing.T) {
 		"restart in-cluster API clients",
 		"after trust-new",
 		"`stratum certs rotate-ca --phase=sign-new --yes` on each control plane and then on each worker",
-		"`kubectl get csr` shows none pending and the local apiserver /healthz responds",
+		"`kubectl get csr` shows no client request pending and the local apiserver /healthz responds",
 		// Finalize goes through the documented procedure, which scans every node's
 		// tokens first; a node's own finalize checks only that node.
 		"\"Finishing a rotation by hand\"",

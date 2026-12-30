@@ -54,6 +54,26 @@ refuses all three. A one-node upgrade refuses only a downgrade, and
 
 ### Changes awaiting release
 
+A worker can no longer get a serving certificate for the API server's VIP, a
+control plane's address or another node's. The operator approved a kubelet
+serving certificate for any address the node listed in its own status, which
+the node writes itself. It now records each node's addresses when it first sees
+the node, and denies a request for anything but the node's name and those
+addresses. Two cases need you:
+
+- A worker you move with `--node-ip` gets no new serving certificate until you
+  [clear its record](../installation/configuration.md#the-saved-address).
+- A new node on an address that a Node still registered has recorded gets none
+  until you delete that Node.
+
+Every control plane runs its own operator, and one on an earlier release still
+approves by the old rule, so this holds once all of them are upgraded. The
+upgrade does not revoke certificates already issued, and it records what each
+node reports at that moment. See
+[Disable the operator](../cluster-admin/hardening.md#disable-the-operator-and-remove-its-admission-webhook)
+for how to check the records. A pending kubelet serving request also no longer
+stops `certs rotate-ca` at `finalize`.
+
 `stratum upgrade` on one node refuses a Kubernetes version older than the
 node's, patch versions included, and exits 1 before it upgrades anything.
 Before, only `--cluster` refused. With `--from`, the installed `stratum` checks
