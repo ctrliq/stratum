@@ -2061,12 +2061,20 @@ func importStaged(w io.Writer) error {
 
 // refuseDowngrade applies Preflight's downgrade gate to this node: target is
 // what an upgrade would install, current what its kubelet reports. As in
-// Preflight, a version that cannot be read refuses nothing. Going back is
+// Preflight, a version that cannot be read refuses nothing, but w is told the
+// check was skipped; readErr is why current could not be read. Going back is
 // `stratum rollback`, which restores backups and never comes through here.
-func refuseDowngrade(target, current string) error {
-	t, tok := k8sver.ParseTarget(target)
+func refuseDowngrade(w io.Writer, target, current string, readErr error) error {
 	cur, cok := k8sver.Parse(current)
-	if !tok || !cok {
+	if !cok {
+		if readErr == nil {
+			readErr = fmt.Errorf("kubelet reports %q", current)
+		}
+		fmt.Fprintf(w, "  WARN: skipped the downgrade check: cannot read this node's Kubernetes version: %v\n", readErr)
+		return nil
+	}
+	t, tok := k8sver.ParseTarget(target)
+	if !tok {
 		return nil
 	}
 	if reason := downgradeReason(t, cur, "this node"); reason != "" {
@@ -2181,7 +2189,7 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	// Before anything is written, and before the refusals below that would ask
 	// for a retry of an upgrade this node can never take.
 	cur, verr := currentNodeVersion()
-	if err := refuseDowngrade(o.Target, cur); err != nil {
+	if err := refuseDowngrade(w, o.Target, cur, verr); err != nil {
 		return err
 	}
 	// After the marker and the backups are read, so the refusal can say what an
