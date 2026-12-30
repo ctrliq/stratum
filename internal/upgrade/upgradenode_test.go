@@ -610,3 +610,77 @@ func TestUpgradeNodeFailsWhenTheSchedulerConfigCannotBeWritten(t *testing.T) {
 		t.Fatalf("UpgradeNode = %v, want the scheduler kubeconfig failure, rolled back", err)
 	}
 }
+
+// The single-node upgrade applies Preflight's downgrade gate before it writes
+// anything, --check and --dry-run included. The fixture installs v1.37.9.
+func TestUpgradeNodeRefusesADowngrade(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts NodeOptions
+	}{
+		{"run", NodeOptions{SkipSnapshot: true}},
+		{"check", NodeOptions{Check: true}},
+		{"dry run", NodeOptions{DryRun: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := controllerUpgradeFixture(t, "v1.37.9", 0)
+			// Two digits, so a string comparison would let it through.
+			fakeKubelet(t, "v1.37.10")
+			// A marker the upgrade would otherwise clear as having changed nothing.
+			if err := writeUpgradeMarker(io.Discard, upgradeMarker{TS: resumeTS, Target: "v1.37.10"}); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := runWriter(t, func(w io.Writer) error { return UpgradeNode(w, tc.opts) })
+			if err == nil || !strings.Contains(err.Error(), "downgrade not allowed (target 1.37.9 < this node 1.37.10)") {
+				t.Fatalf("UpgradeNode = %v, want the downgrade refused", err)
+			}
+			if m, merr := readUpgradeMarker(); merr != nil || m == nil {
+				t.Errorf("marker = %v, %v, want it left alone", m, merr)
+			}
+			if sets, serr := scanBackupSets(); serr != nil || len(sets) != 0 {
+				t.Errorf("backup sets = %v, %v, want none", sets, serr)
+			}
+			if _, serr := os.Stat(stratumInstallPath); !errors.Is(serr, os.ErrNotExist) {
+				t.Errorf("stratum was installed (stat: %v)", serr)
+			}
+			if len(*events) != 0 {
+				t.Errorf("events = %v, want none", *events)
+			}
+		})
+	}
+}
+
+// A new build of the node's own Kubernetes version still installs.
+func TestUpgradeNodeInstallsAnotherBuildOfTheSameVersion(t *testing.T) {
+	events := controllerUpgradeFixture(t, "v1.37.9", 0)
+	fakeKubelet(t, "v1.37.9")
+	if _, err := runWriter(t, func(w io.Writer) error { return UpgradeNode(w, NodeOptions{SkipSnapshot: true}) }); err != nil {
+		t.Fatalf("UpgradeNode: %v", err)
+	}
+	if _, err := os.Stat(stratumInstallPath); err != nil || !slices.Contains(*events, "stamp:cp-1.registered") {
+		t.Errorf("stat stratum: %v, events %v; want it installed and the node stamped", err, *events)
+	}
+}
+
+// Rollback goes to an older version on purpose: it restores backups and is not
+// held to the downgrade gate. The upgrade can then be run again.
+func TestRollbackAfterAnUpgradeReturnsToTheOlderVersion(t *testing.T) {
+	controllerUpgradeFixture(t, "v1.37.9", 0)
+	// The fixture's installed kubelet is v1.37.8; the upgrade backs it up.
+	upgradeNow := func() {
+		t.Helper()
+		if _, err := runWriter(t, func(w io.Writer) error { return UpgradeNode(w, NodeOptions{SkipSnapshot: true}) }); err != nil {
+			t.Fatalf("UpgradeNode: %v", err)
+		}
+	}
+	upgradeNow()
+	out, err := runWriter(t, func(w io.Writer) error { return RollbackNode(w, RollbackOptions{}) })
+	if err != nil {
+		t.Fatalf("RollbackNode: %v\n%s", err, out)
+	}
+	if v, err := currentNodeVersion(); err != nil || v != "v1.37.8" {
+		t.Fatalf("after rollback the node is at %q (%v), want v1.37.8", v, err)
+	}
+	upgradeNow()
+}
