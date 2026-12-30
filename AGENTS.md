@@ -6,7 +6,7 @@ Issues and pull requests live on GitHub. A tracker key may appear in a branch na
 
 ## Licenses
 
-Third-party code that stratum ships may carry only **MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, 0BSD, Zlib or BSL-1.0**. That code is the Go packages linked into `./cmd/stratum` for linux amd64 and arm64, plus the npm packages bundled into `dash/dist`, whichever `package.json` section declares them (react is a devDependency and is checked); internal tooling under `tools/`, npm packages that only run the build and are not bundled, payload binaries and container images are out of scope. OFL-1.1 is allowed only for the vendored Inter font.
+Third-party code that stratum ships may carry only **MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, 0BSD, Zlib or BSL-1.0**. That code is the Go packages linked into `./cmd/stratum` for linux amd64 and arm64 and for windows amd64, plus the npm packages bundled into `dash/dist`, whichever `package.json` section declares them (react is a devDependency and is checked); internal tooling under `tools/`, npm packages that only run the build and are not bundled, payload binaries and container images are out of scope. OFL-1.1 is allowed only for the vendored Inter font.
 
 Any well-formed license id outside that list fails the check, even one SPDX does not define (`BSD`, `UNLICENSED`). Only a **missing license, or one the check cannot read (an unparseable license field, an unrecognised license file), prints a `WARN` line and does not fail**. Run the check with `make licenses`, or `make licenses TAGS=noui` to check only the Go packages without building the dashboard.
 

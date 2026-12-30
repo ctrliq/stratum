@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -201,7 +200,7 @@ const ownsNodeStateAnnotation = "stratum/owns-node-state"
 // (containerd, kubelet) inherits it.
 func pinNodeUmask(cmd *cobra.Command, _ []string) {
 	if cmd.Annotations[ownsNodeStateAnnotation] != "" {
-		syscall.Umask(nodeUmask)
+		setUmask(nodeUmask)
 	}
 }
 

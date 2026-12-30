@@ -139,7 +139,7 @@ func signalContextFrom(parent context.Context) (context.Context, context.CancelF
 			// Re-sending an inherited ignored signal would do nothing, and
 			// signal.Reset restores that same ignore. SIGKILL guarantees the
 			// requested force-stop even while a phase ignores cancellation.
-			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			killSelf()
 		case <-stopped:
 		}
 	}()

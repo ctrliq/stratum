@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 
+	"github.com/ctrliq/stratum/internal/flock"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -42,10 +42,10 @@ func Acquire(op string) (release func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("stratum %s: node maintenance lock: %w", op, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := flock.TryLock(f); err != nil {
 		holder, _ := os.ReadFile(version.NodeUpgradeLockPath)
 		_ = f.Close()
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
+		if !errors.Is(err, flock.ErrWouldBlock) {
 			return nil, fmt.Errorf("stratum %s: node maintenance lock: %w", op, err)
 		}
 		by := "another process"
@@ -73,7 +73,7 @@ func Acquire(op string) (release func(), err error) {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = flock.Unlock(f)
 			_ = f.Close()
 		})
 	}, nil

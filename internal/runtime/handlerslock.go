@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"syscall"
 	"time"
 
+	"github.com/ctrliq/stratum/internal/flock"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -33,11 +33,11 @@ func LockHandlersAt(ctx context.Context, w io.Writer, path string) (release func
 	start := time.Now()
 	noticed := false
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := flock.TryLock(f)
 		if err == nil {
 			return func() { f.Close() }, nil
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
+		if !errors.Is(err, flock.ErrWouldBlock) {
 			f.Close()
 			return nil, fmt.Errorf("take the runtime-handlers lock: %w", err)
 		}

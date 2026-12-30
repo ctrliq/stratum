@@ -593,7 +593,7 @@ func RunWithOptions(w io.Writer, o Options) error {
 		ctrRun:                 runCtr,
 		runCmd:                 execCmd,
 		nodeMarkerFn:           kubeletNodeMarker,
-		signalPID:              func(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) },
+		signalPID:              signalPID,
 		removeLegacyHostConfig: runtime.RemoveLegacyHostConfig,
 
 		supervisorRunning:  comps.SupervisorRunning,

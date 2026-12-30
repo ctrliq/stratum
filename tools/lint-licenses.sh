@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # The license gate: checks the third-party code stratum ships against the
 # license allowlist with tools/licensecheck. `make licenses` and CI's
-# `licenses` job run it. Two runs, and both always execute, so one failure
-# never hides the other's findings:
+# `licenses` job run it. Three runs, and all always execute, so one failure
+# never hides another's findings:
 #
-#   1. Go: every package linked into ./cmd/stratum, for linux/amd64 and
+#   1. Go, Linux: every package linked into ./cmd/stratum, for linux/amd64 and
 #      linux/arm64 as `make build` compiles it, with the same TAGS. Without
 #      noui that build embeds dash/dist, so go list needs it built first (make
 #      licenses does); with TAGS=noui it is the build without a dashboard.
-#   2. npm: the packages vite bundled into dash/dist, which the dash build
+#   2. Go, Windows: the same package for windows/amd64, the worker binary,
+#      which links packages the Linux build leaves out.
+#   3. npm: the packages vite bundled into dash/dist, which the dash build
 #      lists in dash/.bundle/packages.json. Skipped when TAGS contains noui,
 #      since that binary embeds no dashboard; otherwise a missing list fails,
 #      because nothing bundled would be checked.
@@ -63,6 +65,10 @@ failed=
 echo "lint-licenses: Go packages linked into $pkg (linux/amd64,arm64, tags ${tags:-none})" >&2
 "$bin" -C "$dir" -goos linux -goarch amd64,arm64 -tags "$tags" "$pkg" \
   || failed+="${failed:+, }Go (licensecheck exit $?)"
+
+echo "lint-licenses: Go packages linked into $pkg (windows/amd64, tags ${tags:-none})" >&2
+"$bin" -C "$dir" -goos windows -goarch amd64 -tags "$tags" "$pkg" \
+  || failed+="${failed:+, }Go for Windows (licensecheck exit $?)"
 
 if [ "$check_npm" -eq 0 ]; then
   echo "lint-licenses: npm check skipped: TAGS=$tags builds no dashboard" >&2

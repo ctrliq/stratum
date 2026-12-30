@@ -12,8 +12,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/ctrliq/stratum/internal/flock"
 )
 
 // The control protocol: one JSON request per connection, one JSON reply.
@@ -77,7 +78,7 @@ func (s *Supervisor) serveControl(ctx context.Context, path string) (func(), err
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := flock.TryLock(lock); err != nil {
 		_ = lock.Close()
 		return nil, fmt.Errorf("supervisor: control socket %s is already owned or cannot be locked: %w", path, err)
 	}
@@ -226,7 +227,7 @@ func (s *Supervisor) apply(op, name string) error {
 			cur := st.cur
 			stMu.Unlock()
 			if cur != nil && cur.Process != nil {
-				_ = syscall.Kill(-cur.Process.Pid, syscall.SIGTERM)
+				terminateGroup(cur.Process.Pid)
 			}
 		case "start":
 			stMu.Lock()
@@ -267,7 +268,7 @@ func (st *state) restart() {
 		return
 	}
 	pid := cur.Process.Pid
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	terminateGroup(pid)
 	// Escalate: a graceful-shutdown drain (the apiserver's can run to
 	// --request-timeout) must not stall a requested restart.
 	go func() {
@@ -276,7 +277,7 @@ func (st *state) restart() {
 		same := st.cur != nil && st.cur.Process != nil && st.cur.Process.Pid == pid
 		stMu.Unlock()
 		if same {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			killGroup(pid)
 		}
 	}()
 }

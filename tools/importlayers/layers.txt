@@ -14,12 +14,15 @@
 # Layer 1 — foundations: pure logic and single-purpose clients (version
 # parsing, signal handling, the node profile layout, the S3 client, the
 # phase state machine, the cluster-id verifier, the environment and lookup
-# of host tools). Everything else builds on
+# of host tools, the file lock and file owner the operating system
+# provides). Everything else builds on
 # these; a layer-1 package may import only other layer-1 packages, and none
 # reaches higher.
 layer1 github.com/ctrliq/stratum/internal/bootstrap/clusterinfo
 layer1 github.com/ctrliq/stratum/internal/boundedfile
 layer1 github.com/ctrliq/stratum/internal/enginesettings
+layer1 github.com/ctrliq/stratum/internal/fileowner
+layer1 github.com/ctrliq/stratum/internal/flock
 layer1 github.com/ctrliq/stratum/internal/interrupt
 layer1 github.com/ctrliq/stratum/internal/k8sver
 layer1 github.com/ctrliq/stratum/internal/objstore
