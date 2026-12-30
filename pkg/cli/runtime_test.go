@@ -44,8 +44,13 @@ func runtimeWorkerHost(t *testing.T) string {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(root, "runsc")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(root, "gvisor-bin"), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range []string{"runsc", "containerd-shim-runsc-v1", "gvisor-bin/gvisor_sentry", "gvisor-bin/gvisor-sentry-prewarmer", "gvisor-bin/gvisor-proc-umounter"} {
+		if err := os.WriteFile(filepath.Join(root, f), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return bin
 }

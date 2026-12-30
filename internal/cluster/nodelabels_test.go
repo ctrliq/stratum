@@ -71,12 +71,12 @@ func TestNodeRegisteredTaskLabelsNothingWhenTheNodeNeverRegisters(t *testing.T) 
 func stubOwnLabels(t *testing.T, warnAfter time.Duration, fail func(call int32) error) *atomic.Int32 {
 	t.Helper()
 	workerScratchHost(t)
-	oldReconcile, oldInterval, oldWarn, oldBinary := reconcileOwnNodeLabels, nodeRegistrationInterval, bindingWarnAfter, checkHandlerBinary
+	oldReconcile, oldInterval, oldWarn, oldBinary := reconcileOwnNodeLabels, nodeRegistrationInterval, bindingWarnAfter, checkHandlerReady
 	t.Cleanup(func() {
-		reconcileOwnNodeLabels, nodeRegistrationInterval, bindingWarnAfter, checkHandlerBinary = oldReconcile, oldInterval, oldWarn, oldBinary
+		reconcileOwnNodeLabels, nodeRegistrationInterval, bindingWarnAfter, checkHandlerReady = oldReconcile, oldInterval, oldWarn, oldBinary
 	})
 	nodeRegistrationInterval, bindingWarnAfter = time.Millisecond, warnAfter
-	checkHandlerBinary = func(string) error { return nil }
+	checkHandlerReady = func(string) error { return nil }
 	var calls atomic.Int32
 	reconcileOwnNodeLabels = func(_ context.Context, node string, declared map[string]string, handlers, _ []string) error {
 		if node != "w1" || declared["zone"] != "a" || !slices.Equal(handlers, []string{"gpu", "kata"}) {

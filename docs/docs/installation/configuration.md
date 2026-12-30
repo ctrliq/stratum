@@ -114,7 +114,8 @@ its profile agree. To move a worker to another profile:
 - `runtimeHandlers`: extra containerd runtime handlers, by name, each the
   absolute path of an OCI runtime binary. Stratum declares them to containerd
   in `/var/lib/stratum/config/containerd.d/stratum-runtime.toml`, which only
-  Stratum's containerd imports.
+  Stratum's containerd imports. gVisor's `runsc` needs the rest of its release
+  beside it; see [gVisor](../runtime/index.md#gvisor).
 
 ```yaml
 # /etc/stratum/config.yaml on a GPU worker
@@ -730,8 +731,13 @@ SELinux label:
 | An ordinary pod | `container_t` with its own pair of categories, such as `s0:c123,c456`, so its processes cannot reach another pod's files |
 | A privileged pod, the Cilium agent, and the node Jobs Stratum runs for upgrades and CA rotation | `spc_t`, which `container-selinux` leaves unconfined |
 | etcd, kube-apiserver, kube-controller-manager, kube-scheduler and kube-vip | `spc_t`: their manifests set `seLinuxOptions.type: spc_t`, as they read the node's PKI, kubeconfigs and etcd data |
+| A pod under a [gVisor](../runtime/index.md#gvisor) runtime handler | `spc_t`: gVisor refuses a container with an SELinux label, so Stratum removes the label and gVisor's own processes run unconfined |
 
-A pod's `seLinuxOptions`, such as `level`, are applied.
+A pod's `seLinuxOptions`, such as `level`, are applied, except to a gVisor pod.
+
+gVisor isolates its pods with its own kernel, not with SELinux. SELinux does
+not separate them from one another or limit the hostPath volumes they mount,
+also under a profile that requires SELinux.
 
 A node is labelled once `/var/lib/stratum/selinux-labels` exists. On a node that
 opted out with `spec.selinux: false`, or that lacks the policy packages,

@@ -143,8 +143,8 @@ the node registers.
 
 Stratum installs and runs on an SELinux-enforcing host, which is the default
 on Rocky Linux, RHEL and RLC. On every start, `stratum up` registers SELinux
-file contexts for its paths and relabels its files, and each container runs
-confined with its own label. [SELinux](configuration.md#selinux) on the
+file contexts for its paths and relabels its files, and ordinary pods run
+confined, each with its own label. [SELinux](configuration.md#selinux) on the
 Configuration page lists what Stratum labels, how containers run and how to
 turn labelling off.
 

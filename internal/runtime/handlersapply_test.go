@@ -191,7 +191,9 @@ func TestCheckHandlers(t *testing.T) {
 	t.Run("in_sync", func(t *testing.T) {
 		handlersHost(t, true)
 		h := map[string]string{"gvisor": fakeBinary(t, "runsc")}
-		writeDropIn(t, renderHandlers(h, CgroupDriver()))
+		if _, err := writeHandlers(io.Discard, h); err != nil {
+			t.Fatal(err)
+		}
 		writeCDISpec(t)
 		r := CheckHandlers(h)
 		if r.Failed() || findings(r, SeverityWarn) != "" {
@@ -243,7 +245,9 @@ func TestCheckHandlers(t *testing.T) {
 	t.Run("no_cdi_specs_warns", func(t *testing.T) {
 		handlersHost(t, true)
 		h := map[string]string{"gvisor": fakeBinary(t, "runsc")}
-		writeDropIn(t, renderHandlers(h, CgroupDriver()))
+		if _, err := writeHandlers(io.Discard, h); err != nil {
+			t.Fatal(err)
+		}
 		r := CheckHandlers(h)
 		if r.Failed() || !strings.Contains(findings(r, SeverityWarn), "no CDI specs") {
 			t.Errorf("a node without CDI specs = %+v, want a warning and no error", r.Findings)
@@ -519,14 +523,14 @@ func TestAContainerdThatCannotSayIsPending(t *testing.T) {
 func TestApplyHandlersThatCouldNotSyncTheDropInLeavesTheRestartPending(t *testing.T) {
 	handlersHost(t, true)
 	restarts := fakeSupervisor(t, false)
-	gvisor := map[string]string{"gvisor": fakeBinary(t, "runsc")}
+	kata := map[string]string{"kata": fakeBinary(t, "kata-runtime")}
 	failDirSync(t)
-	res, err := ApplyHandlers(io.Discard, gvisor, true)
+	res, err := ApplyHandlers(io.Discard, kata, true)
 	if !errors.Is(err, atomicfile.ErrNotDurable) || !res.Changed || !res.Unloaded || res.Restarted || res.Written {
 		t.Fatalf("apply = %+v, %v; want a changed, unloaded drop-in and the write's ErrNotDurable", res, err)
 	}
 	syncDir = atomicfile.SyncDir
-	res, err = ApplyHandlers(io.Discard, gvisor, true)
+	res, err = ApplyHandlers(io.Discard, kata, true)
 	if err != nil {
 		t.Fatal(err)
 	}

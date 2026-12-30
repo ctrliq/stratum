@@ -793,9 +793,9 @@ var (
 	// runs no node-registered task, so this is its one registration wait.
 	ownNodeRegistrationWarnAfter = 5 * time.Minute
 
-	// checkHandlerBinary reports whether a runtime handler's binary is an
-	// executable file.
-	checkHandlerBinary = runtime.CheckHandlerBinary
+	// checkHandlerReady reports whether a runtime handler has every file it
+	// needs to start a pod.
+	checkHandlerReady = runtime.CheckHandlerReady
 
 	// ownNodeRegistered reports, as the kubelet, whether a worker's Node is
 	// registered. It waits briefly: a first join's containerd starts before
@@ -806,8 +806,8 @@ var (
 )
 
 // reconcileNodeLabels gives this node's Node its spec.node labels and the
-// label of each runtime handler its containerd has loaded and whose binary is
-// executable, which its RuntimeClasses select nodes by, and removes the rest,
+// label of each runtime handler its containerd has loaded and whose files are
+// all in place, which its RuntimeClasses select nodes by, and removes the rest,
 // from st as its caller has it. A worker restart only warns about a missing
 // binary, so its handler stays unlabelled until a relabel after the binary is
 // installed. It is the one labelling rule for a kubelet or containerd start,
@@ -815,7 +815,7 @@ var (
 // label in AppliedNodeLabels that the node no longer declares.
 func reconcileNodeLabels(ctx context.Context, st *NodeState) error {
 	runnable := slices.DeleteFunc(slices.Sorted(maps.Keys(st.RuntimeHandlers)), func(n string) bool {
-		return checkHandlerBinary(st.RuntimeHandlers[n]) != nil
+		return checkHandlerReady(st.RuntimeHandlers[n]) != nil
 	})
 	loaded, err := loadedHandlers(ctx, runnable)
 	if err != nil {
