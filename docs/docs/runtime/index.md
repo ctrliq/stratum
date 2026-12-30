@@ -416,3 +416,60 @@ point a mirror at such a registry instead of authenticating to it directly.
 !!! note "`rewrite` is not supported"
     containerd's registry configuration has no path rewriting. A `rewrite`
     block is reported as a warning and ignored.
+
+### Pulls that containerd blocks
+
+containerd 2.4.4 and 2.3.9 added a *destination policy*, which is on by default.
+It limits where a registry can send containerd during a pull, through a
+redirect, a token server address or a layer URL. An ordinary public or private
+registry works as before, and so does a mirror of either kind: containerd judges
+each mirror and registry on its own address.
+
+These setups are blocked:
+
+| Setup | Fix |
+|---|---|
+| An `https://` registry that returns `http://` redirect or token URLs, often because a proxy in front of it terminates TLS | Set the registry's external URL to `https://` |
+| A registry on a public address whose token server or blob storage is on a private one | Serve them from public addresses, or give the registry a private address |
+| A dual-stack registry that answers on a public IPv6 address and sends containerd on to a private IPv4 one | Use one kind of address for all of them |
+| A private registry that sends containerd to another kind of non-public address, such as carrier-grade NAT (`100.64.0.0/10`), loopback, link-local or a cloud metadata address | Move the token server or storage to a private or public address |
+| A registry reached through `HTTPS_PROXY` whose token server or storage is private and listed in `NO_PROXY` | Reach the registry directly too, by adding it to `NO_PROXY` |
+
+The pull fails, and `/var/lib/stratum/log/containerd.log` on the node names the
+blocked URL or address and the reason, `scheme not permitted` or `class not
+permitted`:
+
+```console
+# grep 'destination policy' /var/lib/stratum/log/containerd.log
+```
+
+If you cannot fix the registry yet, set containerd to log these requests
+instead of blocking them. On each node that pulls from the registry, create
+`/etc/containerd/conf.d/destination-policy.toml`, and its directory if the node
+has none:
+
+```toml
+version = 4
+
+[plugins."io.containerd.transfer.v1.local"]
+  enforce_destination_policy = false
+```
+
+Then restart containerd:
+
+```console
+# /usr/local/bin/stratum runtime restart
+```
+
+!!! warning "This turns off a security fix for every registry"
+    The policy fixes CVE-2026-53490, where an untrusted registry could make
+    containerd send requests to internal addresses. Delete the file and restart
+    containerd again once the registry is fixed.
+
+If your own containerd drop-in sets `use_local_image_pull = true`, or an option
+that makes containerd fall back to it, set
+`enforce_local_pull_destination_policy = false` under
+`[plugins."io.containerd.cri.v1.images"]` instead. Stratum's configuration does
+neither. containerd's
+[destination policy](https://github.com/containerd/containerd/blob/v2.4.4/docs/destination-policy.md)
+page has the full rules.
