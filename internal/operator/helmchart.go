@@ -105,6 +105,9 @@ const (
 	// failedBackoff throttles re-attempts of a chart that just failed, so a
 	// broken repo/values combo can't hammer the apiserver/registry every tick.
 	failedBackoff = 60 * time.Second
+	// maxHelmTimeout caps spec.timeout: the helm loop is serial, so one
+	// chart's timeout is every other chart's wait.
+	maxHelmTimeout = 30 * time.Minute
 	// maxHelmHistory caps saved revisions per release (matches helm's default).
 	maxHelmHistory = 5
 
@@ -451,6 +454,7 @@ func reconcileHelmChart(rootCtx context.Context, dyn dynamic.Interface, kubeconf
 			log.Printf("helmchart %s/%s: record the uninstall before Helm work: %v", ns, name, err)
 			return // keep finalizer; retry next tick
 		}
+		logCappedTimeout(hc)
 		un := action.NewUninstall(acfg)
 		un.WaitStrategy = helmWaitStrategy
 		un.Timeout = spec.timeout
@@ -694,19 +698,21 @@ func reconcileHelmChart(rootCtx context.Context, dyn dynamic.Interface, kubeconf
 		}
 	}
 
+	logCappedTimeout(hc) // here, like the TLS log: once per attempt
+
 	// ---- Helm work (bounded by spec.timeout off the ROOT ctx) -----------
 	ctx, cancel := context.WithTimeout(rootCtx, spec.timeout)
 	defer cancel()
 
 	acfg, err := newActionConfigFn(ctx, kubeconfig, spec.targetNamespace, imp)
 	if err != nil {
-		setHelmStatus(rootCtx, dyn, ns, name, hcPhaseFailed, spec, 0, "", "action config: "+err.Error())
+		setHelmStatusHash(rootCtx, dyn, ns, name, hcPhaseFailed, spec, hash, 0, "", "action config: "+err.Error())
 		return
 	}
 
 	chrt, err := loadChart(ctx, spec, ns, name)
 	if err != nil {
-		setHelmStatus(rootCtx, dyn, ns, name, hcPhaseFailed, spec, 0, "", "load chart: "+err.Error())
+		setHelmStatusHash(rootCtx, dyn, ns, name, hcPhaseFailed, spec, hash, 0, "", "load chart: "+err.Error())
 		return
 	}
 
@@ -1629,6 +1635,14 @@ func mergeMaps(dst, src map[string]interface{}) map[string]interface{} {
 
 // ----------------------------- spec + hash ---------------------------------
 
+// logCappedTimeout is called where Helm work starts, not from parseHelmSpec,
+// which runs on every pass.
+func logCappedTimeout(hc *unstructured.Unstructured) {
+	if d, err := time.ParseDuration(str(nested(hc.Object, "spec", "timeout"), "")); err == nil && d > maxHelmTimeout {
+		log.Printf("helmchart %s/%s: spec.timeout %s is above the %s maximum, using the maximum", hc.GetNamespace(), hc.GetName(), d, maxHelmTimeout)
+	}
+}
+
 // parseHelmSpec reads the HelmChart .spec into the defaulted helmSpec the
 // controller reconciles from. Field names, schema types and defaults are
 // declared once, in helmChartSpecTable: parseHelmSpec reads each field by its
@@ -1666,6 +1680,9 @@ func parseHelmSpec(hc *unstructured.Unstructured) helmSpec {
 		} else {
 			log.Printf("helmchart %s/%s: invalid spec.timeout %q, defaulting to %s", ns, name, t, s.timeout)
 		}
+	}
+	if s.timeout > maxHelmTimeout {
+		s.timeout = maxHelmTimeout
 	}
 	// An inline chart does no repo/registry fetch, so insecureSkipTLSVerify is
 	// meaningless there (the CRD documents it as ignored). Zero it so it is never
@@ -1797,13 +1814,15 @@ func recordDeployed(ctx context.Context, dyn dynamic.Interface, ns, name string,
 		chartVer(rel, nil), "release deployed")
 }
 
-// setHelmStatus is the failure/transition path: no specHash update (a failure
-// must not mark the current spec as converged) and revision optional.
+// setHelmStatus is the failure/transition path: it leaves the recorded specHash
+// as it is, and revision is optional.
 func setHelmStatus(ctx context.Context, dyn dynamic.Interface, ns, name, phase string, spec helmSpec, revision int64, chartVersion, msg string) {
 	writeHelmStatus(ctx, dyn, ns, name, phase, spec, "", revision, chartVersion, msg, false)
 }
 
-// setHelmStatusHash also persists the specHash + chartVersion (Deployed/Pending).
+// setHelmStatusHash also persists the specHash and chartVersion. A failed load
+// or client setup records them too, so that failedBackoff applies; only a
+// Deployed phase counts as converged.
 func setHelmStatusHash(ctx context.Context, dyn dynamic.Interface, ns, name, phase string, spec helmSpec, hash string, revision int64, chartVersion, msg string) {
 	writeHelmStatus(ctx, dyn, ns, name, phase, spec, hash, revision, chartVersion, msg, true)
 }
@@ -1839,6 +1858,7 @@ func writeHelmStatus(ctx context.Context, dyn dynamic.Interface, ns, name, phase
 			tlsPresent && asBool(st["insecureTLSVerify"]) == spec.insecureSkipTLSVerify &&
 			(!recordIdentity || identityMatches) &&
 			(!setHash || str(st["specHash"], "") == hash) &&
+			!(setHash && phase == hcPhaseFailed) && // each attempt restarts its backoff
 			(revision == 0 || asInt(st["revision"]) == revision) {
 			return nil
 		}
@@ -1854,10 +1874,16 @@ func writeHelmStatus(ctx context.Context, dyn dynamic.Interface, ns, name, phase
 		// (recordIdentity) proves the changed spec the hold waits for arrived,
 		// so only that clears the field.
 		if path, unverified, ok := incompleteMessageParts(msg); ok {
+			// Rewriting a standing hold keeps its hash: a failed attempt
+			// since then has recorded the changed spec's in status.specHash.
+			heldHash := str(st["specHash"], "")
+			if prev, held := incompleteHoldFrom(st); held {
+				heldHash = prev.specHash
+			}
 			st[holdField] = map[string]interface{}{
 				"unverified": unverified,
 				"path":       path,
-				"specHash":   str(st["specHash"], ""),
+				"specHash":   heldHash,
 			}
 			// The hold replaces the recovery marker as the record of the
 			// unrecorded uninstall: it is the stronger evidence, naming the

@@ -2093,3 +2093,20 @@ func TestHelmCacheHomeDoesNotCarryTheOperatorPaths(t *testing.T) {
 		t.Errorf("helmpath.ConfigPath(\"repositories.yaml\") = %q followed HELM_CACHE_HOME %q; repositories.yaml follows the config home, so the env var alone cannot carry the operator's cache layout", got, dir)
 	}
 }
+
+// spec.timeout is capped: the helm loop is serial, so one chart's timeout is
+// every chart's wait.
+func TestParseHelmSpecCapsTimeout(t *testing.T) {
+	for in, want := range map[string]time.Duration{
+		"10m":    10 * time.Minute,
+		"30m":    30 * time.Minute,
+		"30m1s":  30 * time.Minute,
+		"720h":   30 * time.Minute,
+		"999h0m": 30 * time.Minute,
+	} {
+		hc := newHC("default", "cr", map[string]interface{}{"chart": "c", "timeout": in})
+		if got := parseHelmSpec(hc).timeout; got != want {
+			t.Errorf("timeout %q = %v, want %v", in, got, want)
+		}
+	}
+}

@@ -8,11 +8,14 @@ package operator
 // package; every Helm-typed construct lives in helmflows_helpers_test.go.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -152,6 +155,149 @@ func wantLatestRelease(t *testing.T, h *fakeHelm, want helmRecord) {
 	if got := hist[len(hist)-1]; got != want {
 		t.Fatalf("release %s/%s latest revision = %+v, want %+v (history %+v)", flowNS, flowRelease, got, want, hist)
 	}
+}
+
+// expireFlowBackoff moves status.lastAttempt past failedBackoff.
+func expireFlowBackoff(t *testing.T, dyn dynamic.Interface) {
+	t.Helper()
+	hc := getFlowHC(t, dyn)
+	old := time.Now().Add(-2 * failedBackoff).UTC().Format(time.RFC3339)
+	if err := unstructured.SetNestedField(hc.Object, old, "status", "lastAttempt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dyn.Resource(helmChartGVR).Namespace(flowNS).Update(context.Background(), hc, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A failure before any Helm work backs off like an install failure does, on
+// the first attempt and on every retry after it.
+func TestHelmFlowFailureBeforeHelmWorkBacksOff(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		chart           string
+		actionConfigErr error
+	}{
+		{name: "load chart", chart: "not base64"},
+		{name: "action config", actionConfigErr: errors.New("apiserver unreachable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := useFakeHelm(t, fakeHelmOptions{})
+			attempts := 0
+			newActionConfigFn = func(context.Context, string, string, *rest.ImpersonationConfig) (*action.Configuration, error) {
+				attempts++
+				return h.cfg, tc.actionConfigErr
+			}
+			chart := tc.chart
+			if chart == "" {
+				chart = flowChart(t, "1.0.0")
+			}
+			dyn := newFlowHC(t, map[string]interface{}{"chartContent": chart})
+
+			reconcileFlow(t, dyn)
+			reconcileFlow(t, dyn)
+			if attempts != 1 {
+				t.Fatalf("attempts = %d, want 1: the second pass is inside the backoff", attempts)
+			}
+			expireFlowBackoff(t, dyn)
+			reconcileFlow(t, dyn) // same failure, same message
+			reconcileFlow(t, dyn)
+			if attempts != 2 {
+				t.Fatalf("attempts = %d, want 2: the retry backs off again", attempts)
+			}
+		})
+	}
+}
+
+// A changed spec that fails to load and is then reverted leaves the
+// uninstall-incomplete hold on the spec it was recorded for.
+func TestHelmFlowHoldSurvivesAFailedLoadAndRevert(t *testing.T) {
+	h := useFakeHelm(t, fakeHelmOptions{})
+	good := flowChart(t, "1.0.0")
+	dyn := newFlowHC(t, map[string]interface{}{"chartContent": good})
+	setChart := func(chart string) {
+		t.Helper()
+		hc := getFlowHC(t, dyn)
+		if err := unstructured.SetNestedField(hc.Object, chart, "spec", "chartContent"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dyn.Resource(helmChartGVR).Namespace(flowNS).Update(context.Background(), hc, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec := parseHelmSpec(getFlowHC(t, dyn))
+	vals, err := mergedValues(spec, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := getFlowHC(t, dyn)
+	if err := unstructured.SetNestedMap(hc.Object, map[string]interface{}{
+		"phase": hcPhaseFailed, "message": uninstallIncompleteRecover + "ConfigMap/x",
+		"specHash": specHash(spec, vals), "releaseNamespace": flowNS, "releaseName": flowRelease,
+		holdField: map[string]interface{}{"unverified": "ConfigMap/x", "path": holdPathRecover, "specHash": specHash(spec, vals)},
+	}, "status"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dyn.Resource(helmChartGVR).Namespace(flowNS).Update(context.Background(), hc, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	setChart("not base64")
+	reconcileFlow(t, dyn)
+	setChart(good)
+	for range 2 {
+		expireFlowBackoff(t, dyn)
+		reconcileFlow(t, dyn)
+	}
+
+	if hist := h.history(t, flowNS, flowRelease); len(hist) != 0 {
+		t.Fatalf("installed over a held release: %+v, status %+v", hist, readFlowStatus(t, dyn))
+	}
+}
+
+// The over-maximum timeout warning goes with each attempt at Helm work, not
+// with every pass.
+func TestHelmFlowTimeoutCapWarnsOncePerAttempt(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	warned := func(when string, want int) {
+		t.Helper()
+		const warning = "spec.timeout 720h0m0s is above the 30m0s maximum"
+		if got := strings.Count(logs.String(), warning); got != want {
+			t.Errorf("%s: warned %d times, want %d; log:\n%s", when, got, want, logs.String())
+		}
+		logs.Reset()
+	}
+
+	useFakeHelm(t, fakeHelmOptions{})
+	dyn := newFlowHC(t, map[string]interface{}{"chartContent": flowChart(t, "1.0.0"), "timeout": "720h"})
+	reconcileFlow(t, dyn)
+	wantDeployed(t, dyn, 1, "1.0.0")
+	warned("install", 1)
+
+	// The early return looks for the release Secret, which the fake Helm
+	// backend does not write to the cluster.
+	secret := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "v1", "kind": "Secret"}}
+	secret.SetName("sh.helm.release.v1." + flowRelease + ".v1")
+	if _, err := dyn.Resource(secretGVR).Namespace(flowNS).Create(context.Background(), secret, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileFlow(t, dyn)
+	if logs.Len() != 0 {
+		t.Errorf("a deployed, unchanged chart logged:\n%s", logs.String())
+	}
+
+	markFlowHCDeletedWithStatus(t, dyn, map[string]interface{}{
+		"phase": hcPhaseDeployed, "releaseNamespace": flowNS, "releaseName": flowRelease,
+	})
+	reconcileFlow(t, dyn)
+	warned("uninstall", 1)
+
+	dyn = newFlowHC(t, map[string]interface{}{"chartContent": "not base64", "timeout": "720h"})
+	reconcileFlow(t, dyn)
+	reconcileFlow(t, dyn)
+	warned("failed load, then a pass inside the wait", 1)
 }
 
 func TestHelmFlowFirstInstall(t *testing.T) {
