@@ -2,6 +2,9 @@ name: upstream-signals
 
 # Tag detection is Renovate's job. This watches the things that happen BEFORE a
 # tag: the published release schedule, and CVE announcements.
+#
+# It also fails when main pins an older containerd than the newest release
+# branch, which a bump merging there first can cause.
 on:
   schedule:
     - cron: '0 7 * * *'
