@@ -1033,8 +1033,13 @@ upgrade it:
 
 `load chart: spec.chart "/srv/charts/app" is a path on the control plane, which only a HelmChart in a privileged namespace may name; use spec.repo or spec.chartContent`
 
-A release already deployed keeps running until the operator next installs or
-upgrades it. Before you upgrade, move the chart to a repository and set
+A relative path without a leading `.`, such as `charts/app`, is now only taken as
+a `repo/chart` reference there. It fails with `repo charts not found` when no
+repository has that name.
+
+A release already deployed is left as it is: when an upgrade of it is refused,
+the `HelmChart` reports `Failed` and the release keeps running. Before you
+upgrade, move the chart to a repository and set
 `spec.repo`, or embed it in `spec.chartContent`. See
 [Charts on the control plane](../cluster-admin/hardening.md#charts-on-the-control-plane).
 

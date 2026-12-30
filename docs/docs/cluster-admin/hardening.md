@@ -873,7 +873,7 @@ a `repo/chart` reference. Anywhere else the install or upgrade is refused: the
 `HelmChart` reports `Failed`, and the operator does not look the path up, so the
 message is the same whether or not the path exists. Use `spec.repo` or
 `spec.chartContent` there. A release already deployed from such a path keeps
-running until the operator next installs or upgrades it.
+running, also when an upgrade of it is refused.
 
 ### Chart repository credentials
 
