@@ -106,14 +106,28 @@ func kubeletClientSigner(root *CA) (*CA, error) {
 	return ca, nil
 }
 
+// KubeletClientReissuesUnread reports whether apiserver-kubelet-client's signer
+// is known without reading the live leaf: on a split node, and on one without
+// kubelet-client-ca.crt, where only the root can have signed it.
+func KubeletClientReissuesUnread() (bool, error) {
+	split, err := KubeletClientSplit()
+	if err != nil || split {
+		return split, err
+	}
+	// The .crt alone: a lost key must not move the leaf back to the root.
+	_, err = os.Stat(path(KubeletClientCAName, "crt"))
+	return errors.Is(err, os.ErrNotExist), nil
+}
+
 // kubeletClientReissuer returns KubeletClientCAName on a split node, else the
 // CA that signed the live apiserver-kubelet-client, or kubeletClientSigner's
-// choice when there is none.
+// choice when there is none or no leaf has to be read.
 func kubeletClientReissuer(root *CA) (*CA, error) {
-	if split, err := KubeletClientSplit(); err != nil || split {
-		if err != nil {
-			return nil, err
-		}
+	unread, err := KubeletClientReissuesUnread()
+	if err != nil {
+		return nil, err
+	}
+	if unread {
 		return kubeletClientSigner(root)
 	}
 	signed, err := leafChainsTo("apiserver-kubelet-client", KubeletClientCAName)
@@ -121,6 +135,10 @@ func kubeletClientReissuer(root *CA) (*CA, error) {
 	case errors.Is(err, os.ErrNotExist):
 		return kubeletClientSigner(root)
 	case err != nil:
+		// The advice is for a damaged leaf; a damaged CA fails here too.
+		if _, leafErr := readCert("apiserver-kubelet-client"); leafErr != nil {
+			return nil, fmt.Errorf("pki: cannot tell which CA signed %s (move it aside, restart Stratum, then run `stratum certs migrate-kubelet-client-ca --cluster --yes`): %w", path("apiserver-kubelet-client", "crt"), err)
+		}
 		return nil, fmt.Errorf("pki: tell which CA signed apiserver-kubelet-client: %w", err)
 	case signed:
 		ca, err := loadCA(KubeletClientCAName)

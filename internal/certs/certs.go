@@ -277,9 +277,9 @@ func check(o Options, includeKubelet bool) ([]CertStatus, error) {
 // rotationRepairs reports whether a forced rotation can reissue a damaged
 // leaf in the node's current state, under the same conditions its signer
 // reissues it. RotateLeaves signs each leaf with the CA that signs it today,
-// and that signer reads the live leaf whenever the etcd CA exists or the
-// kubelet client trust is not split — a leaf that cannot be read fails there
-// with no reissue, so the rotate remedy would be false advice.
+// and that signer reads the live leaf whenever the etcd CA exists or
+// pki.KubeletClientReissuesUnread is false — a leaf that cannot be read fails
+// there with no reissue, so the rotate remedy would be false advice.
 func rotationRepairs(etcdSpecs []pki.CertSpec, name string) bool {
 	for _, sp := range etcdSpecs {
 		if sp.Name == name {
@@ -290,11 +290,8 @@ func rotationRepairs(etcdSpecs []pki.CertSpec, name string) bool {
 		}
 	}
 	if name == "apiserver-kubelet-client" {
-		// kubeletClientReissuer reads the live leaf to tell which CA signed it
-		// unless the kubelet client trust is split; a split node reissues it
-		// under kubelet-client-ca without reading it.
-		split, err := pki.KubeletClientSplit()
-		return err == nil && split
+		unread, err := pki.KubeletClientReissuesUnread()
+		return err == nil && unread
 	}
 	return true
 }

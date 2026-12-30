@@ -340,8 +340,8 @@ func TestCheckRefusesADamagedManagedCert(t *testing.T) {
 // where a forced rotation can actually repair the leaf in the node's current
 // state. RotateLeaves re-signs each leaf with the signer that signs it today,
 // and that signer reads the live leaf when the etcd CA exists or the kubelet
-// client trust is not split — a leaf that cannot be read fails there, so
-// rotate cannot repair it and the remedy would be false advice.
+// client CA is here without split trust — a leaf that cannot be read fails
+// there, so rotate cannot repair it and the remedy would be false advice.
 func TestCheckRemedyOnlyWhenRotationRepairs(t *testing.T) {
 	remedy := "; reissue it with `sudo /usr/local/bin/stratum certs rotate --yes`"
 	damage := func(name string) string {
@@ -390,7 +390,7 @@ func TestCheckRemedyOnlyWhenRotationRepairs(t *testing.T) {
 		p := damage("etcd")
 		wantRemedy(t, p, true)
 	})
-	t.Run("damaged apiserver-kubelet-client without split trust gets no remedy", func(t *testing.T) {
+	t.Run("damaged apiserver-kubelet-client on a pre-migration node offers the remedy", func(t *testing.T) {
 		prep(t)
 		// GenerateAll sets a fresh node up split; strip the split CA and point
 		// the kubelet bundle back at the root, the pre-split state.
@@ -404,6 +404,18 @@ func TestCheckRemedyOnlyWhenRotationRepairs(t *testing.T) {
 		}
 		if split, err := pki.KubeletClientSplit(); err != nil || split {
 			t.Fatalf("precondition: node is split=%v err=%v; want not split", split, err)
+		}
+		p := damage("apiserver-kubelet-client")
+		wantRemedy(t, p, true)
+	})
+	t.Run("damaged apiserver-kubelet-client midway through the migration gets no remedy", func(t *testing.T) {
+		prep(t)
+		// The kubelet-client CA is here but the kubelets still trust the root.
+		if _, err := pki.EnsureCA(pki.KubeletClientCAName, "kubelet-client-ca"); err != nil {
+			t.Fatal(err)
+		}
+		if err := pki.WriteCABundle(pki.KubeletClientBundleBase, "ca", pki.KubeletClientCAName); err != nil {
+			t.Fatal(err)
 		}
 		p := damage("apiserver-kubelet-client")
 		wantRemedy(t, p, false)
