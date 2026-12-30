@@ -457,6 +457,11 @@ instead of blocking them.
     one of them returns. This applies to every image the node pulls, not only
     those from the registry you are fixing.
 
+    Turning it off also lets an `https://` registry send containerd to
+    `http://`, and containerd can then send that registry's password or token
+    unencrypted, where anyone on the network path can read it. This applies to
+    registries you trust too.
+
 On each node that pulls from the registry, create
 `/etc/containerd/conf.d/destination-policy.toml`, and its directory if the node
 has none:
@@ -474,10 +479,11 @@ Then restart containerd:
 # /usr/local/bin/stratum runtime restart
 ```
 
-Delete the file and restart containerd again once the registry is fixed.
-`stratum rollback` leaves the file on the node. An earlier containerd ignores
-the setting, but a later upgrade would turn blocking off again, so delete the
-file by hand if you no longer need it.
+Once the registry is fixed, delete the file and restart containerd again.
+Blocking stays off until you do both: upgrades, `stratum rollback` and
+`stratum uninstall` all leave the file on the node. A containerd without the
+policy ignores the file, but the next upgrade to one that has it starts with
+blocking off.
 
 If your own containerd drop-in sets `use_local_image_pull = true`, or an option
 that makes containerd fall back to it, set
