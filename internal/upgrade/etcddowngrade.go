@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -30,7 +31,7 @@ var (
 	rollbackEtcdTarget       = backedUpEtcdMinor
 	rollbackEtcdStorage      = ha.EtcdStorageAt
 	rollbackEtcdOffline      = offlineEtcdStorageVersion
-	rollbackStopEtcd         = func() error { return staticpod.Stop("etcd", 90*time.Second) }
+	rollbackStopEtcd         = stopEtcdForRollback
 	rollbackReadEtcdManifest = func() ([]byte, error) { return staticpod.Read("etcd") }
 	rollbackPutEtcdManifest  = func(b []byte) error { return staticpod.Put("etcd", b) }
 	rollbackEtcdDowngrade    = ha.DowngradeEtcd
@@ -38,6 +39,24 @@ var (
 	etcdDowngradePollEvery   = 2 * time.Second
 	etcdDowngradeSleep       = time.Sleep
 )
+
+// stopEtcdForRollback stops the etcd static pod. kubelet acts on the removed
+// manifest; with kubelet held stopped, the containers are stopped first. One
+// that is only down could start them again, so it is left to stop them itself.
+func stopEtcdForRollback() error {
+	ctx, cancel := context.WithTimeout(context.Background(), componentGateTimeout)
+	defer cancel()
+	stopped, err := unitStopped("kubelet")
+	if err != nil {
+		return fmt.Errorf("tell whether kubelet is held stopped: %w", err)
+	}
+	if stopped {
+		if err := stopStaticContainers(ctx, []string{"etcd"}); err != nil {
+			return err
+		}
+	}
+	return staticpod.Stop("etcd", 90*time.Second)
+}
 
 // stoppedEtcdManifest is where a rollback keeps etcd's manifest while it has
 // etcd stopped: from just before the stop until the restore replaces it, so a
@@ -259,8 +278,13 @@ func checkStoppedEtcd(w io.Writer, liveErr error, target string, dryRun bool) er
 			"was changed", liveErr, err)
 	}
 	if manifest == nil {
-		if kept, err := os.ReadFile(stoppedEtcdManifest()); err == nil {
+		kept, err := os.ReadFile(stoppedEtcdManifest())
+		switch {
+		case err == nil:
 			manifest = kept
+		case !errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("this node's etcd does not answer (%v), and the manifest an earlier rollback kept "+
+				"could not be read (%w); nothing was changed", liveErr, err)
 		}
 	}
 	if manifest != nil {
