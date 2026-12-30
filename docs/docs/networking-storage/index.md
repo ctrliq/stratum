@@ -89,6 +89,95 @@ and restarts the Cilium operator. Existing connections keep flowing while an
 agent restarts. No new pod starts on that node until the agent is back. On a
 single-node cluster, that is the whole cluster.
 
+## externalIPs on Services
+
+A Service can list addresses in `spec.externalIPs`. Cilium then sends traffic
+for each of those addresses, on the Service's ports, to the Service's pods. It
+does not check whose address it is. If a Service lists a node's address and
+port 6443, connections to the API server at that address go to the Service's
+pods instead.
+
+So only an administrator can set `externalIPs`. The ValidatingAdmissionPolicy
+`stratum-service-external-ips` refuses these writes to everyone else:
+
+- creating a Service with `externalIPs`, or adding an address to one;
+- giving a Service that lists addresses a port or protocol it did not have.
+
+Every other change to a Service stays allowed. `cluster-admin`, when bound with
+a ClusterRoleBinding, passes the policy, and so does `system:masters`. A
+[HelmChart](../cluster-admin/hardening.md#helmchart-installs-run-as-the-requester)
+outside a privileged namespace installs as the person who requested it, so the
+policy applies to that person. To give a Service an address of its own, prefer
+a [LoadBalancer Service](#loadbalancer-services), whose address comes from a
+pool you create.
+
+Every control plane creates the policy and its binding when it starts, with
+the operator on or off. It checks them every minute, and restores them if they
+were changed or deleted.
+
+### Allow externalIPs
+
+To let someone else set `externalIPs`, grant them the permission `use` on
+`externalips.stratum.ciq.com`, and list the addresses in `resourceNames`. For
+example, to let the ServiceAccount `deployer` in the namespace `team-a` use
+`192.0.2.50`:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: external-ip-team-a
+rules:
+- apiGroups: [stratum.ciq.com]
+  resources: [externalips]
+  resourceNames: ["192.0.2.50"]
+  verbs: [use]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: external-ip-team-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: external-ip-team-a
+subjects:
+- kind: ServiceAccount
+  name: deployer
+  namespace: team-a
+```
+
+- The grant must be a ClusterRoleBinding. A RoleBinding does not pass the
+  policy, even one to `cluster-admin`.
+- The grant does not allow creating Services. The person also needs that right
+  in their own namespace, and can use the address in every namespace where they
+  have it.
+- Write each address in `resourceNames` exactly as the Service lists it.
+- One write can claim at most two addresses that are granted by name. Add more
+  in further writes.
+- Without `resourceNames`, the grant covers every address, with no limit on
+  how many.
+
+!!! warning "Never grant a node's address or the VIP"
+    Whoever may use an address can take any port on it. On a node's address or
+    the VIP, that includes the API server's port 6443 and the kubelet's port
+    10250. A grant without `resourceNames` includes those addresses.
+
+The policy does not cover the addresses in a LoadBalancer Service's status,
+which Cilium also serves. Do not let tenants write `services/status`. The
+built-in `edit` and `admin` roles cannot, but a role that allows every resource
+in a namespace can.
+
+### Services that already list externalIPs
+
+The policy refuses only new changes. A Service that listed addresses before the
+policy was in place, such as on a cluster upgraded from an earlier release,
+keeps them. List those Services, and remove any address you did not intend:
+
+```console
+# /usr/local/bin/stratum kubectl get services -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,EXTERNAL-IPS:.spec.externalIPs
+```
+
 ## CoreDNS
 
 CoreDNS serves cluster DNS at the usual Service address.

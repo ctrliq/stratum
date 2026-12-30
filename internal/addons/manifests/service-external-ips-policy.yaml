@@ -1,0 +1,71 @@
+# Only an admin may let a Service claim an address through spec.externalIPs.
+# Cilium replaces kube-proxy and sends every address and port a Service lists
+# there to the Service's pods, whoever holds the address. So without this
+# policy anyone who may create a Service in one namespace could take a node's
+# address and port, the API server's 6443 included.
+#
+# A write needs the permission `use` on externalips.stratum.ciq.com for each
+# address it claims: an address the Service did not list before or, once the
+# Service gets a port and protocol it did not have, every address it lists. A
+# role grants it for any address, as cluster-admin's wildcards do, or with
+# resourceNames for the addresses it names. system:masters passes every check.
+# The check names no namespace, so a Role never passes it, not even one that
+# allows everything in its own namespace. Any other change to a Service that
+# already lists an address stays allowed.
+#
+# The apiserver stops an expression that makes more than two permission checks,
+# so a grant that names addresses covers two in one write. The check for any
+# address is a variable, which counts apart from the expression that reads it.
+#
+# Every control plane's supervisor puts this policy in place and restores it,
+# with the operator on or off. The supervisor rewrites a spec that differs from
+# this one, so every field the apiserver defaults is spelled out.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stratum-service-external-ips
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["services"]
+        scope: "*"
+  variables:
+    - name: oldAddresses
+      expression: "oldObject == null ? [] : oldObject.spec.?externalIPs.orValue([])"
+    - name: oldPorts
+      expression: "oldObject == null ? [] : oldObject.spec.?ports.orValue([])"
+    - name: opensPort
+      expression: >-
+        !object.spec.?ports.orValue([]).all(p,
+          variables.oldPorts.exists(o, o.port == p.port && o.protocol == p.protocol))
+    - name: claimed
+      expression: >-
+        object.spec.?externalIPs.orValue([]).filter(ip,
+          variables.opensPort || !(ip in variables.oldAddresses))
+    - name: mayUseAny
+      expression: "authorizer.group('stratum.ciq.com').resource('externalips').check('use').allowed()"
+  validations:
+    - expression: >-
+        size(variables.claimed) == 0 || variables.mayUseAny ||
+        (size(variables.claimed) <= 2 && variables.claimed.all(ip,
+          authorizer.group('stratum.ciq.com').resource('externalips').name(ip).check('use').allowed()))
+      reason: Forbidden
+      message: >-
+        only an admin may set externalIPs on a Service, or add a port to a Service that has them;
+        a role of your own needs the permission use on externalips.stratum.ciq.com, granted cluster-wide,
+        and one that names the addresses covers at most two in one write
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stratum-service-external-ips
+spec:
+  policyName: stratum-service-external-ips
+  validationActions: [Deny]

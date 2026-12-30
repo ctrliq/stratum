@@ -129,6 +129,18 @@ The policy does not remove a label a node already set on itself. See
 [Control-plane labels](../cluster-admin/hardening.md#control-plane-labels) to
 check for one.
 
+Only an administrator can now set `externalIPs` on a Service, or add a port to
+a Service that has them. Before, anyone who could create a Service could list a
+node's address there and receive the traffic for it, the API server's port
+included. The new ValidatingAdmissionPolicy `stratum-service-external-ips`,
+which every control plane puts in place, refuses everyone who lacks the
+permission `use` on `externalips.stratum.ciq.com`. If anyone but a
+`cluster-admin` sets `externalIPs` on your cluster, a deployment tool included,
+grant them that permission for the addresses they use. Services that already
+list `externalIPs` keep them. See
+[externalIPs on Services](../networking-storage/index.md#externalips-on-services)
+to grant the permission and to list those Services.
+
 `stratum node hold`, `stratum node release`, `stratum token create` and
 `stratum token list` act as the person who runs them, through `--kubeconfig`,
 else `KUBECONFIG`, else `~/.kube/config`, else the control plane's

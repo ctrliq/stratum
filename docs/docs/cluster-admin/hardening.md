@@ -104,6 +104,10 @@ own they deny nothing. To deny traffic between namespaces, list them under
 outside these policies. See
 [Network policy](../networking-storage/index.md#network-policy).
 
+Only an administrator can set `externalIPs` on a Service, because a Service
+that lists a node's address takes over that address and port. See
+[externalIPs on Services](../networking-storage/index.md#externalips-on-services).
+
 ## etcd's trust domain
 
 etcd has **its own certificate authority**, separate from the Kubernetes root.

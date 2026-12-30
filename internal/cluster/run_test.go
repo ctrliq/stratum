@@ -90,15 +90,16 @@ func stubLoops(t *testing.T, tick time.Duration) (renewals, snapshots func() int
 	oldRenewInterval, oldRenew, oldSnapInterval, oldSnap := certRenewInterval, certRenewRotate, snapshotInterval, snapshotSave
 	oldKubeletAdmin, oldKubeVip, oldClusterAdmins := ensureKubeletAPIAdminBinding, ensureKubeVipRBAC, ensureClusterAdminsBinding
 	oldDrift, oldRotateLeaves, oldUserCert := leafSubjectDrift, rotateLeaves, ensureUserCertPolicy
-	oldControlPlaneLabel := ensureControlPlaneLabelPolicy
+	oldControlPlaneLabel, oldExternalIPs := ensureControlPlaneLabelPolicy, ensureServiceExternalIPsPolicy
 	t.Cleanup(func() {
 		certRenewInterval, certRenewRotate, snapshotInterval, snapshotSave = oldRenewInterval, oldRenew, oldSnapInterval, oldSnap
 		ensureKubeletAPIAdminBinding, ensureKubeVipRBAC, ensureClusterAdminsBinding = oldKubeletAdmin, oldKubeVip, oldClusterAdmins
 		leafSubjectDrift, rotateLeaves, ensureUserCertPolicy = oldDrift, oldRotateLeaves, oldUserCert
-		ensureControlPlaneLabelPolicy = oldControlPlaneLabel
+		ensureControlPlaneLabelPolicy, ensureServiceExternalIPsPolicy = oldControlPlaneLabel, oldExternalIPs
 	})
 	ensureUserCertPolicy = func(context.Context) error { return nil }
 	ensureControlPlaneLabelPolicy = func(context.Context) error { return nil }
+	ensureServiceExternalIPsPolicy = func(context.Context) error { return nil }
 	leafSubjectDrift = func() ([]string, error) { return nil, nil }
 	rotateLeaves = func(context.Context) error { t.Error("rotateLeaves called without drift"); return nil }
 	ensureKubeletAPIAdminBinding = func(context.Context) error { return nil }
@@ -1688,10 +1689,11 @@ func TestUserCertPolicyIsEnsuredOnEveryController(t *testing.T) {
 	}
 }
 
-// TestControlPlaneLabelPolicyIsEnsuredOnEveryController: Stratum's own
-// rotations and upgrades trust the control-plane label with the operator on or
-// off, so every controller puts the policy in place either way.
-func TestControlPlaneLabelPolicyIsEnsuredOnEveryController(t *testing.T) {
+// TestAdmissionPoliciesAreEnsuredOnEveryController: Stratum's own rotations and
+// upgrades trust the control-plane label, and Cilium serves a Service's
+// externalIPs, with the operator on or off, so every controller puts both
+// policies in place either way.
+func TestAdmissionPoliciesAreEnsuredOnEveryController(t *testing.T) {
 	fakeHostKubectl(t)
 	stubLoops(t, time.Minute)
 	oldReserve, oldRetry, oldResync := reserveNodeClientBinding, nodeClientBindingRetry, clusterAdminsResync
@@ -1702,29 +1704,37 @@ func TestControlPlaneLabelPolicyIsEnsuredOnEveryController(t *testing.T) {
 	nodeClientBindingRetry = time.Second
 	clusterAdminsResync = 10 * time.Minute
 
-	for _, yaml := range []string{"spec: {}\n", "spec:\n  operator: false\n"} {
-		cfg := loadClusterConfig(t, yaml)
-		joined := seedState()
-		joined.EtcdState = "existing"
-		var calls atomic.Int32
-		ensureControlPlaneLabelPolicy = func(context.Context) error {
-			if calls.Add(1) < 3 {
-				return errors.New("apiserver not up")
+	for _, policy := range []struct {
+		name   string
+		ensure *func(context.Context) error
+	}{
+		{"control-plane label", &ensureControlPlaneLabelPolicy},
+		{"Service externalIPs", &ensureServiceExternalIPsPolicy},
+	} {
+		for _, yaml := range []string{"spec: {}\n", "spec:\n  operator: false\n"} {
+			cfg := loadClusterConfig(t, yaml)
+			joined := seedState()
+			joined.EtcdState = "existing"
+			var calls atomic.Int32
+			*policy.ensure = func(context.Context) error {
+				if calls.Add(1) < 3 {
+					return errors.New("apiserver not up")
+				}
+				return nil
 			}
-			return nil
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				g := newRunGroup(ctx)
+				postStart(g, cfg, joined)
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				if got := calls.Load(); got != 8 {
+					t.Errorf("%q: %s policy attempts = %d, want 8 (3 until the apiserver answered at 4s, then every 10m)", yaml, policy.name, got)
+				}
+				cancel()
+				g.wait()
+			})
 		}
-		synctest.Test(t, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			g := newRunGroup(ctx)
-			postStart(g, cfg, joined)
-			time.Sleep(time.Hour)
-			synctest.Wait()
-			if got := calls.Load(); got != 8 {
-				t.Errorf("%q: control-plane label policy attempts = %d, want 8 (3 until the apiserver answered at 4s, then every 10m)", yaml, got)
-			}
-			cancel()
-			g.wait()
-		})
 	}
 }
 
