@@ -15,7 +15,7 @@ import (
 
 // The survey's contract, stated as tests.
 //
-// Two channels, from one TLS 1.2 handshake:
+// Two channels, from one TLS 1.3 handshake:
 //
 //	AcceptableCAs   the trust axis — has the etcd anchor, still trusts a root
 //	the served leaf the leaf axis  — which CA signed this member's etcd cert
@@ -48,7 +48,6 @@ func remoteEtcd(t *testing.T, trustEtcdCA, trustRoot bool, leaf string) string {
 		Certificates: []tls.Certificate{srv},
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    pool,
-		MaxVersion:   tls.VersionTLS12,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -133,6 +132,38 @@ func TestSurveyReadsBothAxes(t *testing.T) {
 			got := surveyAt(t, remoteEtcd(t, tc.trustEtcdCA, tc.trustRoot, leaf)).State()
 			if got != tc.want {
 				t.Errorf("survey = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSurveyIgnoresAReplayedCertificate: a listener that serves the member's
+// public etcd.crt without its key, with the CA list a migrated etcd sends, must
+// survey as unknown and never as migrated.
+func TestSurveyIgnoresAReplayedCertificate(t *testing.T) {
+	genInto(t)
+	migrateAll(t)
+
+	for name, tc := range map[string]struct {
+		vers    uint16
+		rewrite func([]byte) []byte
+	}{
+		"TLS 1.2, CA list sent before the key is proven": {tls.VersionTLS12, forgeCAList},
+		"TLS 1.3, signed with another key":               {tls.VersionTLS13, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			to := replayedEtcd(t, tc.vers, tc.rewrite)
+			redirectProbeDial(t, to)
+			_, port, err := net.SplitHostPort(to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := surveyAt(t, net.JoinHostPort(tIP, port))
+			if p.Err == nil || p.State() != EtcdStateUnknown {
+				t.Errorf("survey = %s (%v), want unknown: the listener does not hold etcd's key", p.State(), p.Err)
+			}
+			if p.Transient() {
+				t.Errorf("a peer that cannot prove its key must not be waited for: %v", p.Err)
 			}
 		})
 	}

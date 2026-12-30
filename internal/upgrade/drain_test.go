@@ -37,4 +37,11 @@ func TestShouldSkipPod(t *testing.T) {
 	if shouldSkipPod(normal, "stratum-upgrade-n1") {
 		t.Error("a normal workload pod should NOT be skipped")
 	}
+	for _, ns := range []string{"default", cuNamespace} {
+		labelled := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "l", Namespace: ns,
+			Labels: map[string]string{"app": "stratum-upgrade-controller"}}}
+		if shouldSkipPod(labelled, "stratum-upgrade-n1") {
+			t.Errorf("a label alone exempted a pod in %s from the drain", ns)
+		}
+	}
 }

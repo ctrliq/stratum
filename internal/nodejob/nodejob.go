@@ -19,6 +19,8 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -75,6 +77,8 @@ type Spec struct {
 	// allowed to evict workload pods to make room, past every PDB, so only a
 	// Job on a node that has already been drained should set it.
 	Critical bool
+	// LogTailLines, when set, reads only the end of the log: this many lines.
+	LogTailLines int64
 }
 
 func (s Spec) output() io.Writer {
@@ -328,7 +332,7 @@ func containerExitCode(ctx context.Context, cs kubernetes.Interface, s Spec, job
 		// A Pod the kubelet refused -- evicted at admission under node
 		// pressure -- never ran its container; its own reason is the answer.
 		if p.Status.Reason != "" || p.Status.Message != "" {
-			why = fmt.Sprintf(" (Pod %s %s: %s %s)", p.Name, p.Status.Phase, p.Status.Reason, p.Status.Message)
+			why = cleanLine(fmt.Sprintf(" (Pod %s %s: %s %s)", p.Name, p.Status.Phase, p.Status.Reason, p.Status.Message))
 		}
 	}
 	return 0, fmt.Errorf("no terminated %s container found%s", s.Container, why)
@@ -351,7 +355,19 @@ func Logs(ctx context.Context, cs kubernetes.Interface, s Spec) (string, error) 
 // and PollAttempts bound the Job, not this read.
 var logReadTimeout = 30 * time.Second
 
+// maxLogBytes caps the log podLog reads. A stratum check prints far less.
+const maxLogBytes = 256 << 10
+
+// logCutNotice ends a log that was longer than maxLogBytes. It carries "WARN:"
+// so that a caller relaying a log's warnings relays this one.
+const logCutNotice = "WARN: the log was cut at 256 KiB, so what followed is missing"
+
 // podLog is the log of s.Container in the Pod of the Job with jobUID.
+//
+// Root on the node writes that log and runs the kubelet that serves it, and
+// callers print it to an operator's terminal. So the read is capped here, not
+// only by the LimitBytes the kubelet is asked to honour, and the log and any
+// error text come back safe to print.
 func podLog(ctx context.Context, cs kubernetes.Interface, s Spec, jobUID string) (string, error) {
 	if jobUID == "" {
 		return "", fmt.Errorf("the Job has no UID to find its Pod by")
@@ -365,8 +381,63 @@ func podLog(ctx context.Context, cs kubernetes.Interface, s Spec, jobUID string)
 	if len(pods.Items) == 0 {
 		return "", fmt.Errorf("the Job has no Pod")
 	}
-	b, err := cs.CoreV1().Pods(s.Namespace).GetLogs(pods.Items[0].Name, &corev1.PodLogOptions{Container: s.Container}).DoRaw(ctx)
-	return string(b), err
+	opts := &corev1.PodLogOptions{Container: s.Container, LimitBytes: ptr.To(int64(maxLogBytes + 1))}
+	if s.LogTailLines > 0 {
+		opts.TailLines = ptr.To(s.LogTailLines)
+	}
+	stream, err := cs.CoreV1().Pods(s.Namespace).GetLogs(pods.Items[0].Name, opts).Stream(ctx)
+	if err != nil {
+		return "", nodeError{err}
+	}
+	defer stream.Close()
+	b, err := io.ReadAll(io.LimitReader(stream, maxLogBytes+1))
+	if err != nil {
+		return "", nodeError{err}
+	}
+	if len(b) > maxLogBytes {
+		return cleanLog(string(b[:maxLogBytes])) + "\n" + logCutNotice + "\n", nil
+	}
+	return cleanLog(string(b)), nil
+}
+
+// nodeError is an error whose text a node may have chosen, made safe to print.
+type nodeError struct{ err error }
+
+func (e nodeError) Error() string { return cleanLine(e.err.Error()) }
+func (e nodeError) Unwrap() error { return e.err }
+
+// printable is r, or '?' for one that is not safe to print: a control character,
+// a terminal escape, a direction override, invalid UTF-8. A tab is a space.
+func printable(r rune) rune {
+	switch {
+	case r == '\t':
+		return ' '
+	case r == utf8.RuneError || !unicode.IsPrint(r):
+		return '?'
+	}
+	return r
+}
+
+// cleanLog makes a log safe to print, keeping its line breaks.
+func cleanLog(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' {
+			return r
+		}
+		return printable(r)
+	}, strings.ReplaceAll(s, "\r\n", "\n"))
+}
+
+// maxLineBytes caps a cleanLine.
+const maxLineBytes = 1024
+
+// cleanLine makes s safe to print on one line, and cuts a long one.
+func cleanLine(s string) string {
+	s = strings.Map(printable, strings.ReplaceAll(s, "\n", " "))
+	if len(s) > maxLineBytes {
+		s = strings.ToValidUTF8(s[:maxLineBytes], "") + "..."
+	}
+	return s
 }
 
 // Run creates the Job (replacing a stale one from a prior run so its stale status

@@ -519,12 +519,22 @@ func TestAcceptedPostChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The SHA-256 of each entry's text above, as sha256sum prints it.
+	diag, fw := "accel-diag=3e94d36990077ffe91adb78f74f1aa52f9eb069e9922b260afa1760b4a0ebf67", "fw-match=e3e33900c644a1d4b10a9f84e4fb40397f5de90b0ff0c48eceb353d469ece389"
 	for _, tc := range []struct {
 		name   string
 		checks []postCheck
 		named  []string
 		want   string
 	}{
+		{"both pinned", checks, []string{diag, fw}, ""},
+		{"one pinned, one by name", checks, []string{diag, "fw-match"}, ""},
+		{"a pin in upper case", checks, []string{"accel-diag=" + strings.ToUpper(strings.TrimPrefix(diag, "accel-diag=")), fw}, ""},
+		{"a pin for another entry", checks, []string{diag, "fw-match=" + strings.TrimPrefix(diag, "accel-diag=")}, "does not hold the entry --node-checks names by SHA-256 for fw-match (now " + strings.TrimPrefix(fw, "fw-match=") + ")"},
+		{"a wrong pin beside the bare name", checks, []string{diag, "fw-match", "fw-match=" + strings.Repeat("0", 64)}, "by SHA-256 for fw-match"},
+		{"an empty pin", checks, []string{"accel-diag=", fw}, "64 hex digits"},
+		{"a short pin", checks, []string{"accel-diag=abc", fw}, "64 hex digits"},
+		{"a pin on a check not declared", checks, []string{diag, fw, "nccl=" + strings.Repeat("0", 64)}, "--node-checks names nccl, which"},
 		{"no checks, none named", nil, nil, ""},
 		{"every check named", checks, []string{"fw-match", "accel-diag"}, ""},
 		{"a check not named", checks, []string{"accel-diag"}, "declares the post-upgrade check(s) fw-match, which --node-checks does not name"},
@@ -573,6 +583,63 @@ func TestUpgradeClusterRefusesAnUnnamedPostCheckBeforeAnyChange(t *testing.T) {
 	if !strings.Contains(out, "check accel-diag on nodes matching example.com/accel=true: /bin/sh -c id\n") ||
 		!strings.Contains(out, "  this run would refuse: kube-system/stratum-upgrade-node-checks declares the post-upgrade check(s) accel-diag") {
 		t.Errorf("the dry run does not list the check and the refusal:\n%s", out)
+	}
+}
+
+// An entry changed after the dry run the operator reviewed refuses the run
+// before anything changes, though its name is the same.
+func TestUpgradeClusterRefusesAPostCheckChangedSinceItsDryRun(t *testing.T) {
+	cs := fake.NewSimpleClientset(append(upgradeNodesFixture(), postCheckCM(map[string]string{
+		"accel-diag": "nodeSelector: example.com/accel=true\ncommand: [/usr/bin/diag]\n",
+	}))...)
+	out, err := runWriter(t, func(w io.Writer) error {
+		return UpgradeCluster(w, ClusterOptions{Target: "v1.37.1", From: "/staged/stratum", Client: cs, DryRun: true})
+	})
+	if err != nil {
+		t.Fatalf("UpgradeCluster --dry-run: %v", err)
+	}
+	_, pin, ok := strings.Cut(out, "to accept exactly this entry: --node-checks ")
+	if !ok {
+		t.Fatalf("the dry run prints no pin:\n%s", out)
+	}
+	pin, _, _ = strings.Cut(pin, "\n")
+
+	out, err = runWriter(t, func(w io.Writer) error {
+		return UpgradeCluster(w, ClusterOptions{Target: "v1.37.1", From: "/staged/stratum", Client: cs, DryRun: true, NodeChecks: []string{pin}})
+	})
+	if err != nil || strings.Contains(out, "this run would refuse") {
+		t.Fatalf("the printed pin %q is not accepted: %v\n%s", pin, err, out)
+	}
+
+	if _, err := cs.CoreV1().ConfigMaps(cuNamespace).Update(context.Background(), postCheckCM(map[string]string{
+		"accel-diag": "nodeSelector: example.com/accel=true\ncommand: [/bin/sh, -c, id]\n",
+	}), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cs.ClearActions()
+	err = UpgradeCluster(io.Discard, ClusterOptions{Target: "v1.37.1", From: "/staged/stratum", Client: cs, NodeChecks: []string{pin}})
+	if err == nil || !strings.Contains(err.Error(), "by SHA-256 for accel-diag") || !strings.Contains(err.Error(), "no node was cordoned or upgraded") {
+		t.Fatalf("err = %v, want the changed entry refused before any change", err)
+	}
+	for _, a := range cs.Actions() {
+		if a.GetVerb() != "get" && a.GetVerb() != "list" && a.GetVerb() != "watch" {
+			t.Errorf("the refused run wrote: %s %s", a.GetVerb(), a.GetResource().Resource)
+		}
+	}
+}
+
+// A command cannot hide part of itself from the operator reading the plan.
+func TestPrintPostChecksQuotesWhatATerminalWouldHide(t *testing.T) {
+	checks, err := parsePostChecks(postCheckCM(map[string]string{
+		"accel-diag": "nodeSelector: example.com/accel=true\ncommand: [/bin/sh, -c, \"evil\\e[2K\\rdiag\"]\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	printPostChecks(&out, checks)
+	if strings.ContainsAny(out.String(), "\x1b\r") || !strings.Contains(out.String(), `"/bin/sh -c evil\x1b[2K\rdiag"`) {
+		t.Errorf("plan = %q, want the command quoted", out.String())
 	}
 }
 
@@ -629,6 +696,9 @@ func TestAFailedPostCheckRelaysItsLogAndNamesACheckingRerun(t *testing.T) {
 	swap(t, &readPostCheckLog, func(_ context.Context, _ kubernetes.Interface, s nodejob.Spec) (string, error) {
 		if s.Name != "stratum-upgrade-w1" || s.Container != "check" {
 			t.Errorf("log read for Job %s container %s, want stratum-upgrade-w1 check", s.Name, s.Container)
+		}
+		if s.LogTailLines != postCheckLogTail {
+			t.Errorf("log read asks for %d lines, want the last %d: a long log's end is what says why", s.LogTailLines, postCheckLogTail)
 		}
 		return strings.Join(lines, "\n") + "\n", nil
 	})

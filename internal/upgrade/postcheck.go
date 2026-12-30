@@ -2,14 +2,17 @@ package upgrade
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"path"
-	"slices"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,6 +43,9 @@ type postCheck struct {
 	TimeoutSeconds int      `json:"timeoutSeconds,omitempty"`
 
 	selector labels.Selector
+	// sum is the hex SHA-256 of the entry as the ConfigMap holds it, so any
+	// change to the entry changes it.
+	sum string
 }
 
 func (c postCheck) timeout() time.Duration {
@@ -105,6 +111,7 @@ func parsePostChecks(cm *corev1.ConfigMap) ([]postCheck, error) {
 			return nil, fmt.Errorf("check %q: %w", name, err)
 		}
 		c.Name = name
+		c.sum = fmt.Sprintf("%x", sha256.Sum256([]byte(cm.Data[name])))
 		if err := c.validate(); err != nil {
 			return nil, fmt.Errorf("check %q: %w", name, err)
 		}
@@ -135,25 +142,45 @@ func (c *postCheck) validate() error {
 	return nil
 }
 
-// acceptedPostChecks refuses checks the operator did not name, and names the
-// ConfigMap does not declare. Whoever can write PostCheckConfigMap chooses a
-// command that runs as root on the nodes it selects, so a check runs only
-// once the operator has named it for this run.
+// checkSum is a hex SHA-256, in either case.
+var checkSum = regexp.MustCompile(`^[0-9A-Fa-f]{64}$`)
+
+// acceptedPostChecks refuses checks the operator did not name, names the
+// ConfigMap does not declare, and a check named as name=sha256 whose entry has
+// another hash. Whoever can write PostCheckConfigMap chooses a command that runs
+// as root on the nodes it selects, so a check runs only once the operator has
+// named it for this run; the hash also ties the name to the entry the operator
+// reviewed. A bare name accepts whatever the entry holds.
 func acceptedPostChecks(checks []postCheck, named []string) error {
+	sums := map[string][]string{}
+	for _, n := range named {
+		name, sum, pinned := strings.Cut(n, "=")
+		if pinned && !checkSum.MatchString(sum) {
+			return fmt.Errorf("--node-checks %q: what follows = must be the SHA-256 of the check's entry, 64 hex digits, as the dry run prints it", n)
+		}
+		sums[name] = append(sums[name], strings.ToLower(sum))
+	}
 	declared := make(map[string]bool, len(checks))
-	var unnamed []string
+	var unnamed, changed []string
 	for _, c := range checks {
 		declared[c.Name] = true
-		if !slices.Contains(named, c.Name) {
+		if _, ok := sums[c.Name]; !ok {
 			unnamed = append(unnamed, c.Name)
+		}
+		for _, sum := range sums[c.Name] {
+			if sum != "" && sum != c.sum {
+				changed = append(changed, fmt.Sprintf("%s (now %s)", c.Name, c.sum))
+				break
+			}
 		}
 	}
 	var undeclared []string
-	for _, n := range named {
-		if !declared[n] && !slices.Contains(undeclared, n) {
+	for n := range sums {
+		if !declared[n] {
 			undeclared = append(undeclared, n)
 		}
 	}
+	sort.Strings(undeclared)
 	switch {
 	case len(unnamed) > 0:
 		return fmt.Errorf("%s/%s declares the post-upgrade check(s) %s, which --node-checks does not name; each runs its command "+
@@ -161,6 +188,9 @@ func acceptedPostChecks(checks []postCheck, named []string) error {
 			"or remove the ones you do not", cuNamespace, PostCheckConfigMap, strings.Join(unnamed, ", "))
 	case len(undeclared) > 0:
 		return fmt.Errorf("--node-checks names %s, which %s/%s does not declare", strings.Join(undeclared, ", "), cuNamespace, PostCheckConfigMap)
+	case len(changed) > 0:
+		return fmt.Errorf("%s/%s does not hold the entry --node-checks names by SHA-256 for %s; it runs as root on the nodes it selects, "+
+			"so review the entry in a new dry run before you name its new SHA-256", cuNamespace, PostCheckConfigMap, strings.Join(changed, ", "))
 	}
 	return nil
 }
@@ -181,12 +211,23 @@ func rerunCommand(o ClusterOptions) string {
 	return cmd + " --yes"
 }
 
-// printPostChecks is the plan's line for each declared check.
+// printPostChecks is the plan's lines for each declared check: what it runs, and
+// the --node-checks value that accepts this entry and no other.
 func printPostChecks(w io.Writer, checks []postCheck) {
 	for _, c := range checks {
 		fmt.Fprintf(w, "  after each node's upgrade, before its uncordon: check %s on nodes matching %s: %s\n",
-			c.Name, c.NodeSelector, strings.Join(c.Command, " "))
+			c.Name, quoteUnprintable(c.NodeSelector), quoteUnprintable(strings.Join(c.Command, " ")))
+		fmt.Fprintf(w, "    to accept exactly this entry: --node-checks %s=%s\n", c.Name, c.sum)
 	}
+}
+
+// quoteUnprintable is s, quoted if it holds a character that could hide part of
+// it from the operator reviewing the plan.
+func quoteUnprintable(s string) string {
+	if strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strconv.Quote(s)
+	}
+	return s
 }
 
 // keepsCPCordon reports whether a control plane's upgrade Job leaves its
@@ -268,7 +309,7 @@ var readPostCheckLog = nodejob.Logs
 // relayPostCheckLog prints the end of a failed check's log, as far as it can
 // be read: a Job stopped at its deadline has had its Pod deleted.
 func relayPostCheckLog(ctx context.Context, w io.Writer, cs kubernetes.Interface, job, node, check string) {
-	log, err := readPostCheckLog(ctx, cs, nodejob.Spec{Namespace: cuNamespace, Name: job, Container: "check"})
+	log, err := readPostCheckLog(ctx, cs, nodejob.Spec{Namespace: cuNamespace, Name: job, Container: "check", LogTailLines: postCheckLogTail})
 	if err != nil {
 		fmt.Fprintf(w, "  WARN: could not read check %s's log on %s: %v\n", check, node, err)
 		return

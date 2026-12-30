@@ -107,7 +107,8 @@ type ClusterOptions struct {
 	// NodeChecks names the checks PostCheckConfigMap declares that the operator
 	// expects this run to execute. A check runs a command as root on the nodes
 	// it selects, so a run refuses a declared check this list does not name,
-	// and a name the ConfigMap does not declare.
+	// and a name the ConfigMap does not declare. An element name=sha256 also
+	// refuses an entry with another SHA-256.
 	NodeChecks []string
 
 	// VerifyStagedOnNode has each node check the staged binary before it runs

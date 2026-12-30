@@ -12,9 +12,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// Drain PDB-aware-evicts pods on node (skipping DaemonSet/mirror/completed pods,
-// the upgrade controller, and the orchestrator's own per-node Job pod). Returns
-// the count of pods STILL needing to leave; drain is complete only at 0. Evicts
+// Drain PDB-aware-evicts pods on node (skipping DaemonSet/mirror/completed pods
+// and the orchestrator's own per-node Job pod). Returns the count of pods STILL needing to leave; drain is complete only at 0. Evicts
 // through the typed policy/v1 Eviction API.
 func Drain(ctx context.Context, cs kubernetes.Interface, node, jobPrefix string, graceSec int64) (int, error) {
 	pods, err := cs.CoreV1().Pods("").List(ctx, metav1.ListOptions{FieldSelector: "spec.nodeName=" + node})
@@ -56,9 +55,6 @@ func shouldSkipPod(p *corev1.Pod, jobPrefix string) bool {
 		}
 	}
 	if _, mirror := p.Annotations["kubernetes.io/config.mirror"]; mirror {
-		return true
-	}
-	if p.Labels["app"] == "stratum-upgrade-controller" {
 		return true
 	}
 	if p.Namespace == cuNamespace && strings.HasPrefix(p.Name, jobPrefix) {

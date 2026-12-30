@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -226,14 +227,10 @@ func TestRunExitCodeLogs(t *testing.T) {
 	})
 }
 
-// A kubelet that accepts the log request and never answers costs the read its
-// timeout, not the run: the Job's exit status still comes back, with
-// ErrLogUnread. The fake clientset ignores contexts, so this one is served.
-func TestRunExitCodeLogsBoundsAStalledLog(t *testing.T) {
-	restorePoll, restoreLog := pollInterval, logReadTimeout
-	pollInterval, logReadTimeout = 0, 50*time.Millisecond
-	defer func() { pollInterval, logReadTimeout = restorePoll, restoreLog }()
-	s := testSpec()
+// logServer is an apiserver whose one Job, s, failed with code 11, and whose
+// Pod's log is served by log.
+func logServer(t *testing.T, s Spec, log http.HandlerFunc) kubernetes.Interface {
+	t.Helper()
 	job := &batchv1.Job{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
 		ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace, UID: "new"},
@@ -244,13 +241,12 @@ func TestRunExitCodeLogsBoundsAStalledLog(t *testing.T) {
 		Items:    []corev1.Pod{*jobPod(s, "new", s.Container, 11)},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/log") {
+			log(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/log"):
-			select {
-			case <-r.Context().Done():
-			case <-time.After(5 * time.Second):
-			}
 		case strings.Contains(r.URL.Path, "/jobs"):
 			if r.Method == http.MethodPost {
 				w.WriteHeader(http.StatusCreated)
@@ -262,11 +258,125 @@ func TestRunExitCodeLogsBoundsAStalledLog(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return cs
+}
+
+// Root on the node runs the kubelet that serves the log, so a server that
+// ignores limitBytes must not make the caller read more than the cap, and a cut
+// log must say so.
+func TestLogsCapsALogTheServerDoesNot(t *testing.T) {
+	s := testSpec()
+	for name, tc := range map[string]struct {
+		size    int
+		wantCut bool
+	}{
+		"at the cap":   {maxLogBytes, false},
+		"over the cap": {4 * maxLogBytes, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cs := logServer(t, s, func(w http.ResponseWriter, r *http.Request) {
+				if got := r.URL.Query().Get("limitBytes"); got != strconv.Itoa(maxLogBytes+1) {
+					t.Errorf("limitBytes = %q, want one byte past the cap", got)
+				}
+				_, _ = w.Write([]byte(strings.Repeat("x", tc.size)))
+			})
+			got, err := Logs(context.Background(), cs, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(got, "x"); n != maxLogBytes {
+				t.Errorf("read %d bytes of the log, want %d", n, maxLogBytes)
+			}
+			if cut := strings.HasSuffix(got, "\n"+logCutNotice+"\n"); cut != tc.wantCut {
+				t.Errorf("the log says it was cut: %v, want %v", cut, tc.wantCut)
+			}
+		})
+	}
+}
+
+func TestLogsAsksForTheTail(t *testing.T) {
+	s := testSpec()
+	s.LogTailLines = 20
+	cs := logServer(t, s, func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("tailLines"); got != "20" {
+			t.Errorf("tailLines = %q, want 20", got)
+		}
+	})
+	if _, err := Logs(context.Background(), cs, s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Nothing a node puts in its log, its Pod's status or its kubelet's error may
+// drive the operator's terminal.
+func TestNodeTextIsSafeToPrint(t *testing.T) {
+	restore := pollInterval
+	pollInterval = 0
+	defer func() { pollInterval = restore }()
+	ctx := context.Background()
+	s := testSpec()
+
+	t.Run("log", func(t *testing.T) {
+		cs := logServer(t, s, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("one\r\n\x1b[2Jtwo\tthree\rfour\n\u202efive\xff é\n"))
+		})
+		got, err := Logs(ctx, cs, s)
+		if want := "one\n?[2Jtwo three?four\n?five? é\n"; err != nil || got != want {
+			t.Errorf("Logs = %q, %v; want %q", got, err, want)
+		}
+	})
+	t.Run("the kubelet's error", func(t *testing.T) {
+		cs := logServer(t, s, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(metav1.Status{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+				Status:   metav1.StatusFailure, Reason: metav1.StatusReasonBadRequest, Code: http.StatusBadRequest,
+				Message: "\x1b[2Jboom\n  WARN: forged",
+			})
+		})
+		_, _, err := RunExitCodeLogs(ctx, cs, s)
+		if !errors.Is(err, ErrLogUnread) || !apierrors.IsBadRequest(err) {
+			t.Fatalf("RunExitCodeLogs = %v, want ErrLogUnread wrapping the API error", err)
+		}
+		if strings.ContainsAny(err.Error(), "\x1b\n") || !strings.Contains(err.Error(), "boom") {
+			t.Errorf("error %q is not one printable line with its reason", err)
+		}
+	})
+	t.Run("the Pod's status", func(t *testing.T) {
+		pod := jobPod(s, "new", s.Container, 0)
+		pod.Status = corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted", Message: "\x1b[2Jpressure\nWARN: forged" + strings.Repeat("y", 10*maxLineBytes)}
+		cs := fake.NewSimpleClientset(pod)
+		cs.PrependReactor("get", "jobs", failedJob("new"))
+		_, err := RunExitCode(ctx, cs, s)
+		if err == nil || strings.ContainsAny(err.Error(), "\x1b\n") || !strings.Contains(err.Error(), "pressure") {
+			t.Fatalf("error %q is not one printable line with its reason", err)
+		}
+		if len(err.Error()) > 2*maxLineBytes {
+			t.Errorf("the error is %d bytes long, want the Pod's message cut", len(err.Error()))
+		}
+	})
+}
+
+// A kubelet that accepts the log request and never answers costs the read its
+// timeout, not the run: the Job's exit status still comes back, with
+// ErrLogUnread. The fake clientset ignores contexts, so this one is served.
+func TestRunExitCodeLogsBoundsAStalledLog(t *testing.T) {
+	restorePoll, restoreLog := pollInterval, logReadTimeout
+	pollInterval, logReadTimeout = 0, 50*time.Millisecond
+	defer func() { pollInterval, logReadTimeout = restorePoll, restoreLog }()
+	s := testSpec()
+	cs := logServer(t, s, func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	})
 
 	started := time.Now()
 	code, _, err := RunExitCodeLogs(context.Background(), cs, s)

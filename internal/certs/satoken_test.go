@@ -23,9 +23,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/nodejob"
 )
 
@@ -606,6 +608,167 @@ func TestScanNodeArgv(t *testing.T) {
 	}
 }
 
+// stubNodeClient answers for the client the scan reads this node's pods with.
+// The scan asks for them by node name, so it skips on a host that has none.
+func stubNodeClient(t *testing.T, cs kubernetes.Interface, err error) {
+	t.Helper()
+	if _, err := host.NodeName(); err != nil {
+		t.Skipf("this host's name cannot name a node: %v", err)
+	}
+	old := nodeClient
+	t.Cleanup(func() { nodeClient = old })
+	nodeClient = func() (kubernetes.Interface, error) { return cs, err }
+}
+
+// nodeAPI answers for the API the scan asks about this node's pods.
+func nodeAPI(t *testing.T, objs ...runtime.Object) {
+	t.Helper()
+	stubNodeClient(t, fake.NewSimpleClientset(objs...), nil)
+}
+
+// projectedPod is the pod uid-1, whose one projected volume, creds, has sources.
+func projectedPod(sources ...corev1.VolumeProjection) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "p", UID: "uid-1"},
+		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{
+			Projected: &corev1.ProjectedVolumeSource{Sources: sources}}}}},
+	}
+}
+
+func tokenSource(path string) corev1.VolumeProjection {
+	return corev1.VolumeProjection{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: path}}
+}
+
+func configMapSource(items ...corev1.KeyToPath) corev1.VolumeProjection {
+	return corev1.VolumeProjection{ConfigMap: &corev1.ConfigMapProjection{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "cm"}, Items: items}}
+}
+
+func secretSource(items ...corev1.KeyToPath) corev1.VolumeProjection {
+	return corev1.VolumeProjection{Secret: &corev1.SecretProjection{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "sec"}, Items: items}}
+}
+
+// A tenant chooses what its ConfigMaps, Secrets and annotations hold, so only a
+// file the kubelet writes for a service-account token source counts as a mounted
+// token. Every volume here holds an old-key token at creds/token.
+func TestScanCountsOnlyServiceAccountTokenSources(t *testing.T) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "cm"}, Data: map[string]string{"token": "x", "other": "x"}}
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "sec"}, Data: map[string][]byte{"token": nil}}
+	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "cm"}, Data: map[string]string{"ca.crt": "x"}}
+	for _, tc := range []struct {
+		name  string
+		objs  []runtime.Object
+		stale bool
+	}{
+		{"a token source", []runtime.Object{projectedPod(tokenSource("token"))}, true},
+		{"a token source with an unclean path", []runtime.Object{projectedPod(tokenSource("./token"))}, true},
+		{"a ConfigMap file", []runtime.Object{projectedPod(configMapSource()), cm}, false},
+		{"a ConfigMap file beside a token elsewhere", []runtime.Object{projectedPod(tokenSource("sa/token"), configMapSource()), cm}, false},
+		{"a Secret file", []runtime.Object{projectedPod(secretSource()), sec}, false},
+		{"a token a later ConfigMap key replaces", []runtime.Object{projectedPod(tokenSource("token"), configMapSource()), cm}, false},
+		{"a token a later Secret key replaces", []runtime.Object{projectedPod(tokenSource("token"), secretSource()), sec}, false},
+		{"a token a later item replaces", []runtime.Object{projectedPod(tokenSource("token"), configMapSource(corev1.KeyToPath{Key: "other", Path: "token"})), cm}, false},
+		{"a token that replaces an earlier ConfigMap key", []runtime.Object{projectedPod(configMapSource(), tokenSource("token")), cm}, true},
+		{"a token beside a ConfigMap without that key", []runtime.Object{projectedPod(tokenSource("token"), configMapSource()), other}, true},
+		{"a token beside items elsewhere", []runtime.Object{projectedPod(tokenSource("token"), configMapSource(corev1.KeyToPath{Key: "token", Path: "ca.crt"})), cm}, true},
+		{"a token beside a ConfigMap that cannot be read", []runtime.Object{projectedPod(tokenSource("token"), configMapSource())}, true},
+		{"a pod the API does not list", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			mount(t, root, "uid-1", "creds", jwtWithKid(oldKid))
+			(&kubelet{root: root}).install(t)
+			nodeAPI(t, tc.objs...)
+			got, err := scanNode(context.Background(), io.Discard, oldKid, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(got) > 0) != tc.stale {
+				t.Errorf("scanNode = %v, want stale %v", got, tc.stale)
+			}
+		})
+	}
+}
+
+// A file that only looks like a token restarts no kubelet and does not refuse a
+// finalize on this node.
+func TestACraftedFileNeitherRestartsTheKubeletNorRefusesFinalize(t *testing.T) {
+	pub, err := os.ReadFile("testdata/apiserver-sa.pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := os.ReadFile("testdata/apiserver-sa-token.jwt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid, _ := tokenKeyID(string(tok))
+	root := t.TempDir()
+	mount(t, root, "uid-1", "creds", string(tok))
+	k := &kubelet{root: root}
+	k.install(t)
+	oldPKI := pkiDir
+	t.Cleanup(func() { pkiDir = oldPKI })
+	pkiDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(pkiDir, "sa.pre-carotate.pub"), pub, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nodeAPI(t, projectedPod(configMapSource()), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "cm"}, Data: map[string]string{"token": string(tok)}})
+
+	if got, err := scanNode(context.Background(), io.Discard, kid, true); err != nil || len(got) != 0 {
+		t.Errorf("scanNode = %v, %v; want clean", got, err)
+	}
+	if k.calls != 0 {
+		t.Errorf("the kubelet was restarted %d time(s) for a ConfigMap file", k.calls)
+	}
+	if err := localTokenGate(context.Background(), io.Discard, CARotateOptions{Quiet: true}); err != nil {
+		t.Errorf("localTokenGate = %v, want nil", err)
+	}
+}
+
+// When the node's pods cannot be read, every match counts, and the scan says so.
+func TestScanCountsEveryMatchWhenThePodsCannotBeRead(t *testing.T) {
+	root := t.TempDir()
+	mount(t, root, "uid-1", "creds", jwtWithKid(oldKid))
+	(&kubelet{root: root}).install(t)
+	stubNodeClient(t, nil, errors.New("no kubeconfig"))
+	var out strings.Builder
+	if err := ScanTokens(&out, oldKid, false); !errors.Is(err, ErrStaleTokens) {
+		t.Errorf("ScanTokens = %v, want ErrStaleTokens", err)
+	}
+	if !strings.Contains(out.String(), "WARN: cannot read this node's pods") || !strings.Contains(out.String(), "no kubeconfig") {
+		t.Errorf("the scan does not say why every match counts:\n%s", out.String())
+	}
+}
+
+// A token source's path may hold any character, so the scan's line must carry it
+// without letting it start a line of its own or reach a terminal raw.
+func TestScanTokensQuotesThePath(t *testing.T) {
+	const file = "a\nstale-token uid-forged b\x1b[2J"
+	root := t.TempDir()
+	vol := filepath.Join(root, "pods", "uid-1", "volumes", "kubernetes.io~projected", "creds")
+	if err := os.MkdirAll(vol, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vol, file), []byte(jwtWithKid(oldKid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	(&kubelet{root: root}).install(t)
+	nodeAPI(t, projectedPod(tokenSource(file)))
+	var out strings.Builder
+	if err := ScanTokens(&out, oldKid, false); !errors.Is(err, ErrStaleTokens) {
+		t.Fatalf("ScanTokens = %v, want ErrStaleTokens", err)
+	}
+	got := parseStaleLines(out.String())
+	if want := []staleToken{{PodUID: "uid-1", Volume: "creds/" + file}}; !slices.Equal(got, want) {
+		t.Fatalf("parsed %q from %q, want %q", got, out.String(), want)
+	}
+	if line := listStaleTokens(got); strings.ContainsAny(line, "\x1b\n") {
+		t.Errorf("message %q holds a character that is not safe to print", line)
+	}
+}
+
 func TestParseStaleLines(t *testing.T) {
 	log := "some noise\nstale-token uid-1 vol-a\nstale-token malformed\n  stale-token uid-2 vol-b/with space/token  \nstratum certs rotate-ca: x\n"
 	want := []staleToken{{PodUID: "uid-1", Volume: "vol-a"}, {PodUID: "uid-2", Volume: "vol-b/with space/token"}}
@@ -682,10 +845,10 @@ func TestNameStale(t *testing.T) {
 	cs := fake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "apipoller", Name: "apipoller-1", UID: "uid-old"}})
 	stale := []staleToken{{PodUID: "uid-old", Volume: "v"}, {PodUID: "uid-unknown", Volume: "v"}}
 	nameStale(context.Background(), cs, "cp2", stale)
-	if got := stale[0].String(); got != "apipoller/apipoller-1 (volume v)" {
+	if got := stale[0].String(); got != `apipoller/apipoller-1 (volume "v")` {
 		t.Errorf("a resolved pod = %q", got)
 	}
-	if got := stale[1].String(); got != "pod uid uid-unknown (volume v)" {
+	if got := stale[1].String(); got != `pod uid uid-unknown (volume "v")` {
 		t.Errorf("an unresolved pod = %q, want its uid", got)
 	}
 }

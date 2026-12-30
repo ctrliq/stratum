@@ -232,7 +232,7 @@ func CheckRollbackCluster(ctx context.Context, w io.Writer, buildClient ...clien
 			return fmt.Errorf("certs: the rollback check did not run on %s: %w; no node was checked past it, and nothing was changed", n.Name, err)
 		}
 		if code != 0 && code != ExitRollbackUnsafe {
-			return fmt.Errorf("certs: the rollback check on %s exited %d: %s", n.Name, code, strings.TrimSpace(log))
+			return fmt.Errorf("certs: the rollback check on %s exited %d: %s", n.Name, code, lastLine(log))
 		}
 		st, ok := parseRollbackState(log)
 		if !ok || (n.IsCP && st.target == "") {
