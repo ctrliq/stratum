@@ -94,6 +94,13 @@ spec:
         app: local-path-provisioner
     spec:
       serviceAccountName: local-path-provisioner-service-account
+      # Root on a node holds the token of every pod there, so this pod stays off
+      # workers. Only an admin can change this label.
+      nodeSelector:
+        stratum.ciq.com/control-plane: "true"
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
       containers:
         - name: local-path-provisioner
           image: __STRATUM_REGISTRY__/local-path-provisioner:v__STRATUM_LOCALPATH_VERSION__
@@ -114,6 +121,10 @@ spec:
                   fieldPath: metadata.namespace
             - name: CONFIG_MOUNT_PATH
               value: /etc/config/
+            # The account of the helper pods, which run on workers too. The
+            # default is the provisioner's own, which may create privileged pods.
+            - name: SERVICE_ACCOUNT_NAME
+              value: default
       volumes:
         - name: config-volume
           configMap:
@@ -163,6 +174,7 @@ data:
       name: helper-pod
     spec:
       priorityClassName: system-node-critical
+      automountServiceAccountToken: false
       tolerations:
         - key: node.kubernetes.io/disk-pressure
           operator: Exists

@@ -60,11 +60,15 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # Root on a node reads the keys of every pod there, so this pod stays off
+      # workers. Only an admin can change this label.
+      nodeSelector:
+        stratum.ciq.com/control-plane: "true"
       tolerations:
       - key: CriticalAddonsOnly
         operator: Exists
       - key: node-role.kubernetes.io/control-plane
-        effect: NoSchedule
+        operator: Exists
       containers:
       - name: dashboard
         image: __STRATUM_DASH_IMAGE__
