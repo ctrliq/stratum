@@ -504,6 +504,35 @@ func TestEnsureWithoutContainerSELinux(t *testing.T) {
 	}
 }
 
+// TestEnsureMissingPolicyWarningNamesTheFix pins that a node let through
+// without container-selinux prints the dnf line the refusal prints, so the
+// warning says how to fix it.
+func TestEnsureMissingPolicyWarningNamesTheFix(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode Mode
+		o    Options
+	}{
+		{"permissive", Permissive, Options{}},
+		{"existing node", Enforcing, Options{Existing: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeHost(t, tc.mode)
+			p := newFakePolicy(t, el9)
+			p.module = false
+			var err error
+			out := captureCleanupStdout(t, func() { err = Ensure(tc.o) })
+			if err != nil {
+				t.Fatalf("Ensure = %v, want nil", err)
+			}
+			if !strings.Contains(out, "WARN: SELinux is") ||
+				!strings.Contains(out, "sudo dnf install container-selinux policycoreutils-python-utils libselinux-utils\n") {
+				t.Errorf("the warning does not name the install command:\n%s", out)
+			}
+		})
+	}
+}
+
 // Prerequisite refuses the nodes Ensure refuses for a missing policy, and
 // passes the ones it warns or runs, without touching the host.
 func TestPrerequisite(t *testing.T) {
