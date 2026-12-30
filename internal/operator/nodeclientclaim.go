@@ -2,7 +2,6 @@ package operator
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 
 	certv1 "k8s.io/api/certificates/v1"
@@ -10,6 +9,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/ctrliq/stratum/internal/k8sutil"
 )
 
 // nodeClientClaimLabel marks the ConfigMaps that hold node-name claims.
@@ -18,7 +19,7 @@ const nodeClientClaimLabel = "stratum.ciq.com/node-client-claim"
 // A certificate remains usable after its CSR is garbage-collected. Keep the
 // node-name claim independently so a later join cannot receive the same identity.
 func nodeClientClaimName(nodeName string) string {
-	return fmt.Sprintf("stratum-node-client-claim-%x", sha256.Sum256([]byte(nodeName)))
+	return k8sutil.NodeClientClaimName(nodeName)
 }
 
 // registeredNodeOwner is the claim owner recorded for a node that registered
