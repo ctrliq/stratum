@@ -1,12 +1,18 @@
 package registry
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -225,9 +231,12 @@ func redirect(t *testing.T) (certsDir, confd, regYaml string) {
 	certsDir = filepath.Join(root, "certs.d")
 	confd = filepath.Join(root, "conf.d", "stratum-registry.toml")
 	regYaml = filepath.Join(root, "registries.yaml")
-	oc, od, or := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig
+	oc, od, or, ol := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath
 	version.CertsDir, version.ContainerdConfD, version.RegistriesConfig = certsDir, confd, regYaml
-	t.Cleanup(func() { version.CertsDir, version.ContainerdConfD, version.RegistriesConfig = oc, od, or })
+	version.RegistryLockPath = filepath.Join(root, "registry.lock")
+	t.Cleanup(func() {
+		version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath = oc, od, or, ol
+	})
 	return
 }
 
@@ -295,8 +304,19 @@ func TestApplyTightensModeWhenCredAdded(t *testing.T) {
 	if fi, _ := os.Stat(hp); fi.Mode().Perm() != 0o644 {
 		t.Fatalf("no-cred hosts.toml mode = %o, want 644", fi.Mode().Perm())
 	}
-	// Re-apply WITH a credential for the same registry: mode must tighten to 0600
-	// even though the file already exists (os.WriteFile alone would leave it 0644).
+	// A reader that opened the 0644 file before the re-apply keeps its
+	// descriptor, so the credential must never be written into that file.
+	before, err := os.ReadFile(hp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(hp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	// Re-apply WITH a credential for the same registry: the file that replaces
+	// the 0644 one must be 0600.
 	withAuth := "mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\nconfigs:\n  \"m:5000\":\n    auth: {username: u, password: p}\n"
 	if err := os.WriteFile(regYaml, []byte(withAuth), 0o600); err != nil {
 		t.Fatal(err)
@@ -305,7 +325,42 @@ func TestApplyTightensModeWhenCredAdded(t *testing.T) {
 		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(hp); fi.Mode().Perm() != 0o600 {
-		t.Errorf("credentialed hosts.toml mode = %o, want 600 (WriteFile does not chmod an existing file)", fi.Mode().Perm())
+		t.Errorf("credentialed hosts.toml mode = %o, want 600", fi.Mode().Perm())
+	}
+	if after, err := os.ReadFile(hp); err != nil || !strings.Contains(string(after), "authorization") {
+		t.Fatalf("re-apply did not write the credential: %v / %s", err, after)
+	}
+	if seen, err := io.ReadAll(held); err != nil || string(seen) != string(before) {
+		t.Errorf("the 0644 file was rewritten in place (%v):\n%s", err, seen)
+	}
+}
+
+// A crash mid-write must not leave containerd a torn drop-in, so the drop-in
+// is replaced, never rewritten in place.
+func TestApplyReplacesTheDropinAtomically(t *testing.T) {
+	_, confd, regYaml := redirect(t)
+	if err := os.WriteFile(regYaml, []byte("mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(confd), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(confd, []byte("# stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(confd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if _, err := Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(confd); err != nil || string(b) != confdDropin() {
+		t.Fatalf("drop-in not updated: %v / %s", err, b)
+	}
+	if seen, err := io.ReadAll(held); err != nil || string(seen) != "# stale\n" {
+		t.Errorf("the drop-in was rewritten in place (%v):\n%s", err, seen)
 	}
 }
 
@@ -749,5 +804,190 @@ func TestApplyAbsentRegistriesRemovesDropin(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(certsDir, "docker.io", "hosts.toml")); !os.IsNotExist(err) {
 		t.Error("stale hosts.toml should be pruned when registries.yaml is removed")
+	}
+}
+
+// failDropinSync makes the folder sync that follows the drop-in's rename fail.
+func failDropinSync(t *testing.T) {
+	t.Helper()
+	old := SyncDir
+	t.Cleanup(func() { SyncDir = old })
+	SyncDir = func(string) error { return errors.New("input/output error") }
+}
+
+// A failed folder sync leaves the new drop-in in place, so the next apply finds
+// nothing to change: this apply must report the change beside its error.
+func TestApplyReportsTheDropinChangedWhenItsFolderSyncFails(t *testing.T) {
+	_, confd, regYaml := redirect(t)
+	if err := os.WriteFile(regYaml, []byte("mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failDropinSync(t)
+	r, err := Apply()
+	if !errors.Is(err, atomicfile.ErrNotDurable) {
+		t.Fatalf("Apply = %v, want ErrNotDurable", err)
+	}
+	if b, rerr := os.ReadFile(confd); rerr != nil || string(b) != confdDropin() {
+		t.Fatalf("drop-in not in place: %v / %s", rerr, b)
+	}
+	if !r.Changed {
+		t.Error("the drop-in was replaced, but Apply reported Changed=false")
+	}
+}
+
+// plant writes a file the way an earlier, interrupted or operator, write left it.
+func plant(t *testing.T, path, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func exists(t *testing.T, path string) bool {
+	t.Helper()
+	_, err := os.Lstat(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+// A write cut short leaves its temp file behind. It can hold a credential, and
+// its folder, even with no hosts.toml, shadows _default in containerd.
+func TestApplyRemovesLeftoverTempFiles(t *testing.T) {
+	for _, tc := range []struct{ name, registries string }{
+		{"configured", "mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n"},
+		{"nothing configured", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certsDir, confd, regYaml := redirect(t)
+			if tc.registries != "" {
+				plant(t, regYaml, tc.registries)
+			}
+			at := func(reg, name string) string { return filepath.Join(certsDir, reg, name) }
+			// docker.io is kept in the first case and removed in the second.
+			plant(t, at("docker.io", "hosts.toml"), generatedMarker)
+			gone := []string{
+				plant(t, at("docker.io", ".hosts.toml.tmp-1"), "secret"),
+				plant(t, at("old.example", ".hosts.toml.tmp-2"), "secret"),
+				plant(t, at("mine.example", ".hosts.toml.tmp-3"), "secret"),
+				plant(t, filepath.Join(filepath.Dir(confd), ".stratum-registry.toml.tmp-4"), "x"),
+			}
+			plant(t, at("old.example", "hosts.toml"), generatedMarker)
+			// A crash on the first write: nothing but the temp file. The brackets
+			// of an IPv6 registry are glob syntax.
+			plant(t, at("[fd00::1]:5000", ".hosts.toml.tmp-5"), "secret")
+			authored := plant(t, at("mine.example", "hosts.toml"), "server = \"https://mine.example\"\n")
+
+			if _, err := Apply(); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range gone {
+				if exists(t, p) {
+					t.Errorf("%s is still there", p)
+				}
+			}
+			for _, reg := range []string{"old.example", "[fd00::1]:5000"} {
+				if exists(t, filepath.Join(certsDir, reg)) {
+					t.Errorf("the folder of %s is still there", reg)
+				}
+			}
+			if !exists(t, authored) {
+				t.Error("a hand-authored hosts.toml was removed")
+			}
+			if got := exists(t, at("docker.io", "hosts.toml")); got != (tc.registries != "") {
+				t.Errorf("docker.io/hosts.toml present = %v", got)
+			}
+		})
+	}
+}
+
+// holdLock takes the apply lock the way another apply would.
+func holdLock(t *testing.T) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(version.RegistryLockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// A second apply must not sweep the temp file the first is still writing.
+func TestApplyWaitsForAnotherApplyBeforeSweeping(t *testing.T) {
+	certsDir, _, regYaml := redirect(t)
+	plant(t, regYaml, "mirrors:\n  docker.io:\n    endpoint: [\"https://m:5000\"]\n")
+	tmp := plant(t, filepath.Join(certsDir, "docker.io", ".hosts.toml.tmp-1"), "in flight")
+	held := holdLock(t)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := Apply()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("Apply did not wait for the lock: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !exists(t, tmp) {
+		t.Fatal("the temp file was removed while its writer held the lock")
+	}
+	held.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if exists(t, tmp) {
+		t.Error("the leftover is still there after the lock was free")
+	}
+}
+
+// A stuck apply must not hang node starts and upgrades behind it, and the lock
+// covers a node with no certs.d yet.
+func TestApplyGivesUpOnAHeldLock(t *testing.T) {
+	_, confd, _ := redirect(t)
+	plant(t, confd, generatedMarker)
+	old := lockWait
+	t.Cleanup(func() { lockWait = old })
+	lockWait = 100 * time.Millisecond
+	holdLock(t)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := Apply()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), version.RegistryLockPath) {
+			t.Errorf("Apply = %v, want a deadline error naming %s", err, version.RegistryLockPath)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Apply is still waiting for the lock")
+	}
+	if !exists(t, confd) {
+		t.Error("the drop-in was removed without the lock")
+	}
+}
+
+// A lock that another user can open is one they can hold.
+func TestApplyLockFileIsRootOnly(t *testing.T) {
+	redirect(t)
+	if _, err := Apply(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(version.RegistryLockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("lock mode = %v, want 0600", fi.Mode().Perm())
 	}
 }

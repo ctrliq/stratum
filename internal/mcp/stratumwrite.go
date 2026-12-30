@@ -542,14 +542,19 @@ type RegistryApplyOut struct {
 // RegistryApplyHandler regenerates containerd's registry configuration
 // from registries.yaml.
 func RegistryApplyHandler() sdk.ToolHandlerFor[RegistryApplyIn, RegistryApplyOut] {
-	return func(context.Context, *sdk.CallToolRequest, RegistryApplyIn) (*sdk.CallToolResult, RegistryApplyOut, error) {
+	return func(ctx context.Context, _ *sdk.CallToolRequest, _ RegistryApplyIn) (*sdk.CallToolResult, RegistryApplyOut, error) {
 		if err := requireStratumHost(); err != nil {
 			return nil, RegistryApplyOut{}, err
 		}
 
-		// registry.Apply prints nothing; the result goes through bare.
-		res, err := registry.Apply()
+		// Applying prints nothing; the result goes through bare.
+		res, err := registry.ApplyContext(ctx)
 		if err != nil {
+			if res.Changed {
+				// A repeat of this call finds the drop-in unchanged, so this is
+				// the only chance to say the restart is owed.
+				err = fmt.Errorf("%w; the containerd drop-in was written, so run `stratum runtime restart` to load it", err)
+			}
 			return nil, RegistryApplyOut{}, fmt.Errorf("apply registry configuration: %w", err)
 		}
 

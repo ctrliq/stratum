@@ -1842,7 +1842,9 @@ func renderFixture(t *testing.T) {
 	oldBin, oldConfig, oldSock := version.BinDir, version.ContainerdConfig, version.ControlSocket
 	oldReg, oldCerts, oldConfD := version.RegistriesConfig, version.CertsDir, version.ContainerdConfD
 	oldConf, oldPKI := version.K8sConfDir, version.PKIDir
+	oldLock := version.RegistryLockPath
 	t.Cleanup(func() {
+		version.RegistryLockPath = oldLock
 		version.BinDir, version.ContainerdConfig, version.ControlSocket = oldBin, oldConfig, oldSock
 		version.RegistriesConfig, version.CertsDir, version.ContainerdConfD = oldReg, oldCerts, oldConfD
 		version.K8sConfDir, version.PKIDir = oldConf, oldPKI
@@ -1852,6 +1854,7 @@ func renderFixture(t *testing.T) {
 	version.ControlSocket = filepath.Join(dir, "supervisor.sock")
 	// Absent, so registry.Apply is a deterministic no-op.
 	version.RegistriesConfig = filepath.Join(dir, "registries.yaml")
+	version.RegistryLockPath = filepath.Join(dir, "registry.lock")
 	version.CertsDir = filepath.Join(dir, "certs.d")
 	version.ContainerdConfD = filepath.Join(dir, "conf.d", "stratum-registry.toml")
 	version.K8sConfDir = filepath.Join(dir, "kubelet")
