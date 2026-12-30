@@ -51,6 +51,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -152,6 +153,11 @@ type manifestDeployer struct {
 	clusterStacks []ClusterStack
 	collided      map[string]bool
 	heldStacks    map[string]bool
+	// departedNext is where reading what departed control planes recorded
+	// stopped, and departedGone what it found already gone, whose references
+	// the next pass drops.
+	departedNext int
+	departedGone map[objIdentity]bool
 }
 
 type manifestFileState struct {
@@ -996,25 +1002,18 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 		}
 	}
 
-	declared := slices.Clone(loose)
-	for _, record := range []map[string][]objRef{current, kept} {
-		for _, refs := range record {
-			declared = append(declared, refs...)
-		}
-	}
-	d.reportDeparted(ctx, inv, nodes, bundled, keep, deleted, declared)
-
 	// Write every entry minus the pruned references, with this node's entry
 	// rewritten to the pass's keep-set. A conflict re-reads the ConfigMap and
 	// re-applies the same removals and rewrite to the fresh state, so a
 	// concurrent writer's entry survives instead of being clobbered.
+	departed := func(node string) bool { return node != d.node && !slices.Contains(nodes, node) }
 	if err := writeInventory(ctx, d.cs, func(fresh pruneInventory) pruneInventory {
 		d.updateLooseOwnership(&fresh, current, loose)
 		for node, entry := range fresh.Nodes {
 			for stack, refs := range entry {
 				retained := make([]objRef, 0, len(refs))
 				for _, r := range refs {
-					if id, _, err := d.resolveRef(r); err == nil && deleted[id] {
+					if id, _, err := d.resolveRef(r); err == nil && (deleted[id] || d.departedGone[id] && departed(node)) {
 						continue
 					}
 					if slices.Contains(left[node][stack], r) {
@@ -1064,15 +1063,27 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 		log.Printf("manifests: write prune inventory: %v", err)
 		return false
 	}
+
+	// After the write, so that reading them cannot use up the time it needs.
+	declared := slices.Clone(loose)
+	for _, record := range []map[string][]objRef{current, kept} {
+		for _, refs := range record {
+			declared = append(declared, refs...)
+		}
+	}
+	d.departedGone = d.reportDeparted(ctx, inv, departed, bundled, keep, deleted, declared)
 	return complete
 }
 
+// departedReportTimeout bounds what reportDeparted reads in one pass, which
+// shares its deadline with the dashboard step.
+var departedReportTimeout = 5 * time.Second
+
 // reportDeparted logs the hand-dropped objects that only departed control
 // planes recorded: no pass deletes them, so a person has to. declared is what
-// this node declares or holds. One already gone is added to deleted, which
-// drops its references.
-func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventory, controlPlane []string, bundled func(string) bool, keep, deleted map[objIdentity]bool, declared []objRef) {
-	departed := func(node string) bool { return node != d.node && !slices.Contains(controlPlane, node) }
+// this node declares or holds. It returns those already gone. When its time
+// runs out, the next pass carries on from where it stopped.
+func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventory, departed, bundled func(string) bool, keep, deleted map[objIdentity]bool, declared []objRef) map[objIdentity]bool {
 	live := declared
 	for node, entry := range inv.Nodes {
 		if !departed(node) {
@@ -1081,6 +1092,14 @@ func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventor
 			}
 		}
 	}
+	type orphan struct {
+		node, stack string
+		ref         objRef
+		id          objIdentity
+		gvr         schema.GroupVersionResource
+		resolved    bool
+	}
+	var orphans []orphan
 	for _, node := range sortedStringKeys(inv.Nodes) {
 		if !departed(node) {
 			continue
@@ -1095,21 +1114,44 @@ func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventor
 					// Match it as written: its version may be retired.
 					id = objIdentity{namespace: cmp.Or(r.Namespace, "default"), name: r.Name}
 				}
-				if keep[id] || deleted[id] || recordedIn(live, r, id) {
+				// What an earlier pass found gone, this pass's write dropped.
+				if keep[id] || deleted[id] || d.departedGone[id] || recordedIn(live, r, id) {
 					continue
 				}
-				if err == nil {
-					_, err = d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
-					if apierrors.IsNotFound(err) {
-						deleted[id] = true
-						continue
-					}
-				}
-				log.Printf("manifests: kept %s %s/%s: only control plane %s, which has left the cluster, recorded it; delete it by hand if it is not wanted (label %s/stack=%s)",
-					r.GVK, r.Namespace, r.Name, node, group, stack)
+				orphans = append(orphans, orphan{node, stack, r, id, gvr, err == nil})
 			}
 		}
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, departedReportTimeout)
+	defer cancel()
+	gone := map[objIdentity]bool{}
+	start := d.departedNext
+	for n := range orphans {
+		o := orphans[(start+n)%len(orphans)]
+		if o.resolved {
+			err := ctx.Err()
+			if err == nil {
+				_, err = d.dyn.Resource(o.gvr).Namespace(o.id.namespace).Get(ctx, o.id.name, metav1.GetOptions{})
+			}
+			if apierrors.IsNotFound(err) {
+				gone[o.id] = true
+				continue
+			}
+			// Anything but the apiserver's answer, the rate limiter near the
+			// deadline included, says nothing about the object.
+			var answer apierrors.APIStatus
+			if err != nil && !errors.As(err, &answer) {
+				log.Printf("manifests: read %d of %d objects of departed control planes, the rest wait for a later pass: %v", n, len(orphans), err)
+				// At least one on, so none that always fails holds up the rest.
+				d.departedNext = (start + max(n, 1)) % len(orphans)
+				break
+			}
+		}
+		log.Printf("manifests: kept %s %s/%s: only control plane %s, which has left the cluster, recorded it; delete it by hand if it is not wanted (label %s/stack=%s)",
+			o.ref.GVK, o.ref.Namespace, o.ref.Name, o.node, group, o.stack)
+	}
+	return gone
 }
 
 // updateLooseOwnership remembers apply-only handoffs independently of node

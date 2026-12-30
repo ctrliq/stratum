@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1351,8 +1352,11 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 				loose = []objRef{kubeCM("data")}
 			}
 
-			if !r.d.pruneStacks(ctx, current, loose, nil) {
-				t.Error("prune reported incomplete")
+			// The second pass drops what the first found already gone.
+			for range 2 {
+				if !r.d.pruneStacks(ctx, current, loose, nil) {
+					t.Error("prune reported incomplete")
+				}
 			}
 
 			if got := len(r.deletes) == 1; got != tc.wantDelete {
@@ -1417,6 +1421,95 @@ func TestPruneKeepsAnObjectRecreatedByHandAfterItsStackWasRemoved(t *testing.T) 
 	}
 	if refs := clusterInventory(t, r.fakeCs).Nodes["cp1"]["mine"]; len(refs) != 0 {
 		t.Errorf("cp1 still records %+v", refs)
+	}
+}
+
+// Reading what departed control planes recorded waits for the inventory write,
+// has its own deadline, and carries on from where the last pass stopped.
+func TestPruneReadsDepartedObjectsAfterTheWriteUnderTheirOwnDeadline(t *testing.T) {
+	ctx := context.Background()
+	names := []string{"d0", "d1", "d2", "d3", "d4", "d5"}
+	var objs []runtime.Object
+	var refs []objRef
+	for _, name := range names {
+		refs = append(refs, kubeCM(name))
+		if name != "d5" { // removed by hand
+			objs = append(objs, labelled("v1", "ConfigMap", "kube-system", name, "myapp"))
+		}
+	}
+	r := deployFixture(t, objs...)
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {}, "gone": {"myapp": refs}}})
+	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode("cp1"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	old := departedReportTimeout
+	departedReportTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { departedReportTimeout = old })
+	wrote, reads, early := false, 0, false
+	r.fakeCs.PrependReactor("update", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		wrote = true
+		return false, nil, nil
+	})
+	r.fakeDyn.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		reads, early = reads+1, early || !wrote
+		time.Sleep(30 * time.Millisecond) // the fake client takes no notice of a deadline
+		return false, nil, nil
+	})
+
+	// Something new to record, so that the first pass writes the inventory.
+	if !r.d.pruneStacks(ctx, map[string][]objRef{"mine": {kubeCM("own")}}, nil, nil) {
+		t.Error("prune reported incomplete")
+	}
+	if early {
+		t.Error("a departed object was read before the inventory was written")
+	}
+	if reads == 0 || reads >= len(names) {
+		t.Errorf("%d reads in one pass, want some and not all %d", reads, len(names))
+	}
+	for pass := 0; len(clusterInventory(t, r.fakeCs).Nodes["gone"]["myapp"]) == len(names); pass++ {
+		if pass == 20 {
+			t.Fatal("the missing object never left the record")
+		}
+		r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil)
+	}
+	if got := clusterInventory(t, r.fakeCs).Nodes["gone"]["myapp"]; !slices.Equal(got, refs[:5]) {
+		t.Errorf("recorded %+v, want every object still there", got)
+	}
+}
+
+// An error that is not the apiserver's answer, as the client's rate limiter
+// gives when a deadline is near, says nothing about the object: it is not
+// reported, and the next pass reads it first.
+func TestPruneReportsNoDepartedObjectItCouldNotAskAbout(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t, labelled("v1", "ConfigMap", "kube-system", "d0", "myapp"),
+		labelled("v1", "ConfigMap", "kube-system", "d1", "myapp"))
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {}, "gone": {"myapp": {kubeCM("d0"), kubeCM("d1")}}}})
+	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode("cp1"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var read []string
+	limited := true
+	r.fakeDyn.PrependReactor("get", "configmaps", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		name := a.(clienttesting.GetAction).GetName()
+		read = append(read, name)
+		if name == "d1" && limited {
+			return true, nil, errors.New("client rate limiter Wait returned an error")
+		}
+		return false, nil, nil
+	})
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil)
+	if strings.Contains(logs.String(), "kube-system/d1") || !strings.Contains(logs.String(), "kube-system/d0") {
+		t.Errorf("want d0 reported and d1 not: %s", logs.String())
+	}
+	read, limited = nil, false
+	r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil)
+	if len(read) == 0 || read[0] != "d1" || !strings.Contains(logs.String(), "kube-system/d1") {
+		t.Errorf("read %v, want d1 first and then reported", read)
 	}
 }
 
