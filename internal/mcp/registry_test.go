@@ -236,7 +236,7 @@ func TestRegistryApplyNamesTheRestartWhenTheDropinSyncFails(t *testing.T) {
 	registry.SyncDir = func(string) error { return errors.New("input/output error") }
 
 	_, _, err := RegistryApplyHandler()(context.Background(), nil, RegistryApplyIn{})
-	if !errors.Is(err, atomicfile.ErrNotDurable) || !strings.Contains(err.Error(), "stratum runtime restart") {
+	if !errors.Is(err, atomicfile.ErrNotDurable) || !strings.Contains(err.Error(), "sudo systemctl restart stratum") {
 		t.Errorf("registry_apply = %v, want ErrNotDurable naming the restart to run", err)
 	}
 }
