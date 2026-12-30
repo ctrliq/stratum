@@ -73,13 +73,36 @@ The downgrade check has these limits:
   you run an upgrade binary without the check directly.
 - It compares Kubernetes versions only. An older Stratum build of the same
   Kubernetes version is installed.
-- If the node's kubelet version cannot be read, an upgrade goes ahead without the
-  check. `--check` exits `1` instead.
+- If the node's kubelet version cannot be read, the check is skipped with a
+  warning and the upgrade goes ahead. See
+  [Skipped downgrade check](#skipped-downgrade-check).
 - A single node does not check for a skipped minor version or a newer major
   version.
 
 `stratum rollback` restores the previous version from backups, so the check does
 not apply to it.
+
+#### Skipped downgrade check
+
+`stratum upgrade` prints this warning when it cannot read the node's Kubernetes
+version from its kubelet:
+
+```text
+  WARN: skipped the downgrade check: cannot read this node's Kubernetes version: <reason>
+```
+
+The upgrade still goes ahead, and installs the upgrade binary's Kubernetes
+version even if it is older than the node's. With `--from`, the warning can
+appear twice: once from the installed `stratum` and once from the upgrade binary.
+
+| `<reason>` | Cause | `--check` |
+|---|---|---|
+| `kubelet --version: <error>` | the kubelet binary is missing, or failed to run | exits `1` |
+| `could not parse a version from "<output>"` | the kubelet printed no version | exits `1` |
+| `kubelet reports "<version>"` | the kubelet printed a version that Stratum cannot parse | continues, and can exit `10` |
+
+`--dry-run` prints the warning too. To see the reason before you upgrade, run
+`stratum upgrade` with `--dry-run` or `--check`.
 
 ## Exit codes of `--check`
 
