@@ -55,6 +55,11 @@ func Supervisor() (RunningSupervisor, error) {
 	return RunningSupervisor{PID: pid, Exe: exe, Installed: same}, nil
 }
 
+// SupervisorPID is the pid of the process serving the control socket. Unlike
+// Supervisor, it needs no installed stratum to compare with, which a rollback
+// may be there to restore.
+func SupervisorPID() (int, error) { return socketPeerPID(version.ControlSocket) }
+
 // sameContent reports whether two files hold the same bytes. A rollback
 // restores the build a supervisor already runs as a new file, which is the
 // same build under another inode.
