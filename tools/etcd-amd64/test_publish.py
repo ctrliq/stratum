@@ -397,6 +397,37 @@ class JobLog(unittest.TestCase):
         self.assertIn("test step exit status 124", printed)
         self.assertTrue(self.hang.startswith("elapsed 2"), self.hang)
 
+    def test_the_merge_has_both_parents(self):
+        def git(repo, *args):
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@invalid", *args],
+                                  capture_output=True, text=True, timeout=60, check=True, env=env).stdout.strip()
+
+        def merge(repo, first, second):
+            git(repo, "checkout", "-q", "--detach", parents[0])
+            return subprocess.run(["bash", str(HERE / "merge.sh"), str(repo), first, second], capture_output=True,
+                                  text=True, timeout=60)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+            base = git(repo, "rev-parse", "HEAD")
+            parents = []
+            for name in ("one", "two"):
+                git(repo, "checkout", "-q", "-b", name, base)
+                (repo / name).write_text(name)
+                git(repo, "add", name)
+                git(repo, "commit", "-q", "-m", name)
+                parents.append(git(repo, "rev-parse", "HEAD"))
+            first, again = merge(repo, *parents), merge(repo, *parents)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertRegex(first.stdout, r"\Acommit=[0-9a-f]{40}\ntree=[0-9a-f]{40}\n\Z")
+            self.assertEqual(first.stdout, again.stdout)  # every job must get the commit that was built
+            self.assertNotEqual(merge(repo, base, parents[1]).returncode, 0)  # not where the checkout is
+            self.assertNotEqual(merge(repo, parents[0], "0" * 40).returncode, 0)  # no such second parent
+            self.assertNotEqual(merge(repo, parents[0], base).returncode, 0)  # already contained: no merge
+
     def test_the_workflow_runs_the_step(self):
         workflow = HERE.parents[1] / ".github" / "workflows" / "etcd-amd64-upgrade-test.yml"
         if not workflow.is_file():
