@@ -913,8 +913,10 @@ you join again.
 
 When another host already uses the node name, for example two machines left at
 an image's default hostname, follow these steps. If the worker says not to
-approve or delete any request yet, do the checks above first, and if they have
-you create a new token, use it in step 3.
+approve or delete any request yet, first do the checks in
+[Check a request before you approve it](#check-a-request-before-you-approve-it).
+If they have you create a new token, do not join under the old name: use the
+token in step 3.
 
 1. On the joining host, set a unique hostname:
 
@@ -948,9 +950,9 @@ you create a new token, use it in step 3.
     host has joined, delete the tokens and deny the requests in the order that
     section gives.
 
-When the node name is already in use, approve a pending request by hand only if
-it comes from the same machine, re-provisioned, never to let a different host
-take the name.
+When the node name is already in use, approve a pending request by hand only
+after all the checks below, and only if it comes from the same machine,
+re-provisioned, never to let a different host take the name.
 
 #### Check a request before you approve it
 
@@ -983,9 +985,13 @@ On a control plane:
     anything else, or no subject, do not approve the request.
 
     The subject's common name (CN) is `system:node:<node>`, and the certificate
-    is issued for that name, whatever the annotations say. If the subject shows
-    more than one CN, do not approve. When either check fails, delete the token
-    and deny the request, as shown at the end of this section.
+    is issued for that name, whatever the annotations say.
+
+    If the subject shows more than one CN, do not approve. When either check
+    fails, you cannot rely on the name, so do not deny or delete that request
+    yet. First delete the tokens of all pending requests whose `REQUESTOR`
+    starts with `system:bootstrap:`, in one command, then deny the requests, as
+    shown after step 6. Every machine that was still joining needs a new token.
 
 3. Read which join token sent the request. The API server records it, as
    `system:bootstrap:<token-id>`:
@@ -1012,11 +1018,11 @@ On a control plane:
     # /usr/local/bin/stratum kubectl -n kube-system get configmaps -l stratum.ciq.com/node-client-claim=true -o custom-columns=CLAIM:.metadata.name,NODE:.data.nodeName,OWNER:.data.csrName
     ```
 
-    A match in either list means the name is already in use: approve the
-    request only if it comes from the same machine, re-provisioned. The
-    operator records the claims, so a name without one may still have been used
-    before, for example with `spec.operator: false` or before the cluster ran a
-    release that records claims.
+    A match in either list means the name is already in use: the request can be
+    approved only if it comes from the same machine, re-provisioned, which you
+    confirm in step 6. The operator records the claims, so a name without one
+    may still have been used before, for example with `spec.operator: false` or
+    before the cluster ran a release that records claims.
 
 6. Confirm with whoever runs the intended machine that it is joining under this
    name now, and ask whether the name was used before. If it was, or step 4
@@ -1033,7 +1039,9 @@ machine sent them, so start over with a new token in that case too.
 First finish the checks on the name and the machine, steps 5 and 6, because you
 have 15 minutes to approve the new request. Then delete the tokens of all
 pending requests for the name in one command, before you deny any of them: once
-only one request is left, the operator can approve it by itself.
+only one request is left, the operator can approve it by itself. If one of those
+tokens also sent a pending request for another name, delete the tokens of all
+pending requests instead, as in step 2.
 
 ```console
 # /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id> bootstrap-token-<other-token-id>
@@ -1051,7 +1059,7 @@ token ID. If that request stays pending, check it from step 1 and approve it
 within 15 minutes of the join: a machine that waits longer sends another
 request.
 
-When the checks pass, list the requests again just before you approve. If another
+When the checks pass, repeat steps 1 and 4 just before you approve. If another
 request for the name has arrived, approve none and start over as above.
 
 If the name was never used, approve the request:
@@ -1064,7 +1072,9 @@ When the name is in use or was used before, follow
 [Reusing a node name](configuration.md#reusing-a-node-name) instead, which also
 covers the old node's credential and the name claim.
 
-Delete the token that sent a request you do not expect, then deny the request:
+If a request you do not expect is not the only one pending for its name, or its
+token sent other pending requests, start over as above. If it is the only one,
+delete its token, then deny it:
 
 ```console
 # /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id>
@@ -1090,22 +1100,28 @@ First, whether or not you control that host, delete the join token that sent the
 request. While the token is valid, whoever holds it can get another machine
 approved under any unused node name. Read the token ID from the request, as in
 step 3 of
-[Check a request before you approve it](#check-a-request-before-you-approve-it),
-delete the token, then confirm that it is gone:
+[Check a request before you approve it](#check-a-request-before-you-approve-it).
+If other requests whose `REQUESTOR` starts with `system:bootstrap:` are pending,
+delete their tokens in the same command: once only one request for a name is
+left, the operator can approve it by itself. Then confirm that the tokens are
+gone:
 
 ```console
-# /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id>
+# /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id> bootstrap-token-<other-token-id>
 
-# /usr/local/bin/stratum kubectl -n kube-system get secret bootstrap-token-<token-id>
+# /usr/local/bin/stratum kubectl -n kube-system get secret bootstrap-token-<token-id> bootstrap-token-<other-token-id>
 ```
 
-The second command must answer `NotFound`. Deleting the token stops new
-requests from that token. It does not withdraw the certificate already issued.
+The second command must answer `NotFound` for every token. If it lists one,
+delete that token at once. Then deny any request that stays pending. Deleting a
+token stops new requests from that token. It does not withdraw a certificate
+already issued.
 
 Kubernetes deletes signed requests after about an hour. If the request is
 already gone, list the live tokens with `/usr/local/bin/stratum token list`, and
-delete every token you cannot rule out. Nodes that have already joined are not
-affected; a join still in progress needs a new token.
+delete every token you cannot rule out, in the same command as the tokens of the
+pending requests. Nodes that have already joined are not affected; a join still
+in progress needs a new token.
 
 The same token may have had other names approved. List the requests again, and
 read the node name of every approved one that this token sent from the
