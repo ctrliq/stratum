@@ -2,9 +2,10 @@
 
 Stratum is a Kubernetes distribution that ships as one self-extracting binary.
 The binary carries its component binaries and container images.
-`build/versions.mk` pins every version. Components build hermetically from
-unmodified upstream tags. The one exception is the dashboard, whose npm
-dependencies resolve from the public registry.
+`build/versions.mk` pins the versions of the binaries, and `build/images.txt`
+pins the images. Components build hermetically from unmodified upstream tags.
+The one exception is the dashboard, whose npm dependencies resolve from the
+public registry.
 
 The control plane runs as kubelet-managed static pods. The product layer on top
 adds declarative cluster config, token joins, managed etcd with scheduled and S3
@@ -15,15 +16,17 @@ they are built on.
 
 ## What is in the box
 
+`stratum version --components` prints the version of each component in a build.
+
 | Component | How it ships | Role |
 |---|---|---|
-| kubernetes 1.37.1 | kubelet and kubectl built from source; control plane from upstream OCI images | kubelet and kubectl on the host; apiserver, controller-manager, scheduler as static pods |
-| containerd 2.3.7 + runc 1.5.2 | built from source | container runtime, cgroup v2 only |
-| etcd 3.7.0 | OCI image; etcdctl and etcdutl built from source | the only datastore, TLS, managed (join/snapshot/restore), runs as a static pod |
-| kube-vip 1.3.1 | OCI image | API server VIP, a static pod on controllers |
-| cilium 1.20.3 | OCI images, manifest stack | CNI, network policy, kube-proxy replacement |
-| coredns 1.15.0 | OCI image, manifest stack | cluster DNS |
-| local-path 0.0.37 | OCI images, manifest stack | default StorageClass |
+| kubernetes | kubelet and kubectl built from source; control plane from upstream OCI images | kubelet and kubectl on the host; apiserver, controller-manager, scheduler as static pods |
+| containerd + runc | built from source | container runtime, cgroup v2 only |
+| etcd | OCI image; etcdctl and etcdutl built from source | the only datastore, TLS, managed (join/snapshot/restore), runs as a static pod |
+| kube-vip | OCI image | API server VIP, a static pod on controllers |
+| cilium | OCI images, manifest stack | CNI, network policy, kube-proxy replacement |
+| coredns | OCI image, manifest stack | cluster DNS |
+| local-path | OCI images, manifest stack | default StorageClass |
 | dashboard | React + Vite SPA, embedded in the binary | `stratum dash`: cluster views, pod `exec`, optional node shell |
 
 ## Quick start
@@ -40,7 +43,7 @@ make help                      # targets, current version, target platform
 make components                # build the host components (Kubernetes takes ~25 min)
 make dash                      # build the dashboard SPA into dash/dist
 make images                    # pull and stage the pinned OCI images
-make package                   # the release artifact: dist/stratum (~610 MB, airgap-complete)
+make package                   # the release artifact: dist/stratum (airgap-complete)
 make smoke                     # run it in a clean container
 make inttest                   # real clusters in containers: Ready node, network, day-2
 ```
@@ -51,8 +54,8 @@ stratum up                       # a single schedulable node to Ready, no regist
 ```
 
 ```bash
-make lint                      # pin and patch governance
-make test                      # go vet + go test
+make lint                      # the gate list: pins, patches, fences, docs, script self-tests
+make test                      # gofmt + go vet + go test
 make verify-payload            # embedded image set == build/images.txt, by name and digest
 make fences-check              # version fences still match upstream compatibility data
 make days-behind               # how far behind upstream each branch is
@@ -63,19 +66,21 @@ make verify-reproducible COMPONENT=runc
 
 | Path | What |
 |---|---|
-| `build/versions.mk` | The only pin file. It holds every version and build flag. |
+| `build/versions.mk` | The version pins and build flags of everything but the runtime images. |
 | `build/images.txt` | Runtime OCI images, digest-pinned. Staged into the binary's payload. |
 | `build/components/<name>/Dockerfile` | Hermetic per-component build. All versions arrive as build args. |
 | `build/components/<name>/patches/` | Ordered `git am` queue. Ships empty. |
 | `tools/` | Governance: version lint, patch lint, droppable-patch detection, version derivation, build-info. |
+| `tools/ostests/` | Conformance, version-skew and mixed-architecture runs on provisioned clusters. |
 | `tools/inttest/` | Integration checks. The CI matrix is generated from this directory. |
 | `cmd/stratum`, `pkg/cli` | The binary's entry point and its command-line interface. |
+| `cmd/stratum-dash` | The dashboard server alone, built into the image that runs it in the cluster. |
 | `internal/assets` | Runtime staging of the appended ZIP payload (binaries + images). |
 | `dash/` | The dashboard SPA (React + Vite) and the `//go:embed` that carries it into the binary. |
 | `internal/dashboard` | The `stratum dash` server: apiserver proxy, session layer, node-shell gate. |
 | `internal/` | The control plane and product layer: PKI, static pods, host-process supervision, etcd, upgrades, hardening. |
-| `renovate.json5` | Bump grouping and per-branch version fences (generated). |
-| `docs/` | The public documentation site (MkDocs Material). Published, not read in-repo. |
+| `renovate.json5` | Bump grouping and per-branch version fences. `make fences` generates the fences. |
+| `docs/` | The public documentation site (MkDocs Material). `make docs` builds it. |
 
 ## How the pieces fit
 
@@ -83,7 +88,7 @@ make verify-reproducible COMPONENT=runc
 build/versions.mk  ──┐
                      ├─→ per-component build containers ─→ staging/<os>-<arch>/bin/
 build/components/ ───┘                                            │
-build/images.txt  ─────→ docker pull @digest + save ─────→ staging/<os>-<arch>/images/
+build/images.txt  ─────→ crane, by digest ───────────────→ staging/<os>-<arch>/images/
                                                                   │
                                                                   ├─→ embedded-bins.zip
                                                                   │        │
@@ -96,9 +101,8 @@ central directory by scanning backwards from the end of the file. An ELF loader
 ignores trailing bytes. So `dist/stratum` is both a working executable and a
 working archive of its own payload. At runtime it opens itself and extracts
 `bin/` and `images/` under `/var/lib/stratum`. It skips extraction when size and
-mtime already match, because the payload holds about a third of a gigabyte of
-images. The images ship in the same archive, so there is no separate airgap
-bundle.
+mtime already match, because the images make the payload large. The images ship
+in the same archive, so there is no separate airgap bundle.
 
 ## Documentation
 

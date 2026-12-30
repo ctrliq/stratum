@@ -267,7 +267,9 @@ CLI surface, parsed from the cobra command tree in `pkg/cli/`, plus
 
 ## Publishing
 
-Where the built site is hosted is decided outside this repository. The site is
+Where the built site is hosted is decided outside this repository. When a final
+release is published, `.github/workflows/notify-docs.yml` sends the
+documentation repository its tag. The site is
 self-contained so that decision does not hold up the content: a host that needs
 a different generator loses the generator, not the writing — these are plain
 Markdown files. The `docs` target in the `Makefile` asserts the page count, so
