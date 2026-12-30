@@ -518,6 +518,7 @@ lint: lint-shell
 	# retries), tolerated like the network gates above.
 	tools/gen-fences.sh --check || [ $$? -eq 3 ]
 	tools/test-fences.sh
+	tools/test-check-containerd-pin.sh
 	tools/test-upstream-fetch.sh
 	tools/test-lint-shell.sh
 	tools/test-lint-licenses.sh

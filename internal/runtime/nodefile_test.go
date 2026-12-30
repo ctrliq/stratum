@@ -105,7 +105,7 @@ func TestEnsureConfigWritesConfigAndRecordAtomically(t *testing.T) {
 		version.BinDir, version.ContainerdConfig, version.ControlSocket, selinuxLabelled = oldBin, oldConfig, oldSocket, oldLabelled
 	})
 
-	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.3-default.toml"))
+	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.4-default.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}

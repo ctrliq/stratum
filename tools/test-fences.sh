@@ -136,7 +136,8 @@ CASES = [
     ("release-1.37", "cilium/cilium",            "1.21.0",   False),
     ("release-1.37", "k8s.io/kubernetes",        "v1.38.0",  False),
     ("main",         "containerd/containerd",    "2.3.6",    True),
-    ("main",         "containerd/containerd",    "2.4.0",    False),
+    ("main",         "containerd/containerd",    "2.4.4",    True),
+    ("main",         "containerd/containerd",    "2.5.0",    False),
     # containerd's matrix now lists 2.3 for Kubernetes 1.35 (ceiling <=2.3).
     ("release-1.35", "containerd/containerd",    "2.3.4",    True),
     ("release-1.35", "containerd/containerd",    "2.4.0",    False),
@@ -319,10 +320,24 @@ for branch, dep, want in UNSTABLE_CASES:
     else:
         print(f"test-fences: ok   {branch:13} {dep:24} ignoreUnstable={got}")
 
+# main must never be fenced behind the newest release branch: upgrading that
+# branch's nodes to a main build would move containerd backwards. Read from the
+# branch list, so it holds after the next branch is cut.
+minors = [l.strip() for l in open("build/branches.txt") if l.strip() and not l.startswith("#")]
+newest = "release-" + max(minors, key=lambda m: tuple(int(x) for x in m.split(".")))
+line = setting("allowedVersions", "", newest, "containerd/containerd").lstrip("<=")
+got, fence = allowed("main", "containerd/containerd", f"{line}.0")
+if not line or not got:
+    print(f"test-fences: FAIL main rejects containerd {line or '?'}.0, the line {newest} allows "
+          f"(main's fence: {fence})")
+    fail = 1
+else:
+    print(f"test-fences: ok   main allows containerd {line}, the line {newest} allows")
+
 if fail:
     print("test-fences: FAILED — the fences do not mean what they claim", file=sys.stderr)
     sys.exit(1)
 total = len(CASES) + len(ENABLED_CASES) + len(GROUP_CASES) + len(UPDATE_CASES) + len(AGE_CASES) \
-    + len(CURRENT_CASES) + len(UNSTABLE_CASES)
+    + len(CURRENT_CASES) + len(UNSTABLE_CASES) + 1
 print(f"test-fences: ok — {total} fence cases behave as documented")
 PY

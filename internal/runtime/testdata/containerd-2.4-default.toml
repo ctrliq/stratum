@@ -23,6 +23,7 @@ imports = ['/etc/containerd/conf.d/*.toml']
     image_pull_with_sync_fs = false
     stats_collect_period = 10
     use_local_image_pull = false
+    enforce_local_pull_destination_policy = true
 
     [plugins.'io.containerd.cri.v1.images'.pinned_images]
       sandbox = 'registry.k8s.io/pause:3.10.2'
@@ -48,14 +49,12 @@ imports = ['/etc/containerd/conf.d/*.toml']
     netns_mounts_under_state_dir = false
     enable_unprivileged_ports = true
     enable_unprivileged_icmp = true
-    enable_cdi = true
     cdi_spec_dirs = ['/etc/cdi', '/var/run/cdi']
     drain_exec_sync_io_timeout = '0s'
     ignore_deprecation_warnings = []
     stats_collect_period = ''
     stats_retention_period = ''
     enable_criu = true
-    enable_experimental_restore_via_create = false
 
     [plugins.'io.containerd.cri.v1.runtime'.containerd]
       default_runtime_name = 'runc'
@@ -76,6 +75,7 @@ imports = ['/etc/containerd/conf.d/*.toml']
           cni_max_conf_num = 0
           snapshotter = ''
           sandboxer = 'podsandbox'
+          disable_pause_image_pull = false
           io_type = ''
 
           [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
@@ -90,7 +90,6 @@ imports = ['/etc/containerd/conf.d/*.toml']
             SystemdCgroup = false
 
     [plugins.'io.containerd.cri.v1.runtime'.cni]
-      bin_dir = ''
       bin_dirs = ['/opt/cni/bin']
       conf_dir = '/etc/cni/net.d'
       max_conf_num = 1
@@ -130,8 +129,6 @@ imports = ['/etc/containerd/conf.d/*.toml']
   [plugins.'io.containerd.internal.v1.opt']
     path = '/opt/containerd'
 
-  [plugins.'io.containerd.internal.v1.tracing']
-
   [plugins.'io.containerd.metadata.v1.bolt']
     content_sharing_policy = 'shared'
     no_sync = false
@@ -146,7 +143,6 @@ imports = ['/etc/containerd/conf.d/*.toml']
     no_prometheus = false
 
   [plugins.'io.containerd.mount-handler.v1.erofs']
-
   [plugins.'io.containerd.nri.v1.nri']
     disable = false
     socket_path = '/var/run/nri/nri.sock'
@@ -232,8 +228,10 @@ imports = ['/etc/containerd/conf.d/*.toml']
     ovl_mount_options = []
     enable_fsverity = false
     set_immutable = false
+    fsync_on_commit = false
     default_size = ''
     dmverity_mode = ''
+    layer_content_caches = []
 
   [plugins.'io.containerd.snapshotter.v1.native']
     root_path = ''
@@ -248,8 +246,6 @@ imports = ['/etc/containerd/conf.d/*.toml']
   [plugins.'io.containerd.snapshotter.v1.zfs']
     root_path = ''
 
-  [plugins.'io.containerd.tracing.processor.v1.otlp']
-
   [plugins.'io.containerd.transfer.v1.local']
     max_concurrent_downloads = 3
     concurrent_layer_fetch_buffer = 0
@@ -257,6 +253,8 @@ imports = ['/etc/containerd/conf.d/*.toml']
     check_platform_supported = false
     config_path = ''
     max_concurrent_unpacks = 1
+    sync_fs = false
+    enforce_destination_policy = true
 
 [cgroup]
   path = ''

@@ -29,6 +29,12 @@ jobs:
             core.notice('An upstream release for a tracked branch lands within 7 days — ' +
                         'expect bump PRs and assign a release captain.');
 
+  containerd-pin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tools/check-containerd-pin.sh
+
   cves:
     runs-on: ubuntu-latest
     steps:

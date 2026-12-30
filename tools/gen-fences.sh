@@ -129,6 +129,18 @@ def run():
              matchPackageNames=["cilium/cilium", "quay.io/cilium/**"],
              allowedVersions=f"<={cil}")
 
+    # main shares the newest release branch's containerd ceiling. A release branch
+    # is cut with main's pins, and a node upgraded from a release to a main build
+    # must not move containerd backwards. runc is not fenced on main.
+    newest = max(supported_minors(), key=ver)
+    rules.append({
+        "description": "containerd on main — source: the newest release branch's ceiling "
+                       f"(release-{newest})",
+        "matchBaseBranches": ["main"],
+        "matchPackageNames": ["containerd/containerd"],
+        "allowedVersions": f"<={containerd_ceiling(newest)}",
+    })
+
     # kube-vip publishes no Kubernetes support matrix, so there is nothing to
     # derive. Saying so in the config beats inventing a ceiling.
     rules.append({

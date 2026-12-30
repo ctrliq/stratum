@@ -69,17 +69,17 @@ func TestSandboxImageRewrite(t *testing.T) {
 }
 
 // containerdDefault is `containerd config default` from the containerd the
-// payload ships (2.3.6+stratum, config version 4), captured verbatim. The
+// payload ships (2.4.4+stratum, config version 4), captured verbatim. The
 // earlier sandbox-image regex slipped past the hand-written spellings above: they
 // tested the regex against what the author expected containerd to print, not
 // what it printed. Regenerate it on a containerd bump:
 //
 //	docker run --rm --platform linux/arm64 -v "$PWD/staging/linux-arm64/bin:/b:ro" \
 //	  rockylinux/rockylinux:10 /b/containerd config default \
-//	  > internal/runtime/testdata/containerd-2.3-default.toml
+//	  > internal/runtime/testdata/containerd-2.4-default.toml
 func containerdDefault(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "containerd-2.3-default.toml"))
+	b, err := os.ReadFile(filepath.Join("testdata", "containerd-2.4-default.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestEnsureConfigPinsThePayloadPauseImage(t *testing.T) {
 		version.BinDir, version.ContainerdConfig, version.ControlSocket, SandboxImage = oldBin, oldConfig, oldSocket, oldImage
 	})
 
-	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.3-default.toml"))
+	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.4-default.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestEnsureConfigHealsAnExistingUpstreamSandbox(t *testing.T) {
 	if err := os.WriteFile(version.ContainerdConfig, []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.3-default.toml"))
+	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.4-default.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,7 +732,7 @@ func TestEnsureConfigFollowsTheNodesLabelling(t *testing.T) {
 	t.Cleanup(func() {
 		version.BinDir, version.ContainerdConfig, version.ControlSocket, selinuxLabelled = oldBin, oldConfig, oldSocket, oldLabelled
 	})
-	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.3-default.toml"))
+	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.4-default.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +777,7 @@ func TestEnsureConfigRecordsWhenConfinementBegan(t *testing.T) {
 	t.Cleanup(func() {
 		version.BinDir, version.ContainerdConfig, version.ControlSocket, selinuxLabelled = oldBin, oldConfig, oldSocket, oldLabelled
 	})
-	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.3-default.toml"))
+	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.4-default.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1024,7 +1024,7 @@ func nodeConfigsFixture(t *testing.T) string {
 	version.K8sConfDir = filepath.Join(dir, "kubelet")
 	version.PKIDir = joinedPKIDir(t)
 	SandboxImage = want
-	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.3-default.toml"))
+	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.4-default.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1509,7 +1509,7 @@ func TestEnsureConfigReportsTheChangeWhenTheSyncFails(t *testing.T) {
 	t.Cleanup(func() {
 		version.BinDir, version.ContainerdConfig, version.ControlSocket, SandboxImage = oldBin, oldConfig, oldSocket, oldImage
 	})
-	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.3-default.toml"))
+	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.4-default.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
