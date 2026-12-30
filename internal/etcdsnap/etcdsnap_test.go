@@ -928,11 +928,13 @@ func TestSaveConfig_TakesTheWriterTheWriteTierHandsIt(t *testing.T) {
 // "etcd restored from ..." line reach it, including etcdutl's child output,
 // never os.Stdout. The fake-effects
 // node stands in for the control plane, exactly as the fence and rollback
-// tests drive it. RestoreLocalSeed, the entry point internal/mcp calls, takes
-// the writer first by the same convention — a compile-level pin, because a
+// tests drive it. RestoreLocalSeed and RestoreLocalSeedContext, the entry
+// points pkg/cli and internal/mcp call, take the writer first by the same
+// convention — a compile-level pin, because a
 // run built from its production effects would stop this node's control plane.
 func TestRestore_RunsOnTheWriterItIsHanded(t *testing.T) {
 	var _ func(io.Writer, string) error = RestoreLocalSeed
+	var _ func(context.Context, io.Writer, string) error = RestoreLocalSeedContext
 
 	n := newFakeNode(t)
 	if err := os.WriteFile(n.fx.etcdutlPath, []byte("#!/bin/sh\nprintf 'restore child progress\\n'\n"), 0o755); err != nil {

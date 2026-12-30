@@ -2,6 +2,7 @@ package k8sutil
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -37,6 +38,11 @@ const (
 	NodeClientPendingTokenLookup      = "token-lookup"
 )
 
+// NodeClientClaimName is the kube-system ConfigMap that reserves nodeName.
+func NodeClientClaimName(nodeName string) string {
+	return fmt.Sprintf("stratum-node-client-claim-%x", sha256.Sum256([]byte(nodeName)))
+}
+
 // ErrNoKubeletClientCert is returned until TLS bootstrap issues the kubelet its certificate.
 var ErrNoKubeletClientCert = errors.New("the kubelet has no client certificate yet: TLS bootstrap has not finished")
 
@@ -69,7 +75,7 @@ const (
 	BootstrapCSRFailed   = "failed"
 )
 
-// Reason is the operator's pending reason, or the message of a denial or failure.
+// Reason is the pending annotation, which the request's creator can also set, or the message of a denial or failure.
 type BootstrapCSR struct {
 	Name     string
 	Created  time.Time
