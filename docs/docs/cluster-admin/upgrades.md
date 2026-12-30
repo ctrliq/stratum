@@ -20,6 +20,12 @@ nodes. Flags, refusals, timings and the objects an upgrade creates are listed in
   skips a minor version, downgrades any node, or changes the major version. It
   also refuses when the control plane would lose etcd quorum. See
   [Preflight refusals](../appendices/upgrade-reference.md#preflight-refusals).
+- A one-node upgrade refuses a Kubernetes version older than the node's, patch
+  versions included. It does not refuse a skipped minor version, so check that
+  yourself. To go back after an upgrade, [roll back the node](#roll-back-a-node).
+  An upgrade binary from before this check does not refuse when you run it
+  directly. See
+  [Single-node refusals](../appendices/upgrade-reference.md#single-node-refusals).
 - A control plane takes an etcd snapshot before it changes anything, as
   `/var/backups/etcd/pre-upgrade-<stamp>.db`. Keep it until the upgrade is
   done; see [Snapshot & Restore](snapshot-restore.md#where-snapshots-go).
@@ -495,6 +501,8 @@ when it cannot confirm the member count. For an HA cluster, use
 | `stratum upgrade: <operation> is already running on this node (pid <pid> holds <lock file>); nothing was changed` | Another upgrade, rollback or other node maintenance is running. Wait for it to finish, then retry. `--dry-run` is never refused this way. |
 | `--target takes the bare Kubernetes version: use --target <version>, not "<target>" …` | Pass the version the message names. |
 | `--target <t> does not match the upgrade binary <path>, which installs Kubernetes <v> — wrong artifact staged?` | Stage the binary for `<t>`, or pass `--target <v>`. |
+| `downgrade not allowed (target <t> < this node <v>); nothing was upgraded. …` | The upgrade binary installs an older Kubernetes version than the node runs. Stage a binary for `<v>` or newer. To undo the last upgrade, see [Roll back a node](#roll-back-a-node). |
+| `cannot tell which Kubernetes version the upgrade binary <path> installs: …; nothing was upgraded` | The installed `stratum` could not read a version from `<path> version --components`. Run that command to see what it prints. `kubernetes unknown` means the binary was built without its version stamps, so use a release binary. Otherwise, check that the file is a complete `stratum` binary for this node's architecture, then retry. |
 | `the upgrade binary at <path> on this node is not the one the cluster upgrade is rolling out …` | Stage the same build at that path on every node, then re-run. |
 | `containerd <installed version> is installed but the runtime serving /run/stratum/containerd/containerd.sock reports <running version> — …` | A containerd the supervisor did not start holds the socket. Remove it as described in [A containerd Stratum did not start](../runtime/index.md#a-containerd-stratum-did-not-start), then run the upgrade again. |
 | `kubelet <installed> is installed but node <name> reports kubelet <running>` | The kubelet did not come back on the new version. Check its log, `/var/lib/stratum/log/kubelet.log`. |
