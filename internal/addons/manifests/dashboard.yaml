@@ -52,6 +52,8 @@ spec:
         app.kubernetes.io/name: stratum-dashboard
     spec:
       serviceAccountName: stratum-dashboard
+      nodeSelector:
+        kubernetes.io/os: linux
       enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
