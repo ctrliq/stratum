@@ -7,7 +7,8 @@
 // legacy-handoff check, comps' liveness probes and staticpod's process
 // scanners all walk through Walk and decide identity through these
 // predicates, so a change to how a process is recognized happens in one
-// place.
+// place. The predicates read what a process says of itself; whether it can be
+// Stratum's at all, or is a pod's or a user's look-alike, is owner.go's.
 //
 // This is a leaf package: it imports version's path constants and nothing
 // else from the tree, so any package may import it without a cycle.
@@ -269,7 +270,8 @@ func IsRuntimeShim(p Process) bool {
 // basename alone, whatever path it runs from. This is the static-pod
 // scanners' deliberately loose rule: the component runs as a container image's
 // entrypoint with no staged host path, and a distro-owned same-named binary is
-// still that component running on this node. A different basename is not.
+// still that component running on this node. A different basename is not. Any
+// process can choose its argv[0], so a caller also asks IsStaticPodComponent.
 func HasArgv0Basename(component string, p Process) bool {
 	return len(p.Argv) > 0 && filepath.Base(p.Argv[0]) == component
 }

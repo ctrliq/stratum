@@ -452,8 +452,8 @@ func Running(name string) (bool, error) {
 	return !gone, err
 }
 
-// processGone reports that no process on this node has the component as its
-// argv[0]. Port-closed alone is "shutdown begun", not "process reaped" — and
+// processGone reports that no process on this node runs the component.
+// Port-closed alone is "shutdown begun", not "process reaped" — and
 // the etcd-restore caller renames the data dir the moment Stop returns, which
 // must never happen under a still-live etcd. /proc is the cheapest authority
 // that does not need a CRI client. An unreadable process table is unknown, not
@@ -465,15 +465,26 @@ func processGone(name string) (bool, error) {
 
 // PIDs lists the processes on this node running the component: procid's walk
 // with the static-pod scanners' deliberately loose argv[0]-basename rule, so
-// an image's entrypoint with no staged host path is still found. An unreadable
-// process table is unknown, not proof that the process is gone.
-func PIDs(name string) ([]int, error) {
+// an image's entrypoint with no staged host path is still found, less the
+// look-alikes procid.IsStaticPodComponent rules out. An unreadable process
+// table is unknown, not proof that the process is gone.
+func PIDs(name string) ([]int, error) { return pidsIn("/proc", name) }
+
+// staticPodComponent is procid.IsStaticPodComponent, indirected so a test can
+// stand a process of its own in for a component without being root.
+var staticPodComponent = procid.IsStaticPodComponent
+
+func pidsIn(procRoot, name string) ([]int, error) {
 	var pids []int
-	err := procid.Walk("/proc", func(p procid.Process) (bool, error) {
-		if procid.HasArgv0Basename(name, p) {
+	err := procid.Walk(procRoot, func(p procid.Process) (bool, error) {
+		if !procid.HasArgv0Basename(name, p) {
+			return true, nil
+		}
+		ours, err := staticPodComponent(procRoot, p.PID)
+		if ours {
 			pids = append(pids, p.PID)
 		}
-		return true, nil
+		return err == nil, err
 	})
 	if err != nil {
 		return nil, err

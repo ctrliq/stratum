@@ -680,6 +680,7 @@ func TestWaitReplacedTellsProcessesByStartTime(t *testing.T) {
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		t.Skip("needs /proc")
 	}
+	ownComponent(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -731,6 +732,7 @@ func TestWaitReplacedCountsTheMarksTickAsBefore(t *testing.T) {
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		t.Skip("needs /proc")
 	}
+	ownComponent(t)
 	start, alive, err := StartTicks(os.Getpid())
 	if err != nil || !alive {
 		t.Fatalf("StartTicks(self) = %d, %v, %v", start, alive, err)

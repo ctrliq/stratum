@@ -201,7 +201,7 @@ func TestUninstallStratumPredicateAgreesWithUpDetection(t *testing.T) {
 }
 
 // seedProc creates one fake /proc entry for the fixture root: a directory
-// named pid with a cmdline file built from args.
+// named pid with a cmdline file built from args, for a root process on the node.
 func seedProc(t *testing.T, root, pid string, args ...string) {
 	t.Helper()
 	dir := filepath.Join(root, pid)
@@ -211,6 +211,7 @@ func seedProc(t *testing.T, root, pid string, args ...string) {
 	if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(strings.Join(args, "\x00")+"\x00"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	seedOwner(t, root, pid, "0", pid)
 }
 
 // TestProcessPIDsWalksTheFixtureRoot: the /proc walk and the per-unit
