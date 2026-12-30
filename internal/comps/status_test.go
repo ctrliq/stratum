@@ -62,6 +62,55 @@ func TestStatusIsOneSnapshotAndReportsWhenItCannotBeRead(t *testing.T) {
 	}
 }
 
+// TestIsStopped: only a component the supervisor was asked to stop, and that is
+// down, is stopped. A rollback leans on this to tell that from a crash.
+func TestIsStopped(t *testing.T) {
+	dir, err := os.MkdirTemp("", "stopped-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "control.sock")
+	old := version.ControlSocket
+	version.ControlSocket = socket
+	t.Cleanup(func() { version.ControlSocket = old })
+
+	if stopped, err := IsStopped("kubelet"); err == nil || stopped {
+		t.Errorf("with no supervisor to ask: IsStopped = %v, %v; want an error", stopped, err)
+	}
+
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	procs := make(chan supervisor.ProcStatus, 1)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = bufio.NewReader(conn).ReadBytes('\n')
+			_ = json.NewEncoder(conn).Encode(map[string]any{"ok": true, "procs": []supervisor.ProcStatus{<-procs}})
+			conn.Close()
+		}
+	}()
+	for name, tc := range map[string]struct {
+		running, wanted, want bool
+	}{
+		"running":               {running: true, wanted: true},
+		"crashed or not yet up": {wanted: true},
+		"stop asked, still up":  {running: true},
+		"stopped on request":    {want: true},
+	} {
+		procs <- supervisor.ProcStatus{Name: "kubelet", Running: tc.running, Wanted: tc.wanted}
+		if got, err := IsStopped("kubelet"); err != nil || got != tc.want {
+			t.Errorf("%s: IsStopped = %v, %v; want %v", name, got, err, tc.want)
+		}
+	}
+}
+
 // TestIsActiveRefusesAForeignSocketOwner pins that a component with a pid
 // whose socket another process serves is not active, so a health gate that asks
 // IsActive does not pass on it.

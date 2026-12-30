@@ -60,7 +60,7 @@ Before, only `--cluster` refused. With `--from`, the installed `stratum` checks
 the version the upgrade binary installs before it hands off, so it also refuses
 an older binary that lacks the check. Such a binary can still downgrade a node
 when you run it directly, or when the installed `stratum` lacks the check too.
-`stratum rollback` is unchanged. See
+The check does not apply to `stratum rollback`. See
 [Single-node refusals](../appendices/upgrade-reference.md#single-node-refusals).
 
 A worker that is reinstalled and joins again while its old Node is still
