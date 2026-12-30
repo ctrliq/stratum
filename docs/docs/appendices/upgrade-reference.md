@@ -54,8 +54,32 @@ every node converges on the target. The downgrade check compares it with the
 | `control-plane has no margin: …` | a control plane is NotReady, and draining another would leave etcd without quorum. Three control planes with one NotReady are refused. Bring the NotReady one back, or upgrade it on its own with `stratum upgrade --from`, then retry |
 | `node <node> has an unfinished upgrade to <v> …` | a node's interrupted upgrade went to a different version. Finish it with that `--target`, or run `stratum rollback` on that node |
 
-A single node also refuses a `--target` its binary does not install:
-`--target <t> does not match the upgrade binary <path>, which installs Kubernetes <v> — wrong artifact staged?`.
+### Single-node refusals
+
+`stratum upgrade` without `--cluster` makes these version checks before it
+upgrades anything. `--dry-run` and `--check` make them too. Each refusal exits
+`1`.
+
+| Refusal | Cause |
+|---|---|
+| `--target <t> does not match the upgrade binary <path>, which installs Kubernetes <v> — wrong artifact staged?` | the binary does not install the `--target` version |
+| `downgrade not allowed (target <t> < this node <v>); nothing was upgraded. …` | the upgrade binary installs an older Kubernetes version than the node's kubelet, patch versions included |
+| `cannot tell which Kubernetes version the upgrade binary <path> installs: …; nothing was upgraded` | the installed `stratum` ran `<path> version --components` before handing off, and got no `MAJOR.MINOR.PATCH` Kubernetes version |
+
+The downgrade check has these limits:
+
+- It runs in the installed `stratum` before the handoff, and in the upgrade
+  binary. If neither has the check, the node is downgraded. The same happens when
+  you run an upgrade binary without the check directly.
+- It compares Kubernetes versions only. An older Stratum build of the same
+  Kubernetes version is installed.
+- If the node's kubelet version cannot be read, an upgrade goes ahead without the
+  check. `--check` exits `1` instead.
+- A single node does not check for a skipped minor version or a newer major
+  version.
+
+`stratum rollback` restores the previous version from backups, so the check does
+not apply to it.
 
 ## Exit codes of `--check`
 
@@ -67,7 +91,7 @@ runs the upgrade binary's version and build. It changes nothing.
 | `0` | the node already runs this version and build | leaves the node alone |
 | `10` | the node needs the upgrade | upgrades it |
 | `11` | the node refuses the upgrade: see [SELinux prerequisites](#selinux-prerequisites) and [AppArmor prerequisite](#apparmor-prerequisite) | refuses to start, before any node is drained |
-| `1` | it cannot tell, for example while another upgrade or rollback runs on the node | stops at that node without draining it |
+| `1` | the upgrade binary installs an older Kubernetes version than the node runs, or the command failed or cannot tell, for example while another upgrade or rollback runs on the node | stops at that node without draining it |
 
 ## Plan states
 
@@ -962,9 +986,10 @@ certificate only for a node name no other node holds. Every upgraded controller
 empties the binding when it starts, whether or not it runs an operator.
 
 During the upgrade, mint join tokens on an upgraded controller, and join new
-workers once the operator's leader is upgraded. Until then a worker's
-certificate request stays pending. Approve it by hand as
-[Installation](../installation/index.md) describes.
+workers once an upgraded control plane runs the operator. Until then a worker's
+certificate request stays pending.
+[Check the request](../installation/index.md#check-a-request-before-you-approve-it),
+then approve it by hand with `stratum kubectl certificate approve <csr>`.
 
 #### Rolling back node certificate approval
 

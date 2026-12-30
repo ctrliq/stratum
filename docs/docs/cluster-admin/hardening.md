@@ -340,7 +340,8 @@ group, for example `-subj "/CN=bob/O=ops-viewers"`. Do not use the group
 checks anything, and no binding can take it away.
 
 Copy `alice.csr` to a control plane. There, submit the request with a
-lifetime, check its subject, approve it, and save the certificate:
+lifetime, check the request and its subject, approve the request, and save the
+certificate:
 
 ```console
 # /usr/local/bin/stratum kubectl apply -f - <<EOF
@@ -355,14 +356,18 @@ spec:
   usages: ["client auth"]
 EOF
 
-# /usr/local/bin/stratum kubectl get csr alice -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -subject
+# /usr/local/bin/stratum kubectl get csr alice -o jsonpath='{.spec.request}' | base64 -d > request.pem
+
+# openssl req -in request.pem | cmp - request.pem && openssl req -in request.pem -noout -subject
 
 # /usr/local/bin/stratum kubectl certificate approve alice
 
 # /usr/local/bin/stratum kubectl get csr alice -o jsonpath='{.status.certificate}' | base64 -d > alice.crt
 ```
 
-Deny a request whose subject you do not expect:
+If the `cmp` command line prints anything other than a subject, or no subject,
+do not approve the request. Deny it, and deny a request whose subject you do not
+expect:
 `stratum kubectl certificate deny alice`.
 
 `expirationSeconds` sets the certificate's lifetime, here one day. Always set
