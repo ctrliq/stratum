@@ -265,10 +265,11 @@ when it next starts. `upgrade --check` reports the same refusal as exit code
 A change of the operator's leader no longer deletes a manifest stack you added
 on only some control planes. Before, a new leader without the files deleted the
 stack's objects, PersistentVolumeClaims and their data included. Now only a
-control plane that applied the stack deletes it. If that control plane has left
-the cluster, the objects stay, and the leader logs them so you can delete them
-by hand. On any cluster, the operator now also keeps an object whose
-`stratum.ciq.com/stack` label names another stack; if no stack records it, delete
+control plane that applied the stack deletes it. If that control plane is gone
+for good, the objects stay. Once you delete its Node, the leader logs them so
+you can delete them by hand. On any cluster, the operator now also keeps an
+object whose `stratum.ciq.com/stack` label names another stack, and an object of
+a stack you added that no longer has the label; if no stack records it, delete
 it by hand. A control plane reinstalled under the same name still needs its
 stacks put back before it rejoins.
 

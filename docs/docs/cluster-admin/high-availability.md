@@ -390,6 +390,16 @@ member on the node you run it on.
     # /usr/local/bin/stratum etcdctl member remove <ID>
     ```
 
+3. Once the controller is shut down, delete its Node:
+
+    ```console
+    # /usr/local/bin/stratum kubectl delete node <node>
+    ```
+
+    Until you do, the operator counts it as a control plane and does not log
+    the [manifest stack objects](index.md#manifests-in-an-ha-cluster) that only
+    it recorded.
+
 !!! warning "A destroyed member that is not removed costs you quorum"
     etcd counts a destroyed node toward quorum until you remove its member.
     Three members, with one destroyed and not removed, tolerate no further
