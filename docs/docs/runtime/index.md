@@ -475,6 +475,9 @@ Then restart containerd:
 ```
 
 Delete the file and restart containerd again once the registry is fixed.
+`stratum rollback` leaves the file on the node. An earlier containerd ignores
+the setting, but a later upgrade would turn blocking off again, so delete the
+file by hand if you no longer need it.
 
 If your own containerd drop-in sets `use_local_image_pull = true`, or an option
 that makes containerd fall back to it, set

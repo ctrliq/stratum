@@ -745,6 +745,32 @@ images are imported but become exempt only when the kubelet next starts, so
 restart Stratum there as you would after staging an archive at any other time.
 The import step is given 45 minutes on each node.
 
+### Registries that containerd can block
+
+This applies when you upgrade from a build whose containerd is older than 2.3.9,
+or is a 2.4 release older than 2.4.4. `stratum version --components` prints a
+build's containerd version. The new containerd limits where a registry can send
+it during a pull, so some pulls that work today can fail after the upgrade, with
+`destination policy:` in the containerd log. Ordinary public and private
+registries and mirrors are not affected.
+
+Before you upgrade, check whether any registry or mirror your nodes pull from:
+
+- uses `https://` but returns `http://` redirect or token URLs
+- is on a public address but keeps its token server or blob storage on a private
+  one, including a dual-stack registry that mixes public IPv6 and private IPv4
+- is on one kind of non-public address and sends containerd to another, such as
+  from `10.0.0.0/8` to `100.64.0.0/10`
+- is reached through `HTTPS_PROXY` while its token server or storage is private
+  and listed in `NO_PROXY`
+- serves images whose manifests list layer URLs on another server that are not
+  `https://` on a public address
+
+Fix those registries first.
+[Pulls that containerd blocks](../runtime/index.md#pulls-that-containerd-blocks)
+gives the fix for each, and a temporary setting for a registry you cannot fix in
+time.
+
 ### SELinux confinement
 
 This applies when you upgrade a cluster on Rocky Linux, RHEL or RLC from a
