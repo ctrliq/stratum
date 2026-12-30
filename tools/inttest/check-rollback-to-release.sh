@@ -20,6 +20,12 @@
 # the objects only this build declares, the settings ConfigMap, the network
 # policies and the user roles, must be pruned.
 #
+# It also stages a bundled stack directory the release does not know,
+# runtime-classes, from spec.runtimeClasses, which the config gets only after
+# the release started. The rollback is refused while the config sets the key,
+# then, with the key removed, must remove the directory itself; the release's
+# operator must then apply again and prune the RuntimeClass.
+#
 # previous= is the release check-upgrade-from-release.sh upgrades from: one on
 # another Kubernetes patch than this build, so the upgrade is one, and leaves
 # the backup set the rollback restores. Move the two forward together.
@@ -103,6 +109,23 @@ if [[ -e $SETTINGS_FILE ]]; then
   done_testing; exit 1
 fi
 
+# A bundled stack directory the release does not stage: the release must not
+# know it, or the rollback has no new directory to remove.
+RC_DIR=$STACKS/runtime-classes
+CONFIG=/etc/stratum/config.yaml
+if grep -qaF 'runtime-classes/runtime-classes.yaml' "$PREVIOUS"; then
+  fail "$PREV_VERSION stages runtime-classes: pick a bundled stack it lacks for this check"
+  done_testing; exit 1
+fi
+if [[ -e $CONFIG ]]; then
+  fail "$CONFIG already exists: this check writes its own"
+  done_testing; exit 1
+fi
+# The release started without a config and does not read it again; this
+# build's start after the upgrade does.
+mkdir -p /etc/stratum
+printf 'spec:\n  runtimeClasses: [inttest-rc]\n' >"$CONFIG"
+
 # --- the upgrade, from the installed release ---------------------------------
 rc=0
 out=$(timeout 900 "$STRATUM" upgrade --from "$NEW" --soak 10 2>&1) || rc=$?
@@ -123,14 +146,33 @@ wait_for "the viewer role" 300 sh -c "$K get clusterrole stratum:viewer"
 wait_for "the settings ConfigMap" 300 sh -c "$K -n kube-system get configmap stratum-network-policy"
 wait_for "the CoreDNS policy" 600 sh -c "$K -n kube-system get $CNP stratum-coredns"
 pass "this build's operator applied the settings and the base services' policies"
+wait_for "this build to stage the RuntimeClasses" 120 test -s "$RC_DIR/runtime-classes.yaml"
+wait_for "the inttest-rc RuntimeClass" 300 sh -c "$K get runtimeclass inttest-rc"
+pass "this build stages $RC_DIR and its operator published RuntimeClass inttest-rc"
 
 # --- the rollback --------------------------------------------------------------
+# The release does not read spec.runtimeClasses, so it is refused first.
+if out=$("$STRATUM" rollback --soak 5 2>&1); then
+  fail "stratum rollback was not refused while $CONFIG sets spec.runtimeClasses"
+  done_testing; exit 1
+fi
+assert_contains "the refusal names the key" "spec.runtimeClasses" "$out"
+assert_contains "the refusal changed nothing" "nothing was changed" "$out"
+assert_eq "the refused rollback kept this build installed" "$(sha "$NEW")" "$(sha "$STRATUM")"
+rm -f "$CONFIG"
+
 if ! out=$("$STRATUM" rollback --soak 5 2>&1); then
   printf '%s\n' "$out" | tail -30 >&2
   fail "stratum rollback failed"
   done_testing; exit 1
 fi
 assert_eq "the rollback restored the release's stratum binary" "$(sha "$PREVIOUS")" "$(sha "$STRATUM")"
+assert_contains "the rollback says it removed the new stack directory" "removed $RC_DIR" "$out"
+if [[ -e $RC_DIR ]]; then
+  fail "$RC_DIR is still there after the rollback: $PREV_VERSION's operator digests it and applies nothing"
+else
+  pass "the rollback removed $RC_DIR, which $PREV_VERSION does not stage"
+fi
 if kill -0 "$STRATUM_PID" 2>/dev/null && cmp -s "/proc/$STRATUM_PID/exe" "$STRATUM"; then
   pass "the supervisor (pid $STRATUM_PID) runs the restored release"
 else
@@ -177,6 +219,11 @@ if wait_for "the viewer role is pruned" 300 gone clusterrole stratum:viewer; the
   pass "after the rollback, $PREV_VERSION's operator prunes the user roles"
 else
   fail "ClusterRole stratum:viewer is still there: $PREV_VERSION's operator is not pruning"
+fi
+if wait_for "the inttest-rc RuntimeClass is pruned" 300 gone runtimeclass inttest-rc; then
+  pass "after the rollback, $PREV_VERSION's operator prunes the RuntimeClasses"
+else
+  fail "RuntimeClass inttest-rc is still there: $PREV_VERSION's operator is not pruning"
 fi
 
 done_testing
