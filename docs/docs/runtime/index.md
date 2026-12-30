@@ -433,7 +433,7 @@ These setups are blocked:
 | A registry on a public address whose token server or blob storage is on a private one | Serve them from public addresses, or give the registry a private address |
 | A dual-stack registry that answers on a public IPv6 address and sends containerd on to a private IPv4 one | Use one kind of address for all of them |
 | A private registry that sends containerd to another kind of non-public address, such as carrier-grade NAT (`100.64.0.0/10`), loopback, link-local or a cloud metadata address | Move the token server or storage to a private or public address |
-| A registry reached through `HTTPS_PROXY` whose token server or storage is private and listed in `NO_PROXY` | Reach the registry directly too, by adding it to `NO_PROXY` |
+| A registry reached through `HTTPS_PROXY` whose token server or storage is private and listed in `NO_PROXY` | If the registry is on the same kind of private address, add it to `NO_PROXY` too. If it is on a public address, use the fix for a public registry above |
 
 The pull fails, and `/var/lib/stratum/log/containerd.log` on the node names the
 blocked URL or address and the reason, `scheme not permitted` or `class not
@@ -462,8 +462,10 @@ Then restart containerd:
 ```
 
 !!! warning "This turns off a security fix for every registry"
-    The policy fixes CVE-2026-53490, where an untrusted registry could make
-    containerd send requests to internal addresses. Delete the file and restart
+    The policy fixes CVE-2026-53490. Without it, an untrusted registry can make
+    containerd send requests to internal addresses, and can receive a token that
+    one of them returns. This applies to every image the node pulls, not only
+    those from the registry you are fixing. Delete the file and restart
     containerd again once the registry is fixed.
 
 If your own containerd drop-in sets `use_local_image_pull = true`, or an option
