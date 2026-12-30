@@ -96,6 +96,8 @@ var (
 	unitActive        = comps.IsActiveContext
 	unitExists        = comps.UnitExists
 	restartUnit       = comps.Restart
+	stopUnit          = comps.StopAndWait
+	unitStopped       = comps.IsStopped
 	reloadUnit        = comps.Reload
 	// stampNode is how an upgraded controller re-asserts its version
 	// annotations. The supervisor's own kubelet-start hook cannot be relied on
@@ -162,12 +164,22 @@ var (
 	componentPIDs        = staticpod.PIDs
 	restartStaticPod     = staticpod.Restart
 	bootClock            = staticpod.Now
+	stopStaticContainers = stopOwnStaticContainers
 	waitComponentReplace = staticpod.WaitReplaced
 	refreshCerts         = refreshControlPlaneCerts
 	writeKubeVipConfig   = kubeconfig.WriteKubeVip
 	writeSchedulerConfig = kubeconfig.RefreshScheduler
 	soak                 = time.Sleep
 )
+
+// stopOwnStaticContainers is StopStaticContainers for this node's static pods.
+func stopOwnStaticContainers(ctx context.Context, names []string) error {
+	node, err := nodestate.RegisteredNodeName()
+	if err != nil {
+		return err
+	}
+	return kuberuntime.StopStaticContainers(ctx, node, names)
+}
 
 // rollbackGateWindow bounds how long a rollback's node gate waits for the host
 // processes it restarted to report active. A var so tests can shorten it.
@@ -197,17 +209,18 @@ var (
 // runningSupervisorArgv reads the supervisor's argv and working directory from
 // /proc.
 func runningSupervisorArgv() ([]string, string, error) {
-	cur, err := runningSupervisor()
+	pid, err := supervisorPID()
 	if err != nil {
 		return nil, "", err
 	}
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", cur.PID))
+	// %v: a process that has gone is not a missing socket to a dry run.
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("read the supervisor's command line: %v", err)
 	}
-	cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", cur.PID))
+	cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid))
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("read the supervisor's working directory: %v", err)
 	}
 	return strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00"), cwd, nil
 }
@@ -355,35 +368,59 @@ func configFlag(argv []string) (path string, given bool) {
 // nothing to stand on while one is down. Rollback needs only the supervisor:
 // a host process crash-looping on an interrupted upgrade's binaries is the
 // state it exists to recover, so the refusal says so.
-func ensureNodeUp(cmd string) error {
+func ensureNodeUp(cmd string, excused ...string) error {
 	if err := ensureSupervisor(cmd); err != nil {
 		return err
 	}
 	for _, u := range hostProcs {
-		if !unitActive(context.Background(), u) {
-			return fmt.Errorf("stratum %s: %s is not active; if `stratum up` is still bootstrapping, wait for it to finish and retry%s; nothing was changed",
-				cmd, u, rollbackHint())
+		if !slices.Contains(excused, u) && !unitActive(context.Background(), u) {
+			return fmt.Errorf("stratum %s: %s is not active; %s; nothing was changed", cmd, u, rollbackHint(u))
 		}
 	}
 	return nil
 }
 
-// rollbackHint offers rollback only when it can recover this node: an
-// interrupted upgrade whose set restores a host binary, the one condition
-// under which RollbackNode relaxes its guard. Without an interrupted upgrade, a
-// unit that is down is most likely a node still starting, and a rollback there
-// would restore the upgrade before the last good one; with one whose set
-// restores no host binary, the rollback would refuse on the same down unit.
-func rollbackHint() string {
+// stoppedKubeletRecord marks that a rollback has kubelet stopped. It is under
+// the run directory, so a reboot, which starts kubelet again, clears it.
+func stoppedKubeletRecord() string { return filepath.Join(version.RunDir, "rollback-stopped-kubelet") }
+
+func clearStoppedKubeletRecord(w io.Writer) {
+	if err := os.Remove(stoppedKubeletRecord()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(w, "  WARN: could not remove %s: %v\n", stoppedKubeletRecord(), err)
+	}
+}
+
+// kubeletStoppedByRollback reports whether kubelet is down because a rollback
+// that never finished stopped it: that rollback's record, and a supervisor that
+// holds kubelet stopped on request.
+func kubeletStoppedByRollback() bool {
+	if _, err := os.Stat(stoppedKubeletRecord()); err != nil {
+		return false
+	}
+	stopped, err := unitStopped("kubelet")
+	return err == nil && stopped
+}
+
+// rollbackHint says what to do about a host process that is down. A kubelet
+// that an unfinished rollback stopped stays down until a rollback finishes, so
+// that is the whole advice. Otherwise the node may still be starting, and
+// rollback is offered only for an interrupted upgrade whose set restores a host
+// binary: with no interrupted upgrade it would restore the upgrade before the
+// last good one, and with no host binary it would refuse on the same down unit.
+func rollbackHint(unit string) string {
+	if unit == "kubelet" && kubeletStoppedByRollback() {
+		return "a rollback that did not finish stopped it: run `stratum rollback` again to finish it"
+	}
+	const wait = "if `stratum up` is still bootstrapping, wait for it to finish and retry"
 	m, err := readUpgradeMarker()
 	if err != nil || m == nil {
-		return ""
+		return wait
 	}
 	sets, err := scanBackupSets()
 	if err != nil || !hasHostBackup(sets[m.TS]) {
-		return ""
+		return wait
 	}
-	return fmt.Sprintf("; if it is crash-looping after the interrupted upgrade to %s, `stratum rollback` restores the version before it", m.Target)
+	return wait + fmt.Sprintf("; if it is crash-looping after the interrupted upgrade to %s, `stratum rollback` restores the version before it", m.Target)
 }
 
 // hostProcs are the supervised host processes whose binaries the upgrade
@@ -500,6 +537,9 @@ func hostReloadResult(w io.Writer, err error) error {
 // has to notice the manifest change and recreate the pod from an image that
 // is already imported, so minutes — not tens of minutes — is the budget.
 const componentGateTimeout = 3 * time.Minute
+
+// kubeletStopTimeout is how long a rollback waits for kubelet to exit.
+const kubeletStopTimeout = time.Minute
 
 // manifestBakDir is where the pre-upgrade manifests are backed up. It must
 // live OUTSIDE the kubelet staticPodPath (staticpod.Dir): kubelet parses
@@ -1321,6 +1361,103 @@ func (r replaced) wait(name string, mark staticpod.Mark) error {
 	return waitComponentReplace(name, mark, componentGateTimeout)
 }
 
+// splitStratum separates the stratum binary, which a rollback puts back once
+// the manifests are and, for `stratum rollback`, the node passes its gates.
+func splitStratum(items []backupItem) (rest, stratum []backupItem) {
+	for _, it := range items {
+		if it.dst == stratumInstallPath {
+			stratum = append(stratum, it)
+		} else {
+			rest = append(rest, it)
+		}
+	}
+	return rest, stratum
+}
+
+// restoreStratum is the automatic rollback's restore of the stratum binary,
+// after everything else; it adds what it did not restore to failed. After a
+// failed restore, or while a host process has not come back (hostDown), the
+// installed build stays, so that running the rollback again runs this one: it
+// stops the pods it replaces, and continues past a kubelet it stopped itself.
+func restoreStratum(w io.Writer, items []backupItem, failed []string, hostDown bool) []string {
+	if hostDown || len(failed) > 0 {
+		for _, it := range items {
+			failed = append(failed, it.name)
+		}
+		return failed
+	}
+	return append(failed, restoreAll(w, items)...)
+}
+
+// keptStratumNote is what an error says when a rollback leaves the stratum in
+// items unrestored: the new one writes its own manifests again when it starts.
+func keptStratumNote(items []backupItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	return "\n`stratum` is still the new version: fix the cause, then run `stratum rollback` again. " +
+		"Do not restart stratum or reboot first, which starts the new release again"
+}
+
+// restoreManifests puts the backed-up manifests in place. Where that replaces
+// static pods, kubelet is stopped first and started afterwards, and the old
+// containers have exited before anything is written, so that no restored
+// component starts beside the one it replaces: the two would share etcd's data
+// directory and the control plane's ports. A running kubelet cannot be left to
+// order that. One that started after the manifests changed never knew the old
+// pod. One that has not reached the API server yet ignores a removed manifest,
+// and then never starts the pod that replaces it. When a pod cannot be stopped,
+// the manifests are left as they were and reported failed. down holds the host
+// processes that did not come back, and this restart of kubelet replaces what
+// it says of kubelet.
+func restoreManifests(w io.Writer, items []backupItem, replacing replaced, down map[string]error) (failed []string) {
+	if len(replacing) == 0 {
+		return restoreAll(w, items)
+	}
+	notStopped := func(cause error) []string {
+		fmt.Fprintf(w, "  WARN: the manifests were not restored: %v\n", cause)
+		return []string{manifestsItem}
+	}
+	// Written before the stop, so that a run killed after it can be told
+	// from any other reason kubelet is down.
+	werr := os.MkdirAll(version.RunDir, 0o755)
+	if werr == nil {
+		werr = atomicfile.WriteFile(stoppedKubeletRecord(), nil, 0o600)
+	}
+	if werr != nil {
+		return notStopped(fmt.Errorf("record that kubelet is about to be stopped: %w", werr))
+	}
+	// Deferred before the stop: a stop that failed still asked for it.
+	defer func() {
+		delete(down, "kubelet")
+		if rerr := restartUnit("kubelet"); rerr != nil {
+			down["kubelet"] = rerr
+		} else {
+			clearStoppedKubeletRecord(w)
+		}
+	}()
+	// Never skipped: a supervisor that cannot be asked leaves kubelet running,
+	// and the stop's error then leaves the manifests as they are.
+	if serr := stopUnit("kubelet", kubeletStopTimeout); serr != nil {
+		return notStopped(serr)
+	}
+	// The reverse of start order: the API server goes before its etcd. It goes
+	// even unchanged: left running without an etcd, it holds the new kubelet's
+	// first requests open, and kubelet starts no restored etcd meanwhile.
+	var names []string
+	for _, name := range slices.Backward(staticpod.Names) {
+		if replacing[name] || name == "kube-apiserver" && replacing["etcd"] {
+			names = append(names, name)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), componentGateTimeout)
+	defer cancel()
+	if serr := stopStaticContainers(ctx, names); serr != nil {
+		return notStopped(serr)
+	}
+	return restoreAll(w, items)
+}
+
 // backupItem is one restorable artifact of an in-flight upgrade. Items are
 // appended as each mutation lands, so a rollback restores exactly what was
 // changed — no more, no less.
@@ -1330,6 +1467,21 @@ type backupItem struct {
 	dst     string
 	dir     bool // bak is a snapshot of the manifest dir, restored through staticpod.RestoreSnapshot
 	profile bool // bak is a profile config backup dir (restoreProfileConfigs); dst unused
+}
+
+// addStoppedEtcd counts etcd as replaced when preparing it for the rollback
+// stopped it and removed its manifest since replacedComponents looked.
+func (r replaced) addStoppedEtcd(bak string) {
+	if bak != "" && !etcdHasManifest() && mayHoldEtcd(bak) {
+		r["etcd"] = true
+	}
+}
+
+// mayHoldEtcd reports whether the manifest backup at dir can have an etcd.yaml:
+// only "not found" says it has none.
+func mayHoldEtcd(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "etcd.yaml"))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // restoresStratum reports whether items put back the stratum binary.
@@ -1454,31 +1606,51 @@ func backupManifests(ts string) (string, error) {
 // new.
 func rollbackNode(w io.Writer, cause error, backups []backupItem, hostSwapped bool, ts string) error {
 	k8sutil.Step(w, "Upgrade FAILED — rolling back the node")
-	if err := prepareEtcdForRollback(w, manifestBackup(backups), false); err != nil {
+	hostItems, manifestItems := splitManifests(backups)
+	hostItems, stratumItems := splitStratum(hostItems)
+	var replacing replaced
+	_, err := nodestate.RegisteredNodeName()
+	// Before etcd is touched: a lookup that fails once etcd is stopped would
+	// leave it stopped.
+	if err == nil {
+		replacing, err = replacedComponents(manifestItems)
+	}
+	if err == nil {
+		err = prepareEtcdForRollback(w, manifestBackup(backups), false)
+	}
+	if err != nil {
 		return fmt.Errorf("upgrade failed, and its rollback did not start: %v — the node is still on the new version "+
 			"(backups: *.bak-%s): %w", err, ts, cause)
 	}
-	hostItems, manifestItems := splitManifests(backups)
+	replacing.addStoppedEtcd(manifestBackup(backups))
 	failed := restoreAll(w, hostItems)
-	var notBack []string
+	down := map[string]error{}
 	if hostSwapped {
 		for _, u := range hostProcs {
-			if !unitExists(u) {
-				continue
-			}
 			if err := restartUnit(u); err != nil {
-				notBack = append(notBack, fmt.Sprintf("%s (%v)", u, err))
+				down[u] = err
 			}
 		}
 	}
-	failed = append(failed, restoreAll(w, manifestItems)...)
+	failed = append(failed, restoreManifests(w, manifestItems, replacing, down)...)
+	var notBack []string
+	for _, u := range hostProcs {
+		if err := down[u]; err != nil {
+			notBack = append(notBack, fmt.Sprintf("%s (%v)", u, err))
+		}
+	}
+	failed = restoreStratum(w, stratumItems, failed, len(notBack) > 0)
 	if err := settleStoppedEtcdManifest(); err != nil {
 		fmt.Fprintf(w, "  WARN: %v\n", err)
 	}
 	if len(failed) > 0 {
+		also := ""
+		if len(notBack) > 0 {
+			also = fmt.Sprintf("; %s also did not come back", strings.Join(notBack, ", "))
+		}
 		// The marker stays: a retry must keep this baseline.
-		return fmt.Errorf("upgrade failed and rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s: %w",
-			strings.Join(failed, ", "), ts, stoppedEtcdNote(), cause)
+		return fmt.Errorf("upgrade failed and rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s%s: %w%s",
+			strings.Join(failed, ", "), ts, also, stoppedEtcdNote(), cause, keptStratumNote(stratumItems))
 	}
 	if len(notBack) > 0 {
 		return fmt.Errorf("upgrade failed and rollback was INCOMPLETE — every backup was restored, but %s did not "+
@@ -2488,7 +2660,9 @@ func handOverAndGate(w io.Writer, what string, gate func() error) (bool, error) 
 // restarts the operator, unless handing the node to a supervisor on the
 // restored build already restarted it. Restoring stratum is what makes the rollback stick: manifests
 // re-render from the installed binary's constants on every `stratum up`, so
-// leaving the new binary in place would silently re-do the upgrade.
+// leaving the new binary in place would silently re-do the upgrade. It goes back
+// last, once the restored node passes its gates, so that running the rollback
+// again after a failed gate runs this build's.
 // With EtcdSnapshot set it additionally restores etcd (single-CP only).
 func RollbackNode(w io.Writer, o RollbackOptions) error {
 	return RollbackNodeContext(context.Background(), w, o)
@@ -2501,11 +2675,18 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 	if o.SoakSec == 0 {
 		o.SoakSec = 15
 	}
-	st, _ := nodestate.LoadState()
+	// No node state is a node to restore whatever it can on. State that cannot
+	// be read is not: the node's role decides what is checked and gated, and its
+	// name which pods are stopped.
+	st, err := nodestate.LoadState()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("stratum rollback: read this node's state: %w; nothing was changed", err)
+	}
 	isCP := st != nil && st.Role == "controller"
-	// Only named in the progress lines: a rollback restores whatever it can
-	// even on a node whose name cannot be told.
-	hostname := nodeName(st)
+	hostname, err := st.RegisteredName()
+	if err != nil {
+		return fmt.Errorf("stratum rollback: tell this node's name: %w; nothing was changed", err)
+	}
 
 	// The supervisor only, not every host process (ensureNodeUp): a kubelet
 	// crash-looping on an interrupted upgrade's binaries is what this restores.
@@ -2572,8 +2753,14 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 	// down unit with, and an etcd restore needs kubelet to cycle the etcd pod.
 	// Those keep the upgrade's full guard and refuse up front, rather than
 	// failing part-way.
+	// A kubelet that an unfinished rollback stopped is one this run starts
+	// again, which it does only with a backup set to restore.
 	if !hasHostBackup(items) && !o.DryRun {
-		if err := ensureNodeUp("rollback"); err != nil {
+		var excused []string
+		if len(items) > 0 && kubeletStoppedByRollback() {
+			excused = []string{"kubelet"}
+		}
+		if err := ensureNodeUp("rollback", excused...); err != nil {
 			return err
 		}
 	}
@@ -2589,7 +2776,7 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 	// Before the first restore, as the backups are: putting back a stratum
 	// that refuses this node's config leaves it unable to start.
 	if isCP && restoresStratum(items) {
-		if err := rollbackConfigKeys(st, ts); err != nil {
+		if err := rollbackConfigKeys(st, ts, o.DryRun); err != nil {
 			return fmt.Errorf("stratum rollback: %w; nothing was changed", err)
 		}
 	}
@@ -2609,6 +2796,9 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 	if err := prepareEtcdForRollback(w, manifestBackup(items), o.DryRun); err != nil {
 		return fmt.Errorf("stratum rollback: %w", err)
 	}
+	if !o.DryRun {
+		replacing.addStoppedEtcd(manifestBackup(items))
+	}
 	// Set once the restored node passes its gate; see the restart's comment.
 	operatorPending := false
 	defer func() {
@@ -2625,6 +2815,7 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 		}
 	} else if len(items) > 0 {
 		k8sutil.Step(w, "Restore backup set "+ts)
+		hostItems, stratumItems := splitStratum(hostItems)
 		failed := restoreAll(w, hostItems)
 		unconfineErr := unconfineForOldManifests(w, manifestBackup(items))
 		if unconfineErr != nil {
@@ -2640,13 +2831,12 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 		// rollback is here to bring back. Restart starts a unit that is down
 		// and waits for it, and one that does not come back is an error, not a
 		// rollback that "succeeded" around it.
-		var restartErrs []error
+		down := map[string]error{}
 		for _, u := range hostProcs {
-			if !unitExists(u) {
-				continue
-			}
 			if err := restartUnit(u); err != nil {
-				restartErrs = append(restartErrs, fmt.Errorf("%s: %w", u, err))
+				down[u] = err
+			} else if u == "kubelet" {
+				clearStoppedKubeletRecord(w)
 			}
 		}
 		var mark staticpod.Mark
@@ -2659,7 +2849,18 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 					"component cannot be told from the one it replaces\n", merr)
 				failed = append(failed, manifestsItem)
 			} else {
-				failed = append(failed, restoreAll(w, manifestItems)...)
+				failed = append(failed, restoreManifests(w, manifestItems, replacing, down)...)
+			}
+		}
+		var restartErrs []error
+		for _, u := range hostProcs {
+			if err := down[u]; err != nil {
+				restartErrs = append(restartErrs, fmt.Errorf("%s: %w", u, err))
+			}
+		}
+		if len(failed) > 0 || len(restartErrs) > 0 {
+			for _, it := range stratumItems {
+				failed = append(failed, it.name)
 			}
 		}
 		if err := settleStoppedEtcdManifest(); err != nil {
@@ -2670,8 +2871,8 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 			if err := errors.Join(restartErrs...); err != nil {
 				notBack = fmt.Sprintf("; a host process also did not come back on its restored binary (%v)", err)
 			}
-			return fmt.Errorf("rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s%s",
-				strings.Join(failed, ", "), ts, notBack, stoppedEtcdNote())
+			return fmt.Errorf("rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s%s%s",
+				strings.Join(failed, ", "), ts, notBack, stoppedEtcdNote(), keptStratumNote(stratumItems))
 		}
 		if err := errors.Join(restartErrs...); err != nil {
 			return fmt.Errorf("rollback restored backup set %s, but a host process did not come back on it%s: %w", ts,
@@ -2687,18 +2888,28 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 		if isCP && st != nil {
 			gated = cpComponents(st)
 		}
+		// stratum goes back only once these gates pass: until then, running the
+		// rollback again has to run this build's.
+		kept := keptStratumNote(stratumItems)
+		if kept != "" {
+			kept += fmt.Sprintf(" (backups: *.bak-%s)", ts)
+		}
 		for _, name := range replacing.gateOrder(gated) {
 			if err := replacing.wait(name, mark); err != nil {
-				return fmt.Errorf("rollback %s gate: %w", name, err)
+				return fmt.Errorf("rollback %s gate: %w%s", name, err, kept)
 			}
 			if err := gateComponent(name); err != nil {
-				return fmt.Errorf("rollback %s gate: %w", name, err)
+				return fmt.Errorf("rollback %s gate: %w%s", name, err, kept)
 			}
 		}
 		k8sutil.Step(w, fmt.Sprintf("Soak %ds, then node health gate", o.SoakSec))
 		time.Sleep(time.Duration(o.SoakSec) * time.Second)
 		if err := waitNodeGate(isCP, nodeName(st), rollbackGateWindow); err != nil {
-			return fmt.Errorf("rollback health gate failed: %w", err)
+			return fmt.Errorf("rollback health gate failed: %w%s", err, kept)
+		}
+		if left := restoreAll(w, stratumItems); len(left) > 0 {
+			return fmt.Errorf("rollback was INCOMPLETE — %s still on the new version (backups: *.bak-%s)%s",
+				strings.Join(left, ", "), ts, keptStratumNote(stratumItems))
 		}
 		// Operator restart last, matching UpgradeNode: the disruptive re-exec
 		// of the (just restored) stratum binary happens on a proven-healthy

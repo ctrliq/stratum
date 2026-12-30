@@ -118,6 +118,16 @@ func checkedPID(name string) (int, error) {
 	return 0, nil
 }
 
+// IsStopped reports whether name is down because the supervisor was asked to
+// stop it. One that crashed, or has yet to start, is still wanted.
+func IsStopped(name string) (bool, error) {
+	p, err := lookup(name)
+	if err != nil {
+		return false, err
+	}
+	return !p.Wanted && !p.Running, nil
+}
+
 // Stop takes a component down and keeps it down until Start.
 func Stop(name string) error { return dial("stop", name) }
 
@@ -154,6 +164,30 @@ func StopAllIfPresent() error {
 		return nil
 	}
 	return err
+}
+
+// StopAndWait is Stop that returns once the component's process has exited.
+// timeout covers the request and every poll, a supervisor that hangs included.
+func StopAndWait(name string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if _, err := supervisor.DialContext(ctx, version.ControlSocket, "stop", Normalize(name)); err != nil {
+		return err
+	}
+	for {
+		p, err := lookupContext(ctx, name)
+		if err != nil {
+			return err
+		}
+		if !p.Running {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s (pid %d) is still running %v after being stopped", Normalize(name), p.Pid, timeout)
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // StartAndWaitActive starts a component and polls until it is running.
