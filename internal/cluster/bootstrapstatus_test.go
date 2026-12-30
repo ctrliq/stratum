@@ -273,6 +273,53 @@ func TestBootstrapStatusReportsEveryWaitingRequestOfItsTokenAndName(t *testing.T
 	wantNone(t, out, reason)
 }
 
+// With several requests for the name, deleting or approving one lets the operator approve another.
+func TestBootstrapStatusNamesNoRequestToDeleteOrApproveWhenThereAreSeveral(t *testing.T) {
+	csr := func(name, code string) *certv1.CertificateSigningRequest {
+		var ann map[string]string
+		if code != "" {
+			ann = pendingAnn("forged", code)
+		}
+		return kubeletCSR(t, name, "system:bootstrap:abcdef", "ubuntu", ann)
+	}
+	const (
+		claimed    = k8sutil.NodeClientPendingClaimedByRequest
+		registered = k8sutil.NodeClientPendingRegistered
+		held       = k8sutil.NodeClientPendingHeldByClaim
+	)
+	cases := map[string][]runtime.Object{
+		"new host, two requests":                     {csr("csr-a", claimed), csr("csr-b", claimed)},
+		"new host, the other from another token":     {csr("csr-a", claimed)},
+		"new host, operator off":                     {csr("csr-a", ""), csr("csr-b", "")},
+		"rebuilt machine, its own retry":             {csr("csr-a", claimed), csr("csr-b", "")},
+		"rebuilt machine, registered beside a retry": {csr("csr-a", registered), csr("csr-b", "")},
+		"rebuilt machine, held beside a retry":       {csr("csr-a", held), csr("csr-b", "")},
+		"rebuilt machine, codes that differ":         {csr("csr-a", registered), csr("csr-b", claimed)},
+		"rebuilt machine, earlier request approved": {csr("csr-b", claimed),
+			kubeletCSR(t, "csr-a", "system:bootstrap:abcdef", "ubuntu", nil,
+				certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"})},
+	}
+	for name, objs := range cases {
+		t.Run(name, func(t *testing.T) {
+			out := runBootstrapStatus(t, 1, nil, objs...)
+			if n := strings.Count(out, severalRequestsHint); n != 1 {
+				t.Errorf("the advice for several requests appears %d times, want once:\n%s", n, out)
+			}
+			wantNone(t, out, "kubectl delete csr", "delete its", "ConfigMap", "by hand", "Before you delete", "describe csr")
+		})
+	}
+	t.Run("list cut off", func(t *testing.T) {
+		out := runBootstrapStatus(t, 1, func(cs *fake.Clientset) {
+			cs.PrependReactor("list", "certificatesigningrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, &certv1.CertificateSigningRequestList{ListMeta: metav1.ListMeta{Continue: "more"},
+					Items: []certv1.CertificateSigningRequest{*csr("csr-a", registered)}}, nil
+			})
+		})
+		wantAll(t, out, severalRequestsHint, "cut off")
+		wantNone(t, out, "kubectl delete csr")
+	})
+}
+
 func TestBootstrapStatusSaysAnApprovedRequestMayBeAnotherHosts(t *testing.T) {
 	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
 		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"}))
@@ -311,9 +358,8 @@ func TestBootstrapStatusPrintsOnlyItsOwnSentencesForAPendingRequest(t *testing.T
 		want, none []string
 	}{
 		{k8sutil.NodeClientPendingRegistered, []string{registeredSentence, "hostnamectl set-hostname", "re-provisioned"}, []string{describe}},
-		{k8sutil.NodeClientPendingClaimedByRequest, []string{"another certificate request claims node ubuntu",
-			"this machine's earlier join", "hostnamectl set-hostname", "stratum uninstall --yes", "delete its earlier request",
-			"only for this same machine, never to let a different host take the name ubuntu"}, []string{describe}},
+		{k8sutil.NodeClientPendingClaimedByRequest, []string{"another certificate request claims node ubuntu", severalRequestsHint},
+			[]string{describe, "hostnamectl", "Before you delete"}},
 		{k8sutil.NodeClientPendingHeldByClaim, []string{"held by an earlier certificate", "old credential is unusable", "re-provisioned",
 			"ConfigMap kube-system/" + k8sutil.NodeClientClaimName("ubuntu")}, []string{describe}},
 		{k8sutil.NodeClientPendingTokenLookup, []string{"could not look up the join token", "temporary"}, []string{"hostnamectl", describe, "Before you delete"}},
@@ -323,7 +369,11 @@ func TestBootstrapStatusPrintsOnlyItsOwnSentencesForAPendingRequest(t *testing.T
 	for _, c := range cases {
 		t.Run("code="+c.code, func(t *testing.T) {
 			out := runBootstrapStatus(t, 5, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn(forged, c.code)))
-			wantAll(t, out, append([]string{statusDocs}, c.want...)...)
+			want := c.want
+			if c.code != k8sutil.NodeClientPendingClaimedByRequest {
+				want = append(want, statusDocs)
+			}
+			wantAll(t, out, want...)
 			wantNone(t, out, append([]string{forged}, c.none...)...)
 		})
 	}
@@ -331,7 +381,7 @@ func TestBootstrapStatusPrintsOnlyItsOwnSentencesForAPendingRequest(t *testing.T
 
 func TestBootstrapStatusSaysToCheckTheRequestBeforeDeletingOrApproving(t *testing.T) {
 	const check = "Before you delete or approve anything, check on a control plane that the request comes from this machine."
-	for _, code := range []string{k8sutil.NodeClientPendingRegistered, k8sutil.NodeClientPendingClaimedByRequest, k8sutil.NodeClientPendingHeldByClaim} {
+	for _, code := range []string{k8sutil.NodeClientPendingRegistered, k8sutil.NodeClientPendingHeldByClaim} {
 		t.Run(code, func(t *testing.T) {
 			out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("forged", code)))
 			before, advice, found := strings.Cut(out, check)
@@ -376,7 +426,6 @@ func TestBootstrapStatusWarnsNotToDeleteTheOtherHostsNode(t *testing.T) {
 	approved := certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"}
 	cases := map[string]*certv1.CertificateSigningRequest{
 		"registered": kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("x", k8sutil.NodeClientPendingRegistered)),
-		"claimed":    kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("x", k8sutil.NodeClientPendingClaimedByRequest)),
 		"held":       kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", pendingAnn("x", k8sutil.NodeClientPendingHeldByClaim)),
 		"approved":   kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil, approved),
 	}

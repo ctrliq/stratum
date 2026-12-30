@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -28,6 +29,8 @@ const (
 	// A request's creator picks the reason code, so no advice to delete or approve comes without this.
 	checkRequestFirst = " Before you delete or approve anything, check on a control plane that the request comes from this machine."
 	statusDocsHint    = `See "If a worker's certificate request stays pending" in the installation guide.`
+	// The operator can approve the last request left by itself, so with several none is deleted or approved.
+	severalRequestsHint = ` Do not approve or delete any request for this node name yet: "Check a request before you approve it" in the installation guide has the safe order.`
 )
 
 func addBootstrapStatus(tasks *runGroup, node string) {
@@ -110,22 +113,35 @@ func bootstrapStatus(node string, csrs []k8sutil.BootstrapCSR, cutOff bool, err 
 	if len(waiting) > 0 {
 		unanswered = append(unanswered, unaged...)
 	}
+	pending := len(waiting) + len(unanswered)
+	several := pending > 0 && (cutOff || pending > 1 || slices.ContainsFunc(waiting, func(c k8sutil.BootstrapCSR) bool {
+		return c.Code == k8sutil.NodeClientPendingClaimedByRequest
+	}))
+	// advice is what follows a pending request that is the only one for the name.
+	advice := func(s string) string {
+		if several {
+			return ""
+		}
+		return s + " " + statusDocsHint
+	}
 	switch {
 	case len(waiting) == 1:
 		parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s is waiting: %s.",
-			waiting[0].Name, node, pendingReason(waiting[0].Code, node))+pendingFix(waiting[0].Code, node, waiting[0].Name)+" "+statusDocsHint)
+			waiting[0].Name, node, pendingReason(waiting[0].Code, node))+advice(pendingFix(waiting[0].Code, node, waiting[0].Name)))
 	case len(waiting) > 1:
-		var each, names []string
+		var each []string
 		for _, c := range waiting {
 			each = append(each, fmt.Sprintf("%s (%s)", c.Name, pendingReason(c.Code, node)))
-			names = append(names, c.Name)
 		}
 		parts = append(parts, fmt.Sprintf("stratum: %d requests for node %s from this join token are waiting: %s.",
-			len(waiting), node, strings.Join(each, "; "))+pendingFix(waiting[0].Code, node, strings.Join(names, " "))+" "+statusDocsHint)
+			len(waiting), node, strings.Join(each, "; ")))
 	}
 	if len(unanswered) > 0 {
 		parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s is waiting and the operator has not acted on it: "+
-			"no control plane may be running the operator. %s", strings.Join(unanswered, ", "), node, statusDocsHint))
+			"no control plane may be running the operator.", strings.Join(unanswered, ", "), node)+advice(""))
+	}
+	if several {
+		parts[len(parts)-1] += severalRequestsHint
 	}
 	if cutOff {
 		parts = append(parts, fmt.Sprintf("stratum: the certificate signing request list was cut off; cannot tell whether every request for node %s was seen.", node))
@@ -161,13 +177,6 @@ func pendingFix(code, node, csrs string) string {
 		return fmt.Sprintf(checkRequestFirst+" If another host already uses the name %[1]s, give this host a unique hostname (hostnamectl set-hostname <new-name>), "+
 			"run stratum uninstall --yes, join again, and delete %[2]s on a control plane (stratum kubectl delete csr %[2]s)."+uninstallNodeWarning(node)+
 			" Approve it by hand only if it comes from this machine being re-provisioned, never to let a different host take the name %[1]s.", node, csrs)
-	case k8sutil.NodeClientPendingClaimedByRequest:
-		return fmt.Sprintf(checkRequestFirst+" Another certificate request claims the name %[1]s: either another host is joining under it, "+
-			"or this machine's earlier join. If another host, give one of them a unique hostname "+
-			"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes on it, join it again, and delete its request on a control plane "+
-			"(stratum kubectl delete csr <csr>).", node) + uninstallNodeWarning(node) +
-			fmt.Sprintf(" If this machine was re-provisioned, delete its earlier request and follow what this host prints next: "+
-				"approve by hand only for this same machine, never to let a different host take the name %s.", node)
 	case k8sutil.NodeClientPendingHeldByClaim:
 		return fmt.Sprintf(checkRequestFirst+" Only if this is the same machine re-provisioned and its old credential is unusable, delete ConfigMap "+
 			"kube-system/%[2]s on a control plane and approve the request by hand; "+
