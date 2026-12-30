@@ -420,6 +420,17 @@ func TestCheckRemedyOnlyWhenRotationRepairs(t *testing.T) {
 		p := damage("apiserver-kubelet-client")
 		wantRemedy(t, p, false)
 	})
+	t.Run("damaged apiserver-kubelet-client midway with the CA .crt lost gets no remedy", func(t *testing.T) {
+		prep(t)
+		if err := pki.WriteCABundle(pki.KubeletClientBundleBase, "ca", pki.KubeletClientCAName); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(version.PKIDir, pki.KubeletClientCAName+".crt")); err != nil {
+			t.Fatal(err)
+		}
+		p := damage("apiserver-kubelet-client")
+		wantRemedy(t, p, false)
+	})
 	t.Run("damaged apiserver-kubelet-client under split trust offers the remedy", func(t *testing.T) {
 		prep(t)
 		if _, err := pki.EnsureCA(pki.KubeletClientCAName, "kubelet-client-ca"); err != nil {

@@ -108,15 +108,23 @@ func kubeletClientSigner(root *CA) (*CA, error) {
 
 // KubeletClientReissuesUnread reports whether apiserver-kubelet-client's signer
 // is known without reading the live leaf: on a split node, and on one without
-// kubelet-client-ca.crt, where only the root can have signed it.
+// kubelet-client-ca.crt that is not part way through the migration, where the
+// root signs it. Part way through, a lost kubelet-client-ca.crt is an error.
 func KubeletClientReissuesUnread() (bool, error) {
 	split, err := KubeletClientSplit()
 	if err != nil || split {
 		return split, err
 	}
 	// The .crt alone: a lost key must not move the leaf back to the root.
-	_, err = os.Stat(path(KubeletClientCAName, "crt"))
-	return errors.Is(err, os.ErrNotExist), nil
+	if _, err := os.Stat(path(KubeletClientCAName, "crt")); !errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	// Lost, not never made: the kubelet bundle still names it. An unreadable
+	// bundle reads as not migrating, as in refuseWhileKubeletMigrating.
+	if migrating, _ := KubeletClientMigrating(); migrating {
+		return false, fmt.Errorf("pki: cannot reissue apiserver-kubelet-client: this node is part way through the kubelet client-CA migration and %s is missing (copy %[2]s.crt and %[2]s.key from another control plane)", path(KubeletClientCAName, "crt"), KubeletClientCAName)
+	}
+	return true, nil
 }
 
 // kubeletClientReissuer returns KubeletClientCAName on a split node, else the
