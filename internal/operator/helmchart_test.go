@@ -157,7 +157,7 @@ func TestLoadChartFromChartContent(t *testing.T) {
 	tgz := makeChartTGZ(t, "widget", "0.4.2")
 	spec := helmSpec{chartContent: base64.StdEncoding.EncodeToString(tgz)}
 
-	chrt, err := loadChart(context.Background(), spec, "ns", "name")
+	chrt, err := loadChart(context.Background(), spec, false)
 	if err != nil {
 		t.Fatalf("loadChart(chartContent): %v", err)
 	}
@@ -173,7 +173,7 @@ func TestLoadChartFromChartContent(t *testing.T) {
 }
 
 func TestLoadChartBadBase64(t *testing.T) {
-	_, err := loadChart(context.Background(), helmSpec{chartContent: "!!!not-base64!!!"}, "ns", "name")
+	_, err := loadChart(context.Background(), helmSpec{chartContent: "!!!not-base64!!!"}, false)
 	if err == nil {
 		t.Fatal("expected error decoding invalid base64 chartContent")
 	}
@@ -181,7 +181,7 @@ func TestLoadChartBadBase64(t *testing.T) {
 
 func TestLoadChartNoSource(t *testing.T) {
 	// No chartContent and no chart name => error, before any repo I/O.
-	_, err := loadChart(context.Background(), helmSpec{}, "ns", "name")
+	_, err := loadChart(context.Background(), helmSpec{}, false)
 	if err == nil {
 		t.Fatal("expected error when neither chartContent nor chart is set")
 	}
@@ -243,7 +243,7 @@ func TestLoadChartRepoFetchTimesOut(t *testing.T) {
 	done := make(chan load, 1)
 	start := time.Now()
 	go func() {
-		c, err := loadChart(context.Background(), spec, "ns", "name")
+		c, err := loadChart(context.Background(), spec, false)
 		done <- load{c, err}
 	}()
 
@@ -331,7 +331,7 @@ func TestLoadChartFromRepoFetch(t *testing.T) {
 
 	spec := helmSpec{chart: "widget", repo: srv.URL, version: "1.0.0", timeout: 30 * time.Second}
 
-	chrt, err := loadChart(context.Background(), spec, "ns", "name")
+	chrt, err := loadChart(context.Background(), spec, false)
 	if err != nil {
 		t.Fatalf("loadChart from repo %s: %v", srv.URL, err)
 	}
@@ -2061,7 +2061,7 @@ func TestOperatorHelmCacheDerivesFromTheDataRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := loadChart(t.Context(), helmSpec{chart: "local/widget", version: "1.0.0", timeout: 3 * time.Second}, "web", "test")
+	got, err := loadChart(t.Context(), helmSpec{chart: "local/widget", version: "1.0.0", timeout: 3 * time.Second}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

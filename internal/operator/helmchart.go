@@ -704,7 +704,8 @@ func reconcileHelmChart(rootCtx context.Context, dyn dynamic.Interface, kubeconf
 		return
 	}
 
-	chrt, err := loadChart(ctx, spec, ns, name)
+	// A chart on this host is read as root: only where the chart installs as the operator.
+	chrt, err := loadChart(ctx, spec, !impersonationRequired(ns, pol.privilegedNamespaces))
 	if err != nil {
 		setHelmStatus(rootCtx, dyn, ns, name, hcPhaseFailed, spec, 0, "", "load chart: "+err.Error())
 		return
@@ -1211,7 +1212,7 @@ func recordUninstallIncomplete(ctx context.Context, dyn dynamic.Interface, hc *u
 // repo fetch is bounded by spec.timeout: a hung repository fails the chart
 // when the timeout expires instead of holding the reconcile pass until Helm's
 // own client timeout gives up.
-func loadChart(ctx context.Context, spec helmSpec, ns, name string) (*chart.Chart, error) {
+func loadChart(ctx context.Context, spec helmSpec, localPath bool) (*chart.Chart, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1245,7 +1246,7 @@ func loadChart(ctx context.Context, spec helmSpec, ns, name string) (*chart.Char
 
 	fetchCtx, cancel := context.WithTimeout(ctx, spec.timeout)
 	defer cancel()
-	path, err := locateChart(fetchCtx, spec, settings)
+	path, err := locateChart(fetchCtx, spec, localPath, settings)
 	if fetchCtx.Err() != nil {
 		return nil, fmt.Errorf("fetch of chart %q stopped (spec.timeout %s): %w", spec.chart, spec.timeout, fetchCtx.Err())
 	}

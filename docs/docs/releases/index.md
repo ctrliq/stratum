@@ -260,6 +260,12 @@ chart without the Secret values and drops the field, during a rolling upgrade
 or after a rollback. See
 [HelmCharts that take values from Secrets](../appendices/upgrade-reference.md#helmcharts-that-take-values-from-secrets).
 
+A `HelmChart` may name a chart directory or archive on the control plane in
+`spec.chart` only from a privileged namespace (`kube-system` by default).
+Before, one in any namespace could, and the operator read the path as root.
+Elsewhere its install or upgrade is now refused. See
+[HelmCharts that name a chart on the control plane](../appendices/upgrade-reference.md#helmcharts-that-name-a-chart-on-the-control-plane).
+
 A cluster upgrade no longer leaves an unconfined node behind. Before it drains
 any node, it checks every Ready node that still needs this build for the
 container-selinux, policycoreutils, policycoreutils-python-utils and

@@ -22,18 +22,29 @@ import (
 	repo "helm.sh/helm/v4/pkg/repo/v1"
 )
 
+// localChartPathRefusal takes the refused path.
+const localChartPathRefusal = "spec.chart %q is a path on the control plane, which only a HelmChart in a privileged namespace may name; use spec.repo or spec.chartContent"
+
 // LocateChart does not expose getter injection in the pinned Helm SDK. Use
 // its repository resolution and downloader directly, with requests owned by
 // this reconcile, so timeout and leadership loss stop network I/O before the
 // next pass starts. There is no detached download worker.
-func locateChart(ctx context.Context, spec helmSpec, settings *cli.EnvSettings) (string, error) {
+//
+// Without localPath, spec.chart is never looked up on this host's filesystem.
+func locateChart(ctx context.Context, spec helmSpec, localPath bool, settings *cli.EnvSettings) (string, error) {
 	locate := strings.TrimSpace(spec.chart)
 	if spec.repo == "" {
-		if _, err := os.Stat(locate); err == nil {
-			return filepath.Abs(locate)
+		looksLocal := filepath.IsAbs(locate) || strings.HasPrefix(locate, ".")
+		if !localPath && looksLocal {
+			return "", fmt.Errorf(localChartPathRefusal, locate)
 		}
-		if filepath.IsAbs(locate) || strings.HasPrefix(locate, ".") {
-			return "", fmt.Errorf("path %q not found", locate)
+		if localPath {
+			if _, err := os.Stat(locate); err == nil {
+				return filepath.Abs(locate)
+			}
+			if looksLocal {
+				return "", fmt.Errorf("path %q not found", locate)
+			}
 		}
 	}
 

@@ -1024,6 +1024,20 @@ not declare the field, so the API server drops it.
   the `HelmChart` can read them, or reapply `spec.valuesSecrets` after rolling
   forward.
 
+### HelmCharts that name a chart on the control plane
+
+This applies when a `HelmChart` outside the operator's privileged namespaces
+(`kube-system` by default) has no `spec.repo` and its `spec.chart` is a path on
+the control plane. Earlier builds loaded it. This release refuses to install or
+upgrade it:
+
+`load chart: spec.chart "/srv/charts/app" is a path on the control plane, which only a HelmChart in a privileged namespace may name; use spec.repo or spec.chartContent`
+
+A release already deployed keeps running until the operator next installs or
+upgrades it. Before you upgrade, move the chart to a repository and set
+`spec.repo`, or embed it in `spec.chartContent`. See
+[Charts on the control plane](../cluster-admin/hardening.md#charts-on-the-control-plane).
+
 ### Node labels a node can no longer declare
 
 This applies when a node declares `failure-domain.beta.kubernetes.io/zone`,

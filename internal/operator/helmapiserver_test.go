@@ -77,6 +77,7 @@ type fakeAPIServer struct {
 // apiRequest is what fakeAPIServer records of one request.
 type apiRequest struct {
 	method, path, query string
+	body                string
 	user, uid           string
 	groups              []string
 }
@@ -145,7 +146,7 @@ func (s *fakeAPIServer) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
 	s.requests = append(s.requests, apiRequest{
-		method: r.Method, path: r.URL.Path, query: r.URL.RawQuery,
+		method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, body: string(body),
 		user: r.Header.Get("Impersonate-User"), uid: r.Header.Get("Impersonate-Uid"), groups: r.Header.Values("Impersonate-Group"),
 	})
 	s.mu.Unlock()
@@ -392,6 +393,12 @@ func waitChart(t *testing.T, files map[string]string) string {
 // carries their authentic stamp, so the install runs impersonated as them.
 func installAgainst(t *testing.T, api *fakeAPIServer, ns string, files map[string]string, requester *requesterInfo) (phase, message string) {
 	t.Helper()
+	return installSpecAgainst(t, api, ns, map[string]interface{}{"chartContent": waitChart(t, files), "timeout": "30s"}, requester)
+}
+
+// installSpecAgainst is installAgainst for a HelmChart with this spec.
+func installSpecAgainst(t *testing.T, api *fakeAPIServer, ns string, spec map[string]interface{}, requester *requesterInfo) (phase, message string) {
+	t.Helper()
 	kubeconfig := api.start(t)
 	signer := testSigner()
 	hc := &unstructured.Unstructured{Object: map[string]interface{}{
@@ -401,7 +408,7 @@ func installAgainst(t *testing.T, api *fakeAPIServer, ns string, files map[strin
 			"name": "app", "namespace": ns, "uid": "uid-app",
 			"finalizers": []interface{}{helmFinalizer},
 		},
-		"spec": map[string]interface{}{"chartContent": waitChart(t, files), "timeout": "30s"},
+		"spec": spec,
 	}}
 	if requester != nil {
 		groups, err := json.Marshal(requester.Groups)
@@ -507,6 +514,86 @@ func TestTenantInstallWithHookNeedsNoListOrWatch(t *testing.T) {
 			t.Errorf("%s ran as user %q uid %q groups %q, want the requester %q uid %q groups %q",
 				r, r.user, r.uid, r.groups, requester.Username, requester.UID, requester.Groups)
 		}
+	}
+}
+
+// A chart on the operator's host installs from a privileged namespace, where the
+// install runs as the operator. Elsewhere it is refused and nothing is created.
+// The chart directory links to a file outside it: the operator reads that file
+// with its own access, so what the link names reaches the rendered objects.
+func TestLocalChartPathInstallsOnlyFromAPrivilegedNamespace(t *testing.T) {
+	redirectHelmCacheDir(t)
+	const secret = "readable-by-the-operator-only"
+	outside := filepath.Join(t.TempDir(), "ca.key")
+	if err := os.WriteFile(outside, []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"templates/app.yaml": appConfigMap + "  linked: {{ .Files.Get \"linked\" | quote }}\n"}
+	tgz, err := base64.StdEncoding.DecodeString(waitChart(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "app.tgz")
+	if err := os.WriteFile(archive, tgz, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "app")
+	for name, data := range files { // waitChart added Chart.yaml
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, chart string
+		wantSecret  bool
+	}{
+		{"archive", archive, false},
+		{"directory with a symlink", dir, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := func() map[string]interface{} {
+				return map[string]interface{}{"chart": tc.chart, "timeout": "30s"}
+			}
+
+			api := &fakeAPIServer{}
+			requester := requesterInfo{Username: "alice", UID: "alice-uid", Groups: []string{"team-a", "system:authenticated"}}
+			phase, message := installSpecAgainst(t, api, "team-a", spec(), &requester)
+			if want := "load chart: " + fmt.Sprintf(localChartPathRefusal, tc.chart); phase != hcPhaseFailed || message != want {
+				t.Errorf("tenant HelmChart naming a local chart: phase %q, message %q; want %q, %q", phase, message, hcPhaseFailed, want)
+			}
+			for _, r := range api.all() {
+				if r.method == http.MethodPost {
+					t.Errorf("the refused install sent %s, want nothing created", r)
+				}
+			}
+
+			api = &fakeAPIServer{}
+			phase, message = installSpecAgainst(t, api, "kube-system", spec(), nil)
+			if phase != hcPhaseDeployed {
+				t.Errorf("kube-system HelmChart naming a local chart: phase %q, message %q; want %q", phase, message, hcPhaseDeployed)
+			}
+			created := 0
+			for _, r := range api.all() {
+				if r.method != http.MethodPost || r.path != "/api/v1/namespaces/kube-system/configmaps" {
+					continue
+				}
+				created++
+				if got := strings.Contains(r.body, secret); got != tc.wantSecret {
+					t.Errorf("the kube-system ConfigMap holds the linked file's content: %t, want %t", got, tc.wantSecret)
+				}
+			}
+			if created != 1 {
+				t.Errorf("the kube-system install created %d ConfigMaps, want the chart's one", created)
+			}
+		})
 	}
 }
 
