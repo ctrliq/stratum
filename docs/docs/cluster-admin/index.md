@@ -199,26 +199,26 @@ The operator keeps any other object in two cases:
 - **Its `stratum.ciq.com/stack` label names another stack.** This applies on a
   single-node cluster too. If no stack records the object afterwards, nothing
   deletes it later, so delete it by hand.
-- **It has no `stratum.ciq.com/stack` label, and it was recorded for a stack you
-  added.** This applies on a single-node cluster too. Nothing deletes it later,
-  so delete it by hand if you do not want it. If `stratum up` writes the stack,
-  as it does the bundled ones, the operator still deletes an unlabelled object,
-  unless another control plane recorded it for a stack you added.
+- **It was recorded for a stack you added, but does not show that the stack
+  applied it.** Either it has no `stratum.ciq.com/stack` label, or someone
+  deleted it and created it again by hand, even from a saved copy that still has
+  the label. This applies on a single-node cluster too. Nothing deletes the
+  object later, so delete it by hand if you do not want it. An object that you
+  only edited, and that still has the label, is deleted with its stack.
 
 In these two cases the operator drops its record of the object for the old stack
 and logs this once:
 
 ```text
-manifests: <resource> <namespace>/<name> is recorded for stack <stack> and does not carry its label, so it is left in place
+manifests: <resource> <namespace>/<name> is recorded for stack <stack>, but does not show that the stack applied it, so it is left in place
 ```
 
-!!! warning "Remove the stack label from a saved copy before you recreate an object"
-    A copy saved with `kubectl get -o yaml` keeps the `stratum.ciq.com/stack`
-    label. If you removed the stack and recreate one of its objects from that
-    copy, the operator cannot tell it from the original. A control plane that
-    applied the stack before can delete it the next time it leads, and its data
-    with it if it is a PersistentVolumeClaim or a namespace. Remove the label
-    from the copy before you apply it.
+!!! warning "Stacks that `stratum up` writes do not get the second exception"
+    When a stack that `stratum up` writes, such as a bundled one, stops
+    declaring an object, the operator deletes the object of that name. It does
+    so even if you created the object again by hand, with the stack's label or
+    with no stack label. The second exception applies only if another control
+    plane recorded the object for a stack you added.
 
 ## The dashboard
 

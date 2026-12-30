@@ -269,9 +269,9 @@ control plane that applied the stack deletes it. If that control plane is gone
 for good, the objects stay. Once you delete its Node, the leader logs them so
 you can delete them by hand. On any cluster, the operator now also keeps an
 object whose `stratum.ciq.com/stack` label names another stack, and an object of
-a stack you added that no longer has the label; if no stack records it, delete
-it by hand. A control plane reinstalled under the same name still needs its
-stacks put back before it rejoins.
+a stack you added that no longer has the label or that you created again by hand;
+if no stack records it, delete it by hand. A control plane reinstalled under the
+same name still needs its stacks put back before it rejoins.
 
 **Before you upgrade an HA cluster**, copy every stack you added to
 `/var/lib/stratum/manifests/` on every control plane, with the same files on
