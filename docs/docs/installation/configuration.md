@@ -93,8 +93,9 @@ its profile agree. To move a worker to another profile:
    hand.
 2. Remove `spec.profile` and `spec.cis` from its config file, since a worker
    join refuses them.
-3. Run `stratum token create` on a control plane, and run the worker join line
-   it prints on the worker with its `--profile` set to `<name>`. On a cluster
+3. Run `stratum token create` on a control plane, and copy the token file it
+   names to the same path on the worker. Run the worker join line it prints on
+   the worker with its `--profile` set to `<name>`. On a cluster
    that runs a profile the line already ends with `--profile`, so change its
    value; otherwise add `--profile <name>`. The join replaces the worker's
    saved state with what the line and the config file give, so also add each

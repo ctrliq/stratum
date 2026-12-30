@@ -3,25 +3,34 @@
 # driver and its deterministic regression test; it intentionally has no setup or
 # side effects of its own.
 
-# New artifacts print the key-file path as the final field on the HA join
-# line. Older release artifacts still print the inline key; accept both without
-# ever evaluating CLI output as shell code.
+# New artifacts print the paths of the token file and the key file on the join
+# line. Older release artifacts still print the inline token and key; accept
+# both without ever evaluating CLI output as shell code.
 parse_join_credentials() {
   local parsed
-  TOKEN='' CAHASH='' CERTKEY_FILE='' CERTKEY=''
-  parsed=$(join_flag_values "$1" --token --discovery-token-ca-cert-hash --certificate-key-file --certificate-key) || return 1
-  { IFS= read -r TOKEN; IFS= read -r CAHASH; IFS= read -r CERTKEY_FILE; IFS= read -r CERTKEY || true; } <<<"$parsed"
-  [[ -n $TOKEN && -n $CAHASH && ( -n $CERTKEY_FILE || -n $CERTKEY ) ]]
+  TOKEN='' TOKEN_FILE='' CAHASH='' CERTKEY_FILE='' CERTKEY=''
+  parsed=$(join_flag_values "$1" --token --token-file --discovery-token-ca-cert-hash --certificate-key-file --certificate-key) || return 1
+  { IFS= read -r TOKEN; IFS= read -r TOKEN_FILE; IFS= read -r CAHASH; IFS= read -r CERTKEY_FILE; IFS= read -r CERTKEY || true; } <<<"$parsed"
+  [[ ( -n $TOKEN || -n $TOKEN_FILE ) && -n $CAHASH && ( -n $CERTKEY_FILE || -n $CERTKEY ) ]]
 }
 
 # A control-plane token can read the shared CA material, so workers join with
 # their own token, parsed from a plain `token create`'s worker line.
 parse_worker_credentials() {
   local parsed
-  WORKER_TOKEN='' WORKER_CAHASH=''
-  parsed=$(join_flag_values "$1" --token --discovery-token-ca-cert-hash) || return 1
-  { IFS= read -r WORKER_TOKEN; IFS= read -r WORKER_CAHASH || true; } <<<"$parsed"
-  [[ -n $WORKER_TOKEN && -n $WORKER_CAHASH ]]
+  WORKER_TOKEN='' WORKER_TOKEN_FILE='' WORKER_CAHASH=''
+  parsed=$(join_flag_values "$1" --token --token-file --discovery-token-ca-cert-hash) || return 1
+  { IFS= read -r WORKER_TOKEN; IFS= read -r WORKER_TOKEN_FILE; IFS= read -r WORKER_CAHASH || true; } <<<"$parsed"
+  [[ ( -n $WORKER_TOKEN || -n $WORKER_TOKEN_FILE ) && -n $WORKER_CAHASH ]]
+}
+
+# take_token_file HANDLE PATH — print the join token in PATH on HANDLE, then
+# remove the file: this driver holds the token from here.
+take_token_file() {
+  local tok
+  tok=$(backend_ssh "$1" "cat -- $(printf '%q' "$2") && rm -f -- $(printf '%q' "$2")") || return 1
+  [[ $tok =~ ^[a-z0-9]{6}\.[a-z0-9]{16}$ ]] || return 1
+  printf '%s\n' "$tok"
 }
 
 # join_flag_values LINE FLAG... — each flag's value, one per line, "" if absent.

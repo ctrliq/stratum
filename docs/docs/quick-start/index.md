@@ -111,14 +111,18 @@ for that, the firewall port, and the other ways to connect.
     ```
 
     It prints a complete join command, including the CA pin: the hash that lets
-    the new node check that it reached your cluster.
+    the new node check that it reached your cluster. It writes the token to a
+    `0600` file, and prints the file's path rather than the token.
 
-2. On the new node, install the binary as in step 1, then run the printed
+2. Copy the token file to the same path on the new node, for example with `scp`.
+   Keep it readable by root only (`0600`).
+
+3. On the new node, install the binary as in step 1, then run the printed
    command. It has this form:
 
     ```console
     # /usr/local/bin/stratum up --worker --server https://<controller>:6443 \
-      --token <token> \
+      --token-file <path-to-token-file> \
       --discovery-token-ca-cert-hash sha256:<pin>
     ```
 
@@ -126,11 +130,15 @@ for that, the firewall port, and the other ways to connect.
     the printed command also carries `--pod-cidr`, `--service-cidr` or
     `--cluster-domain`. Keep them.
 
-3. On the controller, check that the worker reaches `Ready`:
+4. On the controller, check that the worker reaches `Ready`:
 
     ```console
     # /usr/local/bin/stratum kubectl get nodes
     ```
+
+5. Delete the token file from both nodes. To join several workers with one
+   token, copy the file to each of them, and delete every copy once they are
+   all `Ready`.
 
 If the join fails with `connect: no route to host` for `<controller>:6443`,
 and the message says `a firewall on the control plane or between the nodes may
@@ -148,9 +156,13 @@ machine means the same thing for port `6443`.
 
 If the join stops with
 `worker join needs --server, --token and --discovery-token-ca-cert-hash`, the
-command is missing one of the three. Run the printed command whole. To keep the
-token out of your shell history, pass it with `--token-file <file>` or in
-`$STRATUM_TOKEN` in place of `--token`.
+command is missing one of the three. Run the printed command whole. It gives the
+token with `--token-file`. `$STRATUM_TOKEN` works too. Do not type the token
+after `--token`: `stratum up` keeps running, and every local user can read its
+arguments until it restarts.
+
+If the join stops with `read --token-file <path>: ... no such file or directory`
+or `--token-file <path> is empty`, copy the token file to the new node again.
 
 A token expires after 24 hours by default. A join with an expired token waits
 for about 30 seconds, then fails with

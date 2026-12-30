@@ -62,8 +62,22 @@ func TestResolveTokenUnreadableFileIsAnError(t *testing.T) {
 	}
 }
 
+// A copy cut short leaves an empty file on the joining node. The error must
+// name it, not fall through to the environment or to a refusal about --token.
+func TestResolveTokenEmptyFileIsAnError(t *testing.T) {
+	t.Setenv(tokenEnvVar, "env-token")
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(" \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveToken("", file)
+	if err == nil || !strings.Contains(err.Error(), "--token-file "+file+" is empty") {
+		t.Errorf("resolveToken on an empty file = %q, %v; want an error naming it", got, err)
+	}
+}
+
 // TestTokenGuidanceNamesOnlyWiredMechanisms is the guard that would have caught
-// the unwired-env-var defect. Every mechanism the worker guidance recommends
+// the unwired-env-var defect. Every mechanism the --token help recommends
 // must actually be implemented — the defect was a true-looking sentence with
 // nothing behind it.
 func TestTokenGuidanceNamesOnlyWiredMechanisms(t *testing.T) {

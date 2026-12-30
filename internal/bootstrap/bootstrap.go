@@ -188,7 +188,8 @@ the next time the component starts. On EVERY control-plane node:
 
 Every control plane, not just one: kube-controller-manager leader-elects, so the
 signer runs on whichever node holds the lease. Then re-run ` + "`stratum token create`" + ` on a
-control plane and retry this join with the token it prints.`
+control plane, copy the files it names to this node, and retry with the join
+command it prints.`
 
 // DiscoverCA fetches the kube-public cluster-info ConfigMap (TLS-insecure, since
 // we don't trust the server yet), authenticates it with the bootstrap token's

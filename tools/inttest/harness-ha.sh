@@ -174,7 +174,7 @@ ha_bring_up() {
 }
 
 # ha_seed_up — cp1 up with the API on the VIP, and a control-plane join
-# command minted on it (JOIN_TOKEN, JOIN_CAHASH, JOIN_KEY_FILE).
+# command minted on it (JOIN_TOKEN_FILE, JOIN_CAHASH, JOIN_KEY_FILE).
 ha_seed_up() {
   node_up cp1
   wait_for "cp1 to start" 600 node_started cp1 || { node_log cp1; return 1; }
@@ -197,12 +197,32 @@ ha_seed_up() {
   parse_join "$line" || { echo "no parseable --join line in token output" >&2; return 1; }
 }
 
+# copy_secret FILE FROM TO — copy a secret's file between nodes to the same
+# path, FROM -> host -> TO on stdin, never through argv.
+copy_secret() {
+  on "$2" "cat -- '$1'" | on "$3" "mkdir -p '$(dirname "$1")' && umask 077 && cat > '$1'"
+}
+
+# assert_token_not_in_argv NODE FILE — no process on NODE has the join token in
+# FILE among its arguments. grep takes the token from FILE, so that its own
+# arguments do not hold it.
+assert_token_not_in_argv() {
+  local pids
+  if ! pids=$(on "$1" "test -s '$2' || exit 3; grep -lsFf '$2' /proc/[0-9]*/cmdline; [ \$? -le 2 ]"); then
+    fail "$1: could not search the process arguments for the join token"
+  elif [[ -n $pids ]]; then
+    fail "$1: the join token is in the arguments of: $pids"
+  else
+    pass "$1: no process has the join token in its arguments"
+  fi
+}
+
 # ha_join_start NODE — start NODE's control-plane join through the VIP with
 # the command ha_seed_up minted, and return without waiting for it.
 ha_join_start() {
-  # The key file, cp1 -> host -> node, never through argv.
-  on cp1 "cat -- '$JOIN_KEY_FILE'" | on "$1" "mkdir -p '$(dirname "$JOIN_KEY_FILE")' && umask 077 && cat > '$JOIN_KEY_FILE'"
-  node_up "$1" --join "https://$HA_VIP:6443" --token "$JOIN_TOKEN" \
+  copy_secret "$JOIN_TOKEN_FILE" cp1 "$1"
+  copy_secret "$JOIN_KEY_FILE" cp1 "$1"
+  node_up "$1" --join "https://$HA_VIP:6443" --token-file "$JOIN_TOKEN_FILE" \
     --discovery-token-ca-cert-hash "$JOIN_CAHASH" --certificate-key-file "$JOIN_KEY_FILE"
 }
 
@@ -210,23 +230,25 @@ ha_join_start() {
 ha_join() {
   ha_join_start "$1"
   wait_for "$1 to join" 600 node_started "$1" || { node_log "$1"; return 1; }
+  assert_token_not_in_argv "$1" "$JOIN_TOKEN_FILE"
 }
 
-# parse_join LINE — token, CA hash and key-file path out of the `--join` line,
-# without evaluating it as shell (the same parse tools/ostests uses).
+# parse_join LINE — token-file path, CA hash and key-file path out of the
+# `--join` line, without evaluating it as shell (the same parse tools/ostests
+# uses).
 parse_join() {
   local parsed
   parsed=$(python3 -c '
 import shlex, sys
 args = shlex.split(sys.stdin.read())
 out = []
-for flag in ("--token", "--discovery-token-ca-cert-hash", "--certificate-key-file"):
+for flag in ("--token-file", "--discovery-token-ca-cert-hash", "--certificate-key-file"):
     i = args.index(flag)
     out.append(args[i + 1])
 print("\n".join(out))
 ' <<<"$1") || return 1
-  { IFS= read -r JOIN_TOKEN; IFS= read -r JOIN_CAHASH; IFS= read -r JOIN_KEY_FILE; } <<<"$parsed"
-  [[ -n $JOIN_TOKEN && -n $JOIN_CAHASH && -n $JOIN_KEY_FILE ]]
+  { IFS= read -r JOIN_TOKEN_FILE; IFS= read -r JOIN_CAHASH; IFS= read -r JOIN_KEY_FILE; } <<<"$parsed"
+  [[ -n $JOIN_TOKEN_FILE && -n $JOIN_CAHASH && -n $JOIN_KEY_FILE ]]
 }
 
 node_log() { echo "--- $1: supervisor log (tail) ---" >&2; on "$1" "tail -40 /tmp/stratum.log" >&2 || true; }

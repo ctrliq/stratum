@@ -115,25 +115,39 @@ health_command=$(cat "$COMMAND_FILE")
   || fail 'legacy probe injected unavailable TLS credentials'
 
 # Exercise the real parser against both current and release-branch output.
-parse_join_credentials "stratum up --join https://cp:6443 --token test.token --discovery-token-ca-cert-hash sha256:aa --certificate-key-file '/tmp/key with spaces'" \
+parse_join_credentials "stratum up --join https://cp:6443 --token-file '/tmp/token with spaces' --discovery-token-ca-cert-hash sha256:aa --certificate-key-file '/tmp/key with spaces'" \
   || fail 'file handoff did not parse'
-[[ $CERTKEY_FILE == '/tmp/key with spaces' && -z $CERTKEY && $TOKEN == test.token && $CAHASH == sha256:aa ]] \
+[[ $CERTKEY_FILE == '/tmp/key with spaces' && -z $CERTKEY && $TOKEN_FILE == '/tmp/token with spaces' && -z $TOKEN && $CAHASH == sha256:aa ]] \
   || fail 'file handoff parsed incorrectly'
 parse_join_credentials 'stratum up --join https://cp:6443 --token test.token --discovery-token-ca-cert-hash sha256:aa --certificate-key legacy-key' \
   || fail 'legacy handoff did not parse'
-[[ $CERTKEY == legacy-key && -z $CERTKEY_FILE ]] || fail 'legacy key or stale file path'
+[[ $CERTKEY == legacy-key && -z $CERTKEY_FILE && $TOKEN == test.token && -z $TOKEN_FILE ]] || fail 'legacy secrets or stale file path'
 if parse_join_credentials 'stratum up --join https://cp --token test.token'; then
   fail 'incomplete handoff accepted'
 fi
-parse_worker_credentials "stratum up --worker --server https://cp:6443 --token worker.token --discovery-token-ca-cert-hash sha256:bb --pod-cidr '10.42.0.0/16'" \
+parse_worker_credentials "stratum up --worker --server https://cp:6443 --token-file '/tmp/worker token' --discovery-token-ca-cert-hash sha256:bb --pod-cidr '10.42.0.0/16'" \
   || fail 'worker join line did not parse'
-[[ $WORKER_TOKEN == worker.token && $WORKER_CAHASH == sha256:bb ]] || fail 'worker join line parsed incorrectly'
+[[ $WORKER_TOKEN_FILE == '/tmp/worker token' && -z $WORKER_TOKEN && $WORKER_CAHASH == sha256:bb ]] || fail 'worker join line parsed incorrectly'
+parse_worker_credentials 'stratum up --worker --server https://cp:6443 --token worker.token --discovery-token-ca-cert-hash sha256:bb' \
+  || fail 'legacy worker join line did not parse'
+[[ $WORKER_TOKEN == worker.token && -z $WORKER_TOKEN_FILE ]] || fail 'legacy worker token or stale file path'
 if parse_worker_credentials 'stratum up --worker --server https://cp --token worker.token'; then
   fail 'worker line without a CA hash accepted'
 fi
 if parse_worker_credentials 'stratum up --worker --server https://cp --discovery-token-ca-cert-hash sha256:bb'; then
   fail 'worker line without a token accepted'
 fi
+
+# The token is read from its file and the file is removed; a file that does not
+# hold a token is refused rather than passed on as one.
+backend_ssh() { [[ $1 == cp1 ]] && bash -c "$2"; }
+token_file="$TEST_TMP/join token"
+echo abcdef.0123456789abcdef >"$token_file"
+[[ $(take_token_file cp1 "$token_file") == abcdef.0123456789abcdef ]] || fail 'token file was not read'
+[[ ! -e $token_file ]] || fail 'token file was not removed'
+if take_token_file cp1 "$token_file" 2>/dev/null; then fail 'missing token file accepted'; fi
+: >"$token_file"
+if take_token_file cp1 "$token_file"; then fail 'empty token file accepted'; fi
 
 # The backend mock implements the transport contract: secret bytes use stdin,
 # never a command argument or the helper output. No actual remote host needed.
@@ -255,21 +269,24 @@ backend_ssh() {
     cp1:*'uname -m'*) echo x86_64 ;;
     w1:*'uname -m'*) echo aarch64 ;;
     *'token create'*) printf '%s\n' \
-      'stratum up --join https://10.0.0.1:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:00 --certificate-key-file /run/k' \
-      'stratum up --worker --server https://10.0.0.1:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:00' ;;
+      "stratum up --join https://10.0.0.1:6443 --token-file '/run/t' --discovery-token-ca-cert-hash sha256:00 --certificate-key-file '/run/k'" \
+      "stratum up --worker --server https://10.0.0.1:6443 --token-file '/run/t' --discovery-token-ca-cert-hash sha256:00" ;;
+    'cp1:cat -- /run/t && rm -f -- /run/t') echo abcdef.0123456789abcdef ;;
+    w1:*' up '*) echo "$2" >>"$UP_LOG" ;;
     *'get nodes --no-headers'*) echo 2 ;;
     *admin.conf*) echo 'server: https://10.0.0.1:6443' ;;
   esac
 }
 EOF
 : >"$tree/artifact-arm64"
-export SCP_LOG=$TEST_TMP/scp
+export SCP_LOG=$TEST_TMP/scp UP_LOG=$TEST_TMP/up
 : >"$SCP_LOG"
 PATH="$tree/bin:$PATH" PROVISION_BACKEND=mixed CLUSTER_NAME=m ARCH=amd64 WORKER1_ARCH=arm64 \
   "$tree/tools/ostests/provision.sh" "$tree/artifact" "$tree/artifact-arm64" >/dev/null 2>"$TEST_TMP/provision-err" \
   || fail "provision.sh failed against the mixed stub backend: $(tail -3 "$TEST_TMP/provision-err")"
 grep -qxF "cp1 $tree/artifact" "$SCP_LOG" || fail "the amd64 node did not get the ARCH artifact: $(cat "$SCP_LOG")"
 grep -qxF "w1 $tree/artifact-arm64" "$SCP_LOG" || fail "the arm64 node did not get the WORKER1_ARCH artifact: $(cat "$SCP_LOG")"
+grep -q -- '--worker .*--token abcdef.0123456789abcdef ' "$UP_LOG" || fail "the worker did not join with the token from the token file: $(cat "$UP_LOG")"
 [[ $(wc -l <"$SCP_LOG" | tr -d ' ') == 2 ]] || fail "expected one copy per node: $(cat "$SCP_LOG")"
 
 : >"$SCP_LOG"
