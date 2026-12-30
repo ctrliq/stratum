@@ -1598,8 +1598,7 @@ func backupManifests(ts string) (string, error) {
 }
 
 // rollbackNode restores every tracked backup, bounces the host processes when
-// their binaries were already swapped (restored manifests need no help —
-// kubelet picks them up on its own), and wraps cause in the rollback outcome.
+// their binaries were already swapped, and wraps cause in the rollback outcome.
 //
 // The honesty contract: never claim a rollback that did not happen. A restore
 // can fail for the same reason the upgrade did (e.g. disk full), leaving the
@@ -2850,10 +2849,6 @@ func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) er
 			fmt.Fprintf(w, "  WARN: the manifests were not restored: %v; under containerd's SELinux labelling the "+
 				"restored control plane would run as container_t, without access to its certificates or etcd's data\n", unconfineErr)
 		}
-		// Restored manifests need no help — kubelet re-reads its staticPodPath
-		// on its own. The host binaries and the operator (the stratum binary
-		// just changed under it) need a supervisor restart.
-		//
 		// Every host process the supervisor manages, not only the running ones:
 		// one crash-looping on the upgrade's binaries, or stopped, is what this
 		// rollback is here to bring back. Restart starts a unit that is down
