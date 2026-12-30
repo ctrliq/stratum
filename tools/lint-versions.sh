@@ -67,6 +67,10 @@ is_allowed() {
     # fence was derived from. The fences are ceilings, not pins, and
     # tools/gen-fences.sh --check is what keeps them honest.
     renovate.json5) return 0 ;;
+    # Pulumi YAML resource options take literals, so the ostests program carries
+    # a copy of gcp_provider_version. tools/test-ostests-backends.sh asserts it
+    # agrees with the manifest, as the pnpm_version check below does for dash/.
+    tools/ostests/gcp/Pulumi.yaml) return 0 ;;
     # A fixture table of candidate versions to accept and reject: its whole job
     # is to contain version literals that are deliberately not pins.
     tools/test-fences.sh) return 0 ;;

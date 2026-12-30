@@ -79,6 +79,16 @@
       ],
     },
     {
+      description: "The Pulumi gcp provider's second home: Pulumi YAML resource options take \
+        literals, so tools/ostests/gcp/Pulumi.yaml carries a copy of gcp_provider_version in \
+        build/versions.mk. The packageRule that groups pulumi/pulumi-gcp moves both in one PR.",
+      customType: "regex",
+      managerFilePatterns: ["/^tools/ostests/gcp/Pulumi\\.yaml$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version: (?<currentValue>\\S+)",
+      ],
+    },
+    {
       description: "Digest-pinned runtime images",
       customType: "regex",
       managerFilePatterns: ["/^build/images\\.txt$/"],
@@ -132,6 +142,19 @@
       matchPackageNames: ["pnpm"],
       groupName: "pnpm",
       groupSlug: "pnpm",
+    },
+    {
+      description: "pulumi/pulumi-gcp in ONE PR across both places it appears: gcp_provider_version \
+        in build/versions.mk and the copy in tools/ostests/gcp/Pulumi.yaml. \
+        tools/test-ostests-backends.sh asserts the two agree, so a PR that moved only one \
+        would fail its own lint. Matching by name with no matchManagers is what puts both \
+        under one branch.",
+      matchPackageNames: ["pulumi/pulumi-gcp"],
+      groupName: "pulumi gcp provider",
+      groupSlug: "pulumi-gcp",
+      // Not :automergeMinor's default: this pin feeds a real-cloud run that only
+      // the weekly matrix exercises, so a bump waits for a human.
+      automerge: false,
     },
     {
       description: "The revisioned pins in build/versions.mk track github-tags. The \

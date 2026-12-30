@@ -30,6 +30,7 @@ import (
 	"github.com/ctrliq/stratum/internal/ha"
 	"github.com/ctrliq/stratum/internal/host"
 	"github.com/ctrliq/stratum/internal/k8sutil"
+	"github.com/ctrliq/stratum/internal/k8sver"
 	"github.com/ctrliq/stratum/internal/kubeconfig"
 	"github.com/ctrliq/stratum/internal/netcfg"
 	"github.com/ctrliq/stratum/internal/nodestate"
@@ -129,7 +130,7 @@ var (
 var (
 	rollbackNodeIP      = nodestate.NodeIP
 	rollbackMemberIPs   = ha.MemberClientIPs
-	rollbackEtcdRestore = etcdsnap.Restore
+	rollbackEtcdRestore = etcdsnap.RestoreContext
 )
 
 // waitHealthzCtx is k8sutil.WaitHealthzContext, indirected for tests. Every
@@ -1886,6 +1887,22 @@ func importStaged(w io.Writer) error {
 	return importStagedImages(context.Background(), w)
 }
 
+// refuseDowngrade applies Preflight's downgrade gate to this node: target is
+// what an upgrade would install, current what its kubelet reports. As in
+// Preflight, a version that cannot be read refuses nothing. Going back is
+// `stratum rollback`, which restores backups and never comes through here.
+func refuseDowngrade(target, current string) error {
+	t, tok := k8sver.ParseTarget(target)
+	cur, cok := k8sver.Parse(current)
+	if !tok || !cok {
+		return nil
+	}
+	if reason := downgradeReason(t, cur, "this node"); reason != "" {
+		return fmt.Errorf("stratum upgrade: %s; nothing was upgraded. `stratum rollback` undoes the last upgrade", reason)
+	}
+	return nil
+}
+
 // UpgradeNode upgrades this node to the executing binary's version:
 // controllers get image import + per-component manifest re-render with gates,
 // every node gets the host binary swap. Failures before config/argv refresh
@@ -1989,6 +2006,12 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	if err != nil {
 		return fmt.Errorf("stratum upgrade: %w; nothing was changed", err)
 	}
+	// Before anything is written, and before the refusals below that would ask
+	// for a retry of an upgrade this node can never take.
+	cur, verr := currentNodeVersion()
+	if err := refuseDowngrade(o.Target, cur); err != nil {
+		return err
+	}
 	// After the marker and the backups are read, so the refusal can say what an
 	// interrupted run left; before the marker is cleared and anything else is
 	// written.
@@ -2041,7 +2064,6 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 	// not answer then: "needs the upgrade" is what makes the orchestrator
 	// drain the node, and a question that could not be asked is no reason to drain it.
 	// An error exits 1, which the orchestrator refuses.
-	cur, verr := currentNodeVersion()
 	if verr != nil && o.Check {
 		return fmt.Errorf("stratum upgrade --check: read this node's version: %w", verr)
 	}
@@ -2497,6 +2519,13 @@ func handOverAndGate(w io.Writer, what string, gate func() error) (bool, error) 
 // leaving the new binary in place would silently re-do the upgrade.
 // With EtcdSnapshot set it additionally restores etcd (single-CP only).
 func RollbackNode(w io.Writer, o RollbackOptions) error {
+	return RollbackNodeContext(context.Background(), w, o)
+}
+
+// RollbackNodeContext is RollbackNode whose etcd restore ctx can cancel, as
+// etcdsnap.RestoreContext does. Nothing else reads ctx: the rest of the
+// rollback runs to its end, and what it restored stays restored.
+func RollbackNodeContext(ctx context.Context, w io.Writer, o RollbackOptions) error {
 	if o.SoakSec == 0 {
 		o.SoakSec = 15
 	}
@@ -2744,7 +2773,7 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 		// whole rollback, so the nested restore must not refuse against its
 		// own holder; NodeLockHeld lifts only that acquire, and the data lock
 		// stays the restore's to take.
-		err = rollbackEtcdRestore(w, etcdsnap.RestoreOptions{
+		err = rollbackEtcdRestore(ctx, w, etcdsnap.RestoreOptions{
 			Snapshot:       o.EtcdSnapshot,
 			Name:           version.EtcdName,
 			PeerURL:        peer,
@@ -2756,6 +2785,9 @@ func RollbackNode(w io.Writer, o RollbackOptions) error {
 			// upgrade marker in place and a retry would restore it again.
 			fmt.Fprintf(w, "  WARN: %v\n         restart the ones named above by hand\n", err)
 			err = nil
+		}
+		if errors.Is(err, context.Canceled) {
+			return fmt.Errorf("stratum rollback: etcd was not restored: %w", err)
 		}
 		if err != nil {
 			return err

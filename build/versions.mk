@@ -71,8 +71,8 @@ kubernetes_binaries = kubelet kubectl
 # --- containerd --------------------------------------------------------------
 
 # renovate: datasource=github-tags depName=containerd/containerd
-containerd_version = 2.4.3
-containerd_revision = 4c315d1b6e22360ebab31214e9e4302f503988df
+containerd_version = 2.4.4
+containerd_revision = 575b6ec1f834632945ce544c157809932e75af95
 containerd_buildimage = $(default_buildimage)
 containerd_build_go_tags = apparmor selinux
 containerd_build_go_cgo_enabled = 0
@@ -82,8 +82,8 @@ containerd_binaries = containerd containerd-shim-runc-v2 ctr
 # --- runc --------------------------------------------------------------------
 
 # renovate: datasource=github-tags depName=opencontainers/runc
-runc_version = 1.6.0
-runc_revision = 8445dfbfd07c1253fbe1264277655037e62bb1d6
+runc_version = 1.6.1
+runc_revision = 37b7bd4ed6b544b5fe01ef2787252aff23531f21
 runc_buildimage = $(default_buildimage)
 runc_build_go_tags = seccomp urfave_cli_no_docs
 # runc needs cgo for libseccomp; static link against musl.
@@ -208,6 +208,17 @@ image_registry = ghcr.io/ctrliq/stratum
 mkdocs_version = 1.6.1
 # renovate: datasource=pypi depName=mkdocs-material
 mkdocs_material_version = 9.8.2
+
+# The Pulumi gcp provider behind the ostests program. Pinned so `pulumi up` never
+# resolves "latest" through api.github.com, which is unauthenticated and
+# rate-limited on shared runner IPs. The pinned plugin download still tries GitHub
+# first, authenticated by the workflows' GITHUB_TOKEN, and falls back to
+# get.pulumi.com. Pulumi YAML resource options take literals
+# only, so tools/ostests/gcp/Pulumi.yaml carries a copy next to the same
+# annotation: Renovate bumps both in one PR (renovate.json5 groups them by
+# name), and tools/test-ostests-backends.sh fails if the two disagree.
+# renovate: datasource=github-releases depName=pulumi/pulumi-gcp
+gcp_provider_version = 10.6.0
 
 # --- SKE's own version ------------------------------------------------------
 # Full version string is v$(kubernetes_version)-stratum.<N>, derived by
