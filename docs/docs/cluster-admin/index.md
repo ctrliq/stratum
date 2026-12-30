@@ -9,6 +9,7 @@ plane.
 | Page | What it covers |
 |---|---|
 | [High Availability](high-availability.md) | Three control planes behind a virtual IP (VIP), and how Stratum manages etcd membership |
+| [Replacing a Failed Controller](replace-controller.md) | Replacing one lost control plane of three while the other two keep serving |
 | [Upgrades & Rollback](upgrades.md) | Rolling upgrades within the Kubernetes version skew rules, and rolling a node back |
 | [Snapshot & Restore](snapshot-restore.md) | Scheduled etcd snapshots, restoring from one, and rejoining a member |
 | [Backup Evidence](backup-evidence.md) | The backup-evidence read: the effective snapshot policy, the local and remote artifacts, and the maintenance diagnostics, served as one bounded JSON document |

@@ -91,6 +91,7 @@ nav:
   - Cluster Administration:
       - cluster-admin/index.md
       - High Availability: cluster-admin/high-availability.md
+      - Replacing a Failed Controller: cluster-admin/replace-controller.md
       - Upgrades & Rollback: cluster-admin/upgrades.md
       - Snapshot & Restore: cluster-admin/snapshot-restore.md
       - Backup Evidence: cluster-admin/backup-evidence.md
