@@ -411,6 +411,8 @@ func TestRollbackDowngradesEtcdBeforeRestoringIt(t *testing.T) {
 	setup := func(t *testing.T) (live string, backups []backupItem) {
 		backupFixture(t)
 		redirect(t, &version.K8sConfDir, t.TempDir())
+		// Restoring a manifest stops kubelet and starts it again.
+		swap(t, &restartUnit, func(string) error { return nil })
 		bak := oldManifestBackup(t)
 		live = filepath.Join(staticpod.Dir(), "etcd.yaml")
 		writeFile(t, live, etcdManifest(newEtcdImage), 0o600)

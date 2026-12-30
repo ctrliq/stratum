@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,6 +108,10 @@ func TestAtomicWritesSetTheModeBeforeTheSync(t *testing.T) {
 		return saved(f)
 	}
 	dir := t.TempDir()
+	// The temp file is created at 0600, so this one passes through unchanged.
+	if err := WriteFile(filepath.Join(dir, "secret"), []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := WriteFile(filepath.Join(dir, "unit"), []byte("u"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +130,8 @@ func TestAtomicWritesSetTheModeBeforeTheSync(t *testing.T) {
 	} else if fi.Mode().Perm() != 0o640 {
 		t.Errorf("mode = %v, want 0640", fi.Mode().Perm())
 	}
-	if len(modes) != 2 || modes[0] != 0o644 || modes[1] != 0o640 {
-		t.Errorf("modes at sync time = %v, want [-rw-r--r-- -rw-r-----]", modes)
+	if !slices.Equal(modes, []os.FileMode{0o600, 0o644, 0o640}) {
+		t.Errorf("modes at sync time = %v, want [-rw------- -rw-r--r-- -rw-r-----]", modes)
 	}
 }
 
@@ -462,5 +467,34 @@ func TestDefaultLabelerKeepsDiagnosticsOffStdout(t *testing.T) {
 	}
 	if len(stderr) == 0 {
 		t.Logf("the label route said nothing on this host (no selinuxfs?); only stdout-cleanliness is pinned here")
+	}
+}
+
+// RemoveLeftovers has to find what WriteFile itself leaves when it is cut
+// short, and nothing else.
+func TestRemoveLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hosts.toml")
+	if err := os.WriteFile(path, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := WriteFileWith(path, []byte("cut short"), 0o600, Seams{
+		SyncFile:       func(*os.File) error { return errors.New("power loss") },
+		RemoveTempName: func(string) error { return nil },
+	})
+	if err == nil {
+		t.Fatal("the write was not cut short")
+	}
+	for _, want := range []bool{true, false} {
+		removed, err := RemoveLeftovers(path)
+		if err != nil || removed != want {
+			t.Fatalf("RemoveLeftovers = %v, %v; want %v, nil", removed, err, want)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != "hosts.toml" {
+		t.Errorf("entries = %v, %v; want only hosts.toml", entries, err)
+	}
+	if removed, err := RemoveLeftovers(filepath.Join(dir, "absent", "f")); removed || err != nil {
+		t.Errorf("missing folder: RemoveLeftovers = %v, %v; want false, nil", removed, err)
 	}
 }

@@ -1,11 +1,13 @@
 package upgrade
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ctrliq/stratum/internal/cluster"
 	"github.com/ctrliq/stratum/internal/profile"
@@ -48,6 +50,9 @@ func TestMain(m *testing.M) {
 		return keys(path)
 	}
 	engineVersionOf = func(string) string { return "" }
+	// No containerd or supervisor in a unit test: nothing runs.
+	stopStaticContainers = func(context.Context, []string) error { return nil }
+	stopUnit = func(string, time.Duration) error { return nil }
 	// Not created here: the lock tests' helper processes run TestMain too and
 	// are killed, so a directory made up front would outlive them. A test
 	// that writes the record makes it.

@@ -20,6 +20,12 @@ nodes. Flags, refusals, timings and the objects an upgrade creates are listed in
   skips a minor version, downgrades any node, or changes the major version. It
   also refuses when the control plane would lose etcd quorum. See
   [Preflight refusals](../appendices/upgrade-reference.md#preflight-refusals).
+- A one-node upgrade refuses a Kubernetes version older than the node's, patch
+  versions included. It does not refuse a skipped minor version, so check that
+  yourself. To go back after an upgrade, [roll back the node](#roll-back-a-node).
+  An upgrade binary from before this check does not refuse when you run it
+  directly. See
+  [Single-node refusals](../appendices/upgrade-reference.md#single-node-refusals).
 - A control plane takes an etcd snapshot before it changes anything, as
   `/var/backups/etcd/pre-upgrade-<stamp>.db`. Keep it until the upgrade is
   done; see [Snapshot & Restore](snapshot-restore.md#where-snapshots-go).
@@ -39,6 +45,7 @@ link gives the check to run before you upgrade.
 | joins new workers during the upgrade | [Node client certificate approval](../appendices/upgrade-reference.md#node-client-certificate-approval) |
 | has a `HelmChart` with `spec.valuesSecrets` | [HelmCharts that take values from Secrets](../appendices/upgrade-reference.md#helmcharts-that-take-values-from-secrets) |
 | has nodes that declare `failure-domain.beta.kubernetes.io` or `beta.kubernetes.io/instance-type` labels | [Node labels a node can no longer declare](../appendices/upgrade-reference.md#node-labels-a-node-can-no-longer-declare) |
+| has a `CiliumNetworkPolicy` or `CiliumClusterwideNetworkPolicy` of your own | [Cilium policies that v1.20.6 rejects](../appendices/upgrade-reference.md#cilium-policies-that-v1206-rejects) |
 
 ## Stage the upgrade binary
 
@@ -374,6 +381,90 @@ process on them. It restores the newest backup set the last upgrade left; see
 
 3. Check the installed versions with `sudo /usr/local/bin/stratum version --components`.
 
+### What stops during a rollback
+
+`stratum rollback` restarts containerd and kubelet whenever it restores a backup
+set. The automatic rollback after a failed upgrade restarts them only if the
+upgrade had reached the host binaries.
+
+On a control plane, a rollback that changes a control-plane manifest also stops
+kubelet. It stops the static pods it is about to replace, such as
+the API server and etcd, and waits for them to exit. Only then does it restore
+the manifests and start kubelet, which starts the previous versions. Until they
+are up, this node's API server and etcd do not answer. On a single control
+plane, that is the whole cluster's API.
+
+This step does not stop your workload containers, or static pods whose manifests
+do not change. The exception is the API server, which stops whenever etcd is
+replaced. The automatic rollback after a failed upgrade works the same way.
+
+`stratum rollback` restores the `stratum` binary last, after the restored node
+passes its [health gate](../appendices/upgrade-reference.md#the-node-health-gate).
+The automatic rollback waits for no gate and restores it after everything else.
+
+### If a rollback is INCOMPLETE
+
+A rollback that could not restore everything exits with an error such as:
+
+```text
+rollback was INCOMPLETE — <names> still on the new version (backups: *.bak-<stamp>)
+```
+
+The node is running a mix of versions. The error names what was not restored;
+`manifests` means the control-plane manifests. While anything is not restored, or
+a host process has not come back, the `stratum` binary stays on the new version
+too, so that the rerun uses the same build.
+A `WARN` line above the error gives the cause. If kubelet or a static pod does
+not stop in time, for example, the rollback leaves the manifests as they were
+and starts kubelet again.
+
+`stratum rollback` can also restore everything else and then fail a health
+gate. The error starts with `rollback health gate failed` or
+`rollback <component> gate`. The node then runs the previous host binaries and
+control-plane manifests with the new `stratum` binary, so that the rerun uses
+the same rollback.
+
+While the `stratum` binary is still the new version, do not restart the
+`stratum` service or reboot before the rerun. On a control plane, the new
+`stratum` writes its own manifests again when it starts. If that happens, run
+the rollback again.
+
+After a failed upgrade, the error starts with
+`upgrade failed and rollback was INCOMPLETE`. It can also say that every backup
+was restored but a host process did not come back. If it says that the rollback
+did not start, a check before the restore failed and nothing was restored. The
+error gives the reason. On a cluster with more than one control plane, that can
+be [etcd's storage version](#rolling-back-across-an-etcd-minor-version).
+
+Fix the cause, then run `sudo /usr/local/bin/stratum rollback` again. Keep the
+`*.bak-<stamp>` backups: the rerun restores from them.
+
+!!! warning "Do not interrupt a rollback"
+    A rollback killed partway, by Ctrl-C or a lost SSH session for example, can
+    leave kubelet stopped. The supervisor does not start it again on its own.
+    The replaced static pods can be stopped too. Run
+    `sudo /usr/local/bin/stratum rollback` again: it starts kubelet and
+    finishes the restore.
+
+### Before you roll back
+
+Roll back control planes one at a time. A rollback that replaces etcd stops that
+node's etcd and API server while it restores them.
+
+With two control planes, etcd has no quorum while one of them is stopped, however
+healthy the other is. Plan for the API to be unavailable for up to about three
+minutes during each rollback. Meanwhile the healthy member's liveness probe
+fails too, and kubelet can restart it; both members recover without your help.
+The same applies to three control planes with one already down.
+
+Start only while every etcd member is healthy, and wait for the node to be Ready.
+A node can report Ready through another control plane's API server before its own
+etcd is back, so check etcd again before you roll back the next control plane:
+
+```console
+# /usr/local/bin/stratum etcdctl endpoint health --cluster
+```
+
 A release from before node labels, taints and runtime handlers drops them from
 `/var/lib/stratum/config/node.yaml` when it rewrites that file, and a worker restart
 never reads `spec.node`. After you roll a worker back to such a release and
@@ -388,9 +479,11 @@ A rollback that restores host binaries needs only the stratum supervisor to be
 running. It recovers a node whose kubelet or containerd is crash-looping on the
 new binaries. A rollback that restores no host binary needs every host process
 running. That is a rollback that only restores `--etcd-snapshot`, or one from an
-upgrade interrupted before its host binaries were swapped. `stratum upgrade` refuses on a node with a host process down, and
-suggests `stratum rollback` when an interrupted upgrade left a backup set that
-can recover it. Roll back, then re-run the upgrade.
+upgrade interrupted before its host binaries were swapped. For the second only,
+kubelet may be down if an unfinished rollback stopped it. `stratum upgrade`
+refuses on a node with a host process down, and suggests `stratum rollback` when
+an unfinished rollback stopped kubelet, or when an interrupted upgrade left a
+backup set that can recover the node. Roll back, then re-run the upgrade.
 
 A control plane joins as an etcd learner, and its own controller promotes it to
 a voter once it has caught up. A release from before learner joins does not
@@ -494,11 +587,15 @@ when it cannot confirm the member count. For an HA cluster, use
 | `stratum upgrade: <operation> is already running on this node (pid <pid> holds <lock file>); nothing was changed` | Another upgrade, rollback or other node maintenance is running. Wait for it to finish, then retry. `--dry-run` is never refused this way. |
 | `--target takes the bare Kubernetes version: use --target <version>, not "<target>" …` | Pass the version the message names. |
 | `--target <t> does not match the upgrade binary <path>, which installs Kubernetes <v> — wrong artifact staged?` | Stage the binary for `<t>`, or pass `--target <v>`. |
+| `downgrade not allowed (target <t> < this node <v>); nothing was upgraded. …` | The upgrade binary installs an older Kubernetes version than the node runs. Stage a binary for `<v>` or newer. To undo the last upgrade, see [Roll back a node](#roll-back-a-node). |
+| `cannot tell which Kubernetes version the upgrade binary <path> installs: …; nothing was upgraded` | The installed `stratum` could not read a version from `<path> version --components`. Run that command to see what it prints. `kubernetes unknown` means the binary was built without its version stamps, so use a release binary. Otherwise, check that the file is a complete `stratum` binary for this node's architecture, then retry. |
 | `the upgrade binary at <path> on this node is not the one the cluster upgrade is rolling out …` | Stage the same build at that path on every node, then re-run. |
 | `containerd <installed version> is installed but the runtime serving /run/stratum/containerd/containerd.sock reports <running version> — …` | A containerd the supervisor did not start holds the socket. Remove it as described in [A containerd Stratum did not start](../runtime/index.md#a-containerd-stratum-did-not-start), then run the upgrade again. |
 | `kubelet <installed> is installed but node <name> reports kubelet <running>` | The kubelet did not come back on the new version. Check its log, `/var/lib/stratum/log/kubelet.log`. |
 | `the supervisor did not come back on <installed binary> with every component running within 3m0s (…)` | The upgrade keeps the new build and does not roll back. See [The supervisor restart](../appendices/upgrade-reference.md#the-supervisor-restart). |
 | `stratum rollback: this control plane restarts with … <path> (…), which sets <key> (…) …; nothing was changed` | The release the rollback restores does not read `<key>` and would refuse the config. Remove the key from the config, then roll back. See [Roll back a node](#roll-back-a-node). |
+| `stratum rollback: cannot tell which … this control plane's unit restarts it with: …; nothing was changed` | Run `systemctl cat stratum`. Remove a drop-in's `ExecStart=` override, or correct a hand-edited or malformed `ExecStart=` in the unit itself. Run `sudo systemctl daemon-reload`, then roll back. |
+| `stratum rollback: cannot tell whether the restored build loads … <path> (…): …; nothing was changed` | The config does not load. Correct the file the message names, then roll back. |
 | `the in-progress upgrade marker /var/lib/stratum/upgrade/in-progress.json …` | The marker of an interrupted upgrade cannot be read. Check the `*.bak-<stamp>` backups, then delete the file. |
 | `<node> hosts a CoreDNS replica and no other replica became Ready within 5m0s; …` | Get a CoreDNS replica Ready on another node, then re-run the cluster upgrade. |
 | `kube-system/stratum-upgrade-node-checks: check "<name>": …` | An entry in the post-upgrade checks is malformed. Nothing was changed. Fix the entry the message names; the rules are in [Post-upgrade node checks](../appendices/upgrade-reference.md#post-upgrade-node-checks). |

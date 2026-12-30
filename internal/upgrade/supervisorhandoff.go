@@ -16,6 +16,7 @@ import (
 // The supervisor handoff's host-bound steps, indirected for tests.
 var (
 	runningSupervisor   = comps.Supervisor
+	supervisorPID       = comps.SupervisorPID
 	reexecSupervisor    = func() error { return supervisor.DialReExec(version.ControlSocket) }
 	serviceMainPID      = host.UnitMainPID
 	serviceExecPath     = host.UnitExecPath

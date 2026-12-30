@@ -48,10 +48,20 @@ patches including CVE fixes, and correct defects in Stratum's own code.
 ## Upgrading between releases
 
 See [Upgrades & Rollback](../cluster-admin/upgrades.md). The short version:
-one minor at a time, no downgrades, no cross-major changes, and the tooling
-refuses rather than letting you find out afterwards.
+one minor at a time, no downgrades, no cross-major changes. A cluster upgrade
+refuses all three. A one-node upgrade refuses only a downgrade, and
+[only when a binary with that check runs it](../appendices/upgrade-reference.md#single-node-refusals).
 
 ### Changes awaiting release
+
+`stratum upgrade` on one node refuses a Kubernetes version older than the
+node's, patch versions included, and exits 1 before it upgrades anything.
+Before, only `--cluster` refused. With `--from`, the installed `stratum` checks
+the version the upgrade binary installs before it hands off, so it also refuses
+an older binary that lacks the check. Such a binary can still downgrade a node
+when you run it directly, or when the installed `stratum` lacks the check too.
+`stratum rollback` is unchanged. See
+[Single-node refusals](../appendices/upgrade-reference.md#single-node-refusals).
 
 A worker that is reinstalled and joins again while its old Node is still
 registered is now held. Its certificate request already waited for you to
@@ -164,6 +174,18 @@ does not read, naming the key and both releases, instead of restoring a
 `stratum` that refuses the config on every start. A rollback onto a release
 that reads the key is not refused. A backup set that restores a release from
 before this one has no record, and is refused for any such key.
+
+A rollback, by `stratum rollback` or after a failed upgrade, no longer starts
+the previous etcd, API server or scheduler while the newer one still runs, which
+could kill etcd. It stops kubelet and the control-plane pods it replaces, and
+waits for them to exit, before it restores their manifests. With two control
+planes, or three with one down, the API can be unavailable for up to about three
+minutes during each rollback. The `stratum` binary now goes back last, and stays
+on the new version if the rollback fails before that: do not restart it or
+reboot before you run `stratum rollback` again. `stratum rollback` also refuses
+a control plane when it cannot tell which config the node restarts with, or when
+that config does not load. See
+[Roll back a node](../cluster-admin/upgrades.md#roll-back-a-node).
 
 With the operator on, a cluster now carries a minimal `CiliumNetworkPolicy`
 for each of its own services that it runs: CoreDNS, the `local-path`
@@ -407,3 +429,27 @@ then drops the probes. On a node that was brought up before this release,
 install the package for the running kernel. Cilium then installs its rules, and
 the node needs no restart. See
 [Required packages](../installation/index.md#required-packages).
+
+**Check before upgrading:** Cilium v1.20.6 rejects some `CiliumNetworkPolicy` and
+`CiliumClusterwideNetworkPolicy` objects that earlier versions accept: those with
+certain `endPort`, ICMP `type` or CIDR values, such as an `endPort` beside
+a named port, or `type: "8"` in quotes. The upgrade can still succeed, but Cilium
+stops enforcing the whole policy, its egress and deny rules included. A workload that
+no other policy selects can become open to all traffic. Before you upgrade from a
+build with an earlier Cilium, find and resolve any policy whose latest edit Cilium
+already rejected: see
+[Check for rejected policies](../appendices/upgrade-reference.md#check-for-rejected-policies).
+`False` under `VALID` alone does not mean that. Then find and fix the policies
+Cilium v1.20.6 rejects, as the page below describes: some obvious edits open
+traffic that was blocked. Rolling back does not restore a policy
+whose latest edit was already rejected. Stratum's own policies are not
+affected. See
+[Cilium policies that v1.20.6 rejects](../appendices/upgrade-reference.md#cilium-policies-that-v1206-rejects).
+
+The Cilium update ships a new Envoy image, so `cilium-envoy` restarts. That briefly
+interrupts allowed HTTP traffic under a Cilium Layer 7 (L7) policy. In one upgrade
+test from Cilium v1.20.5, on arm64 with three control planes and one worker, that
+traffic dropped for up to 12 seconds during the upgrade and up to 10.5 seconds
+during rollback. Those are results from one test, not limits: yours can take
+longer. Denied traffic stayed blocked. Traffic without an L7 policy showed no
+drops, apart from single failed DNS probes during the upgrade.
