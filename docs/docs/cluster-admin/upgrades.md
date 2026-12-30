@@ -367,6 +367,11 @@ annotations.
 process on them. It restores the newest backup set the last upgrade left; see
 [What an upgrade leaves behind](../appendices/upgrade-reference.md#what-an-upgrade-leaves-behind).
 
+If the upgrade moved Cilium to v1.20.6 and you have Cilium policies of your own,
+run the pre-upgrade command in
+[Cilium policies that v1.20.6 rejects](../appendices/upgrade-reference.md#cilium-policies-that-v1206-rejects)
+first, and fix every policy that it lists with `CIDR`.
+
 1. Preview the rollback. It prints what it would restore and changes nothing:
 
     ```console
