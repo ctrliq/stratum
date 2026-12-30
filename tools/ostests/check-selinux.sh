@@ -16,12 +16,13 @@
 # upstream directory is container_ro_file_t; Stratum's containerd binary is
 # labelled container_runtime_exec_t; containerd's config sets
 # enable_selinux = true; every process a containerd shim started runs as
-# container_t or spc_t. Cluster-wide: every CoreDNS process runs as
+# container_t or spc_t, except the runtime's own in container_runtime_t that
+# are gone, or confined, 5s later. Cluster-wide: every CoreDNS process runs as
 # container_t with its own categories, a local-path PVC binds on a
 # container_file_t volume, and a container that re-opens /dev/stderr runs to
-# completion on every SELinux node. Last,
-# once everything above has run, no node has an AVC, USER_AVC or SELINUX_ERR
-# record since boot that names a container, kubelet or Stratum type or path.
+# completion on every SELinux node. Last, once everything above has run, no node
+# has an AVC, USER_AVC or SELINUX_ERR record since boot that names a container,
+# kubelet or Stratum type or path.
 # A node with SELinux disabled is skipped, and a cluster with none passes.
 set -euo pipefail
 
@@ -63,6 +64,23 @@ domain() {
   backend_ssh "$1" "ps -eo label=,comm= | awk -v c=$(printf '%q' "$2") '\$2 == c { split(\$1, f, \":\"); print f[3] }' | sort -u" </dev/null
 }
 
+# unconfined <handle>: "pid comm label" of each process below a containerd shim
+# that is neither container_t nor spc_t.
+unconfined() {
+  # shellcheck disable=SC2016  # expanded by the node's shell, which is the point
+  backend_ssh "$1" 'set -o pipefail; ps -eo pid=,ppid=,label=,comm= | awk '"'"'
+    { ppid[$1] = $2; label[$1] = $3; p = $1; sub(/^ *[^ ]+ +[^ ]+ +[^ ]+ +/, ""); comm[p] = $0 } # comm may hold spaces
+    END {
+      for (p in ppid) {
+        if (comm[p] ~ /^containerd-shim/) continue
+        for (a = ppid[p]; a > 1 && !(comm[a] ~ /^containerd-shim/); a = ppid[a]) {}
+        if (a <= 1) continue
+        split(label[p], f, ":")
+        if (f[3] != "container_t" && f[3] != "spc_t") print p " " comm[p] " " label[p]
+      }
+    }'"'"'' </dev/null
+}
+
 checked=0 cp1="" SELINUX_H=()
 for i in "${!HANDLES[@]}"; do
   role=${ROLES[$i]} handle=${HANDLES[$i]}
@@ -97,19 +115,25 @@ for i in "${!HANDLES[@]}"; do
     backend_ssh "$handle" "grep -Eq '^[[:space:]]*enable_selinux[[:space:]]*=[[:space:]]*true' /var/lib/stratum/config/containerd.toml" </dev/null \
       || fail "$handle: containerd.toml does not set enable_selinux = true"
   fi
-  # shellcheck disable=SC2016  # expanded by the node's shell, which is the point
-  unconfined=$(backend_ssh "$handle" 'ps -eo pid=,ppid=,label=,comm= | awk '"'"'
-    { ppid[$1] = $2; label[$1] = $3; comm[$1] = $4 }
-    END {
-      for (p in ppid) {
-        if (comm[p] ~ /^containerd-shim/) continue
-        for (a = ppid[p]; a > 1 && !(comm[a] ~ /^containerd-shim/); a = ppid[a]) {}
-        if (a <= 1) continue
-        split(label[p], f, ":")
-        if (f[3] != "container_t" && f[3] != "spc_t") print comm[p] " " label[p]
+  first=$(unconfined "$handle")
+  if [[ -n $first ]]; then
+    # Between the shim's fork and the entrypoint the runtime's own are named:
+    # runc; a number, runc init exec'd from /proc/self/fd/<n>; the three
+    # runc:[...] stages; and exe, a /proc/self/exe re-exec (user namespaces).
+    # They fail only if the PID is still unconfined 5s later, anything else when
+    # seen. shortcut: a container process with one of those names in the
+    # runtime's domain passes unless its PID is in both snapshots; match on the
+    # executable if that needs catching.
+    sleep 5
+    second=$(unconfined "$handle")
+    bad=$(awk '
+      function helper() { # exact name; ps appends " <defunct>" to an unreaped one
+        return $0 ~ /^[0-9]+ (runc(:\[(0:PARENT|1:CHILD|2:INIT)\])?|[0-9]+|exe)( <defunct>)? [^ ]*:container_runtime_t:[^ ]*$/
       }
-    }'"'"'' </dev/null)
-  [[ -z $unconfined ]] || fail "$handle: container processes run unconfined: ${unconfined//$'\n'/; }"
+      NR == FNR { seen[$1]; if (!helper()) print; next }
+      NF && ($1 in seen || !helper())' <(echo "$first") <(echo "$second") | sort -u)
+    [[ -z $bad ]] || fail "$handle: container processes run unconfined: ${bad//$'\n'/; }"
+  fi
 done
 
 if (( checked == 0 )); then
