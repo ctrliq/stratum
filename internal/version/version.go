@@ -132,8 +132,10 @@ var (
 	NodeUpgradeLockPath string
 	// RuntimeHandlersLockPath serialises reads and writes of the node's runtime handlers.
 	RuntimeHandlersLockPath string
-	PKIDir                  string
-	KubeconfigDir           string
+	// RegistryLockPath serialises applies of the registry configuration.
+	RegistryLockPath string
+	PKIDir           string
+	KubeconfigDir    string
 	// UpgradeStageDir is where an operator stages upgrade binaries. A cluster
 	// upgrade started through MCP runs only a binary staged here.
 	UpgradeStageDir string
@@ -292,6 +294,7 @@ func SetRoots(dataDir, confDir, runDir string) {
 	StartLockPath = RunDir + "-start.lock"
 	NodeUpgradeLockPath = RunDir + "-upgrade.lock"
 	RuntimeHandlersLockPath = RunDir + "-runtime-handlers.lock"
+	RegistryLockPath = RunDir + "-registry.lock"
 
 	PKIDir = filepath.Join(DataDir, "pki")
 	KubeconfigDir = filepath.Join(DataDir, "kubeconfig")
@@ -453,6 +456,12 @@ func nodeFileOwners() map[string]string {
 		// written by internal/cluster.
 		CiliumSettingsPath:         "internal/cluster",
 		K8sConfDir + "/components": "internal/cluster",
+
+		// containerd's registry configuration: the hosts.toml files, which
+		// can carry credentials and are read live on every pull, and the
+		// drop-in that points containerd at them.
+		CertsDir:        "internal/registry",
+		ContainerdConfD: "internal/registry",
 	}
 }
 

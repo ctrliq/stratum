@@ -25,6 +25,7 @@ import (
 	"github.com/ctrliq/stratum/internal/netcfg/netdefault"
 	"github.com/ctrliq/stratum/internal/nodestate"
 	"github.com/ctrliq/stratum/internal/profile/profiletest"
+	"github.com/ctrliq/stratum/internal/registry"
 	"github.com/ctrliq/stratum/internal/supervisor"
 	"github.com/ctrliq/stratum/internal/version"
 )
@@ -1007,7 +1008,9 @@ func nodeConfigsFixture(t *testing.T) string {
 	oldBin, oldConfig, oldSocket, oldImage := version.BinDir, version.ContainerdConfig, version.ControlSocket, SandboxImage
 	oldReg, oldCerts, oldConfD, oldRuntimeConfD := version.RegistriesConfig, version.CertsDir, version.ContainerdConfD, version.ContainerdRuntimeConfD
 	oldConf, oldPKI, oldLegacy := version.K8sConfDir, version.PKIDir, legacyHostConfig
+	oldLock := version.RegistryLockPath
 	t.Cleanup(func() {
+		version.RegistryLockPath = oldLock
 		version.BinDir, version.ContainerdConfig, version.ControlSocket, SandboxImage = oldBin, oldConfig, oldSocket, oldImage
 		version.RegistriesConfig, version.CertsDir, version.ContainerdConfD, version.ContainerdRuntimeConfD = oldReg, oldCerts, oldConfD, oldRuntimeConfD
 		version.K8sConfDir, version.PKIDir, legacyHostConfig = oldConf, oldPKI, oldLegacy
@@ -1021,6 +1024,7 @@ func nodeConfigsFixture(t *testing.T) string {
 	version.CertsDir = filepath.Join(dir, "certs.d")
 	version.ContainerdConfD = filepath.Join(dir, "conf.d", "stratum-registry.toml")
 	version.ContainerdRuntimeConfD = filepath.Join(dir, "conf.d", "stratum-runtime.toml")
+	version.RegistryLockPath = filepath.Join(dir, "registry.lock")
 	version.K8sConfDir = filepath.Join(dir, "kubelet")
 	version.PKIDir = joinedPKIDir(t)
 	SandboxImage = want
@@ -1133,10 +1137,11 @@ func TestWriteNodeConfigsKeepsTheLegacyConfigAndWritesBoth(t *testing.T) {
 func registryFixture(t *testing.T) {
 	t.Helper()
 	root := t.TempDir()
-	oldCerts, oldConfd, oldReg := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig
+	oldCerts, oldConfd, oldReg, oldLock := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath
 	t.Cleanup(func() {
-		version.CertsDir, version.ContainerdConfD, version.RegistriesConfig = oldCerts, oldConfd, oldReg
+		version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.RegistryLockPath = oldCerts, oldConfd, oldReg, oldLock
 	})
+	version.RegistryLockPath = filepath.Join(root, "registry.lock")
 	version.CertsDir = filepath.Join(root, "certs.d")
 	version.ContainerdConfD = filepath.Join(root, "conf.d", "stratum-registry.toml")
 	version.RegistriesConfig = filepath.Join(root, "registries.yaml")
@@ -1268,6 +1273,38 @@ func TestApplyRegistry_ReportsWhetherItRestarted(t *testing.T) {
 		}
 		if n := restarts(); n != 1 {
 			t.Errorf("the supervisor served %d restart ops, want 1", n)
+		}
+	})
+
+	t.Run("drop-in replaced but not durable: restarts and still reports the error", func(t *testing.T) {
+		restarts := fakeSupervisor(t, false)
+		registryFixture(t)
+		old := registry.SyncDir
+		t.Cleanup(func() { registry.SyncDir = old })
+		registry.SyncDir = func(string) error { return errors.New("input/output error") }
+
+		res, err := ApplyRegistry()
+		if !errors.Is(err, atomicfile.ErrNotDurable) {
+			t.Fatalf("ApplyRegistry = %v, want ErrNotDurable", err)
+		}
+		if !res.Restarted || restarts() != 1 {
+			t.Errorf("Restarted=%v after %d restart ops, want the new drop-in loaded", res.Restarted, restarts())
+		}
+	})
+
+	t.Run("drop-in not durable and restart refused: both errors", func(t *testing.T) {
+		fakeSupervisor(t, true)
+		registryFixture(t)
+		old := registry.SyncDir
+		t.Cleanup(func() { registry.SyncDir = old })
+		registry.SyncDir = func(string) error { return errors.New("input/output error") }
+
+		res, err := ApplyRegistry()
+		if !errors.Is(err, atomicfile.ErrNotDurable) || !strings.Contains(err.Error(), "restart containerd") {
+			t.Errorf("ApplyRegistry = %v, want both the sync and the restart error", err)
+		}
+		if res.Restarted || !res.Changed {
+			t.Errorf("Restarted=%v Changed=%v, want false, true", res.Restarted, res.Changed)
 		}
 	})
 
