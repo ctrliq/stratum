@@ -15,10 +15,13 @@ package operator
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,6 +53,9 @@ const (
 	// cheap ConfigMap read-modify-write that unions the local .applied.json
 	// into cluster state and retires the file once the migration closes.
 	inventorySyncInterval = 30 * time.Second
+
+	// helmAllowedRangesEnv is the default of --helm-allowed-ranges.
+	helmAllowedRangesEnv = "STRATUM_HELM_ALLOWED_RANGES"
 )
 
 // Options for Run, mirroring the `stratum operator` flags.
@@ -68,6 +74,10 @@ type Options struct {
 	// honored. Default false: a tenant CR cannot disable repo TLS verification on
 	// its own.
 	AllowInsecureHelmRepos bool
+	// HelmAllowedRanges are the private address ranges HelmCharts outside the
+	// privileged namespaces may be fetched from. Loopback and link-local
+	// addresses stay refused whatever it holds.
+	HelmAllowedRanges []netip.Prefix
 	// NodeIP is this control-plane node's address, used as the admission webhook's
 	// EndpointSlice endpoint so the apiserver can reach the (hostNetwork) webhook
 	// server. Empty disables the webhook on this instance — the reconcile
@@ -98,6 +108,10 @@ func ParseFlags(args []string) (Options, error) {
 		"comma-separated namespaces whose HelmCharts may target another namespace; all others are confined to their own")
 	fs.BoolVar(&o.AllowInsecureHelmRepos, "allow-insecure-helm-repos", false,
 		"permit a HelmChart's spec.insecureSkipTLSVerify to disable repo TLS verification (default: ignore it)")
+	// The supervisor starts the operator with fixed arguments, so a node sets
+	// this through the environment it was started with.
+	ranges := fs.String("helm-allowed-ranges", os.Getenv(helmAllowedRangesEnv),
+		"comma-separated private address ranges (CIDR) that HelmCharts outside the privileged namespaces may be fetched from; default: $"+helmAllowedRangesEnv)
 	fs.StringVar(&o.NodeIP, "node-ip", "",
 		"this node's IP; serves the requester-stamping admission webhook and registers its endpoint. Empty disables the webhook on this node")
 	fs.StringVar(&o.APIServerVIP, "apiserver-vip", "",
@@ -108,6 +122,10 @@ func ParseFlags(args []string) (Options, error) {
 		return o, err
 	}
 	o.PrivilegedNamespaces = splitNamespaces(*privileged)
+	var err error
+	if o.HelmAllowedRanges, err = parseAllowedRanges(*ranges); err != nil {
+		return o, fmt.Errorf("--helm-allowed-ranges (or $%s): %w", helmAllowedRangesEnv, err)
+	}
 	return o, nil
 }
 
@@ -268,24 +286,25 @@ func Run(ctx context.Context, o Options) error {
 		}()
 	}
 
+	lanes := newHelmLanes()
 	helmStep := func(loopCtx context.Context) {
-		refreshed := false
+		var refresh sync.Once // the pass's lanes share it
 		reconcileHelmCharts(loopCtx, dyn, o.Kubeconfig, helmPolicy{
 			privilegedNamespaces: o.PrivilegedNamespaces,
 			allowInsecureRepos:   o.AllowInsecureHelmRepos,
+			fetchAllowed:         o.HelmAllowedRanges,
 			// Successful verification uses this immutable snapshot. A stamp from
 			// a faster-refreshing webhook gets one trusted refresh before refusal.
 			signer: signerHolder.current(),
 			refreshSigner: func(refreshCtx context.Context) *requesterSigner {
-				if !refreshed {
-					refreshed = true
+				refresh.Do(func() {
 					refreshCtx, cancel := context.WithTimeout(refreshCtx, perIterationTimeout)
 					defer cancel()
 					refreshRequesterSigner(refreshCtx, cs, signerHolder)
-				}
+				})
 				return signerHolder.current()
 			},
-		})
+		}, lanes)
 	}
 	dash := newDashboardSecrets(cs, o.APIServerVIP, o.ClusterDomain)
 	deployerStep := func(deployerCtx context.Context) {
@@ -297,13 +316,17 @@ func Run(ctx context.Context, o Options) error {
 	}
 	cleanupStep := cleanupStepFor(cs)
 
+	lead := func(loopCtx context.Context) {
+		runLeaderLoop(loopCtx, o.Interval, o.ManifestsDir != "", o.LeaderElect, helmStep, deployerStep, spreadStep, cleanupStep)
+		// Charts still being installed when leadership ends must stop before
+		// it is reported lost, or the next leader works beside them.
+		lanes.wait()
+	}
 	if o.LeaderElect {
 		id, _ := os.Hostname()
-		return runLeaderElected(ctx, cfg, id, func(loopCtx context.Context) {
-			runLeaderLoop(loopCtx, o.Interval, o.ManifestsDir != "", o.LeaderElect, helmStep, deployerStep, spreadStep, cleanupStep)
-		})
+		return runLeaderElected(ctx, cfg, id, lead)
 	}
-	runLeaderLoop(ctx, o.Interval, o.ManifestsDir != "", o.LeaderElect, helmStep, deployerStep, spreadStep, cleanupStep)
+	lead(ctx)
 	return ctx.Err()
 }
 
@@ -335,8 +358,10 @@ func cleanupStepFor(cs kubernetes.Interface) leaderStep {
 // HelmChart reconciliation runs on its own goroutine and ticker: an install
 // is bounded by its chart's spec.timeout rather than the iteration window, so
 // a slow chart pass must not hold the cluster controllers behind it, and the
-// loop starts the next chart pass only after the previous one returns, so no
-// chart is reconciled twice at once. The shared pass runs the manifests
+// loop starts the next chart pass only after the previous one returns. In
+// production a pass only starts the Helm work, on helmLanes, which keeps a
+// chart from being reconciled twice at once; Run waits for them after this
+// returns. The shared pass runs the manifests
 // deployer, when a manifests directory is set, under a deadline that starts
 // when the deployer itself starts, so a slow HelmChart pass cannot spend its
 // budget; CoreDNS spreading, when one is set and leader election is on — so

@@ -86,7 +86,7 @@ func TestLoadChartFromAnOCIRegistry(t *testing.T) {
 				insecureSkipTLSVerify: tc.insecure,
 				timeout:               30 * time.Second,
 			}
-			chrt, err := loadChart(t.Context(), spec, "ns", "widget")
+			chrt, err := loadChart(t.Context(), spec, "ns", "widget", nil)
 			if tc.untrusted {
 				var certErr x509.UnknownAuthorityError
 				if !errors.As(err, &certErr) {

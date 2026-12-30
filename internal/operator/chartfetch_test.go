@@ -129,7 +129,7 @@ func TestLoadChartRepoURLPathIsComparedVerbatim(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "repositories.yaml"), []byte(config), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL + tc.repoPath, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+			chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL + tc.repoPath, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 			if err != nil {
 				t.Fatalf("the differently-named repository must fetch anonymously: %v", err)
 			}
@@ -198,7 +198,7 @@ func TestLoadChartArchiveCredentialOriginSpelling(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "cache", "private-index.yaml"), []byte(index), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: repoURL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+			chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: repoURL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 			if err != nil {
 				t.Fatalf("the archive fetch failed: %v", err)
 			}
@@ -257,7 +257,7 @@ func TestLoadChartDirectURLSkipsUnreadableRepositoryIndexes(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "repositories.yaml"), []byte(config), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				chart, err := loadChart(t.Context(), helmSpec{chart: srv.URL + "/widget.tgz", timeout: 3 * time.Second}, "ns", "widget")
+				chart, err := loadChart(t.Context(), helmSpec{chart: srv.URL + "/widget.tgz", timeout: 3 * time.Second}, "ns", "widget", nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -311,7 +311,7 @@ func TestLoadChartRepoURLEntryTLS(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "repositories.yaml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err != nil {
 		t.Fatalf("spec.repo fetch must use the matching entry's TLS files and credentials: %v", err)
 	}
@@ -389,7 +389,7 @@ func TestLoadChartEntryClientCertStaysOnItsOrigin(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "repositories.yaml"), []byte(config), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: repoSrv.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget"); err != nil {
+			if _, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: repoSrv.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil); err != nil {
 				t.Fatalf("chart fetch: %v", err)
 			}
 			if otherHits.Load() == 0 {
@@ -429,7 +429,7 @@ func TestLoadChartRepoURLProtectedIndex(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "repositories.yaml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL + "/charts", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL + "/charts", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err != nil {
 		t.Fatalf("spec.repo fetch must authenticate against the entry matching its URL: %v", err)
 	}
@@ -476,7 +476,7 @@ func TestLoadChartRepoURLEntryMixedCaseHost(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "repositories.yaml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: "http://localhost:" + port + "/charts", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: "http://localhost:" + port + "/charts", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err != nil {
 		t.Fatalf("spec.repo fetch must authenticate with the mixed-case-host entry on index and archive: %v", err)
 	}
@@ -513,7 +513,7 @@ func TestLoadChartRepoURLUncachedRegisteredRepo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "repositories.yaml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err != nil {
 		t.Fatalf("a public spec.repo must load without any cached index: %v", err)
 	}
@@ -561,7 +561,7 @@ func TestLoadChartRepoURLCrossHostArchive(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "repositories.yaml"), []byte(config), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: origin.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+			chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: origin.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 			if err != nil {
 				t.Fatalf("cross-host archive with pass_credentials_all=%t = %v", forward, err)
 			}
@@ -608,7 +608,7 @@ func TestLoadChartRepoURLOwnerScanFallback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cache, "private-index.yaml"), []byte(index), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: origin.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	chart, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: origin.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err != nil {
 		t.Fatalf("an archive whose owner is registered must be fetched with the owner's credentials even though spec.repo matched no entry: %v", err)
 	}
@@ -638,7 +638,7 @@ func TestLoadChartNamedRepositoryInsecureTLS(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(cache, "private-index.yaml"), []byte(index), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			chart, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+			chart, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 			if !insecure {
 				var certErr x509.UnknownAuthorityError
 				if !errors.As(err, &certErr) {
@@ -690,7 +690,7 @@ func TestLoadChartDirectURLRepositoryCredentialOrigin(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(cache, "private-index.yaml"), []byte(index), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			chart, err := loadChart(t.Context(), helmSpec{chart: archive.URL + "/widget.tgz", timeout: 3 * time.Second}, "ns", "widget")
+			chart, err := loadChart(t.Context(), helmSpec{chart: archive.URL + "/widget.tgz", timeout: 3 * time.Second}, "ns", "widget", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -747,7 +747,7 @@ func TestLoadChartCancelsRepositoryRequests(t *testing.T) {
 				defer cancel()
 				done := make(chan error, 1)
 				go func() {
-					_, err := loadChart(ctx, spec, "ns", "widget")
+					_, err := loadChart(ctx, spec, "ns", "widget", nil)
 					done <- err
 				}()
 				select {
@@ -851,7 +851,7 @@ func TestLoadChartRepositoryTLSAndCredentials(t *testing.T) {
 				}
 				spec.repoCA = "" // the CA must come from repositories.yaml
 			}
-			chart, err := loadChart(t.Context(), spec, "ns", "widget")
+			chart, err := loadChart(t.Context(), spec, "ns", "widget", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -889,7 +889,7 @@ func TestLoadChartResolvedRepositoryRetainsArchiveCredentials(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(version.HelmCacheDir, "cache/private-index.yaml"), []byte(index), 0600); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	loaded, err := loadChart(t.Context(), helmSpec{chart: "widget", repo: srv.URL, version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err != nil {
 		t.Fatalf("resolved URL must retain matching repository archive credentials: %v", err)
 	}
@@ -947,7 +947,7 @@ func TestLoadChartMigratesLegacyRepositoryState(t *testing.T) {
 		}
 	}
 
-	chart, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	chart, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err != nil {
 		t.Fatalf("named-repository fetch with legacy-only state = %v; the migration must carry the configuration and the cached index", err)
 	}
@@ -1020,7 +1020,7 @@ func TestLoadChartKeepsAnEstablishedHelmCacheHome(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	_, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err == nil || !strings.Contains(err.Error(), "repo private not found") {
 		t.Fatalf("established-home lookup with a private chart = %v, want the established config's \"repo private not found\"", err)
 	}
@@ -1081,7 +1081,7 @@ func TestLoadChartResumesAnInterruptedMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	chart, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	chart, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err != nil {
 		t.Fatalf("fetch after an interrupted migration = %v; the index scan must resume for the migration's own copy", err)
 	}
@@ -1105,7 +1105,7 @@ func TestLoadChartResumesAnInterruptedMigration(t *testing.T) {
 	if err := os.Symlink(filepath.Join(legacy, "cache", "gone.yaml"), filepath.Join(legacy, "cache", "private-index.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	chart2, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget")
+	chart2, err := loadChart(t.Context(), helmSpec{chart: "private/widget", version: "1.0.0", timeout: 3 * time.Second}, "ns", "widget", nil)
 	if err != nil {
 		t.Fatalf("a second reconcile over a migrated cache = %v; the migration must not read a legacy index the destination already covers", err)
 	}
