@@ -323,7 +323,8 @@ func TestBootstrapStatusNamesNoRequestToDeleteOrApproveWhenThereAreSeveral(t *te
 func TestBootstrapStatusSaysAnApprovedRequestMayBeAnotherHosts(t *testing.T) {
 	out := runBootstrapStatus(t, 1, nil, kubeletCSR(t, "csr-1", "system:bootstrap:abcdef", "ubuntu", nil,
 		certv1.CertificateSigningRequestCondition{Type: certv1.CertificateApproved, Status: "True"}))
-	wantAll(t, out, "csr-1", "approved", "this host has no certificate", "another host may hold the name ubuntu")
+	wantAll(t, out, "csr-1", "approved", "this host has no certificate", "another host may hold the name ubuntu",
+		`join again with a new token. Before that, delete the old token: see "If the wrong request was approved" in the installation guide.`)
 }
 
 func TestBootstrapStatusWaitsBeforeCallingAnApprovalSuspect(t *testing.T) {

@@ -99,7 +99,8 @@ func bootstrapStatus(node string, csrs []k8sutil.BootstrapCSR, cutOff bool, err 
 			if aged(c.Name + "/approved") {
 				parts = append(parts, fmt.Sprintf("stratum: certificate request %s for node %s from this join token was approved, "+
 					"but this host has no certificate: another host may hold the name %s. If so, give this host a unique hostname "+
-					"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes, and join again."+uninstallNodeWarning(node), c.Name, node, node))
+					"(hostnamectl set-hostname <new-name>), run stratum uninstall --yes, and join again with a new token. Before that, delete the old token: "+
+					"see \"If the wrong request was approved\" in the installation guide."+uninstallNodeWarning(node), c.Name, node, node))
 			}
 		case c.Reason != "":
 			waiting = append(waiting, c)
