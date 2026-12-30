@@ -55,6 +55,17 @@ func (n Node) NeedsBuildCheck(target string) bool {
 	return !n.NeedsUpgrade(target)
 }
 
+// downgradeReason is the one downgrade gate, for Preflight and the single-node
+// upgrade: "" unless target is older than cur, the version of what whose names.
+// It compares the full triple: major/minor alone would treat v1.36.1 as equal to
+// v1.36.2 and wave a patch downgrade through.
+func downgradeReason(target, cur k8sver.Version, whose string) string {
+	if !target.Less(cur) {
+		return ""
+	}
+	return fmt.Sprintf("downgrade not allowed (target %s < %s %s)", target, whose, cur)
+}
+
 // Preflight validates an upgrade is safe before any node is touched. Returns ""
 // if OK, else a human reason. Enforces: valid target semver, no cross-major
 // change, no downgrade, no minor-skip (one minor at a time per the k8s skew
@@ -125,10 +136,8 @@ func Preflight(target string, nodes []Node) string {
 			}
 			return fmt.Sprintf("cross-major change not allowed (target %s, cluster at %s)", t, lo)
 		}
-		// Full triple comparison: major/minor alone would treat v1.36.1 as
-		// equal to v1.36.2 and wave a patch downgrade through.
-		if t.Less(hi) {
-			return fmt.Sprintf("downgrade not allowed (target %s < highest node %s)", t, hi)
+		if reason := downgradeReason(t, hi, "highest node"); reason != "" {
+			return reason
 		}
 		if t.Minor > lo.Minor+1 {
 			return fmt.Sprintf("cannot skip minor versions (target %s, lowest node %s; upgrade one minor at a time)", t, lo)

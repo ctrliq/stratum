@@ -24,6 +24,9 @@ type execCall struct {
 // instead of replacing the test process.
 func stubHandOff(t *testing.T, self string, execErr error) *[]execCall {
 	t.Helper()
+	// No kubelet, whatever this host has installed: a node version the hand-off
+	// can read makes it run the upgrade binary.
+	redirect(t, &version.BinDir, t.TempDir())
 	var calls []execCall
 	oldExec, oldSelf := execBinary, selfExecutable
 	execBinary = func(path string, argv, env []string) error {
@@ -257,6 +260,87 @@ func TestHandOffDoesNotRelabelOnAReadOnlyRun(t *testing.T) {
 			}
 			if len(*calls) != 1 {
 				t.Fatalf("exec'd %d times, want the hand-off once", len(*calls))
+			}
+		})
+	}
+}
+
+// components is a stand-in upgrade binary reporting that Kubernetes version.
+func components(k8s string) string {
+	return "#!/bin/sh\necho 'v9.9.9 linux/amd64'\necho '  kubernetes     " + k8s + "'\n"
+}
+
+// The hand-off refuses an older upgrade binary itself: one from before the
+// gate in UpgradeNode would downgrade the node once exec'd.
+func TestHandOffRefusesAnOlderUpgradeBinary(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, want string // want "" => exec'd
+	}{
+		{"older patch", components("1.37.8"), "downgrade not allowed (target 1.37.8 < this node 1.37.9)"},
+		{"older minor", components("1.36.20"), "downgrade not allowed"},
+		{"same version", components("1.37.9"), ""},
+		{"newer patch", components("1.37.10"), ""},
+		{"newer minor", components("1.38.0"), ""},
+		{"unstamped", components("unknown"), `reports kubernetes version "unknown"`},
+		{"no kubernetes row", "#!/bin/sh\necho 'v9.9.9 linux/amd64'\n", "cannot tell which Kubernetes version"},
+		{"cannot run", "#!/bin/sh\nexit 1\n", "cannot tell which Kubernetes version"},
+		{"fails after an older row", components("1.37.8") + "exit 1\n", "downgrade not allowed"},
+		{"fails after a newer row", components("1.37.10") + "exit 1\n", ""},
+		{"fails before the row", "#!/bin/sh\necho 'v9.9.9 linux/amd64'\nexit 1\n", "cannot tell which Kubernetes version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			self := writeBinary(t, filepath.Join(dir, "stratum"), 0o755)
+			next := filepath.Join(dir, "stratum-next")
+			writeFile(t, next, tc.script, 0o755)
+			calls := stubHandOff(t, self, nil)
+			fakeKubelet(t, "v1.37.9")
+			t.Setenv(handoffEnv, "")
+
+			err := HandOff(io.Discard, next, []string{"upgrade", "--from", next}, false)
+			if tc.want == "" {
+				if err != nil || len(*calls) != 1 {
+					t.Fatalf("HandOff = %v after %d execs, want one exec", err, len(*calls))
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || len(*calls) != 0 {
+				t.Fatalf("HandOff = %v after %d execs, want %q and no exec", err, len(*calls), tc.want)
+			}
+		})
+	}
+}
+
+// A bare --from names the file in the current directory, as Stat and Exec read
+// it: one of the same name in PATH must not answer for it.
+func TestHandOffProbesTheBareNameItExecs(t *testing.T) {
+	for _, tc := range []struct {
+		name, here, onPath string
+		exec               bool
+	}{
+		{"older here, newer in PATH", "1.37.8", "1.37.10", false},
+		{"newer here, older in PATH", "1.37.10", "1.37.8", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, pathDir := t.TempDir(), t.TempDir()
+			self := writeBinary(t, filepath.Join(dir, "stratum"), 0o755)
+			writeFile(t, filepath.Join(dir, "stratum-next"), components(tc.here), 0o755)
+			writeFile(t, filepath.Join(pathDir, "stratum-next"), components(tc.onPath), 0o755)
+			calls := stubHandOff(t, self, nil)
+			fakeKubelet(t, "v1.37.9")
+			t.Setenv(handoffEnv, "")
+			t.Setenv("PATH", pathDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Chdir(dir)
+
+			err := HandOff(io.Discard, "stratum-next", []string{"upgrade", "--from", "stratum-next"}, false)
+			if !tc.exec {
+				if err == nil || !strings.Contains(err.Error(), "downgrade not allowed (target 1.37.8") || len(*calls) != 0 {
+					t.Fatalf("HandOff = %v after %d execs, want the file here refused", err, len(*calls))
+				}
+				return
+			}
+			if err != nil || len(*calls) != 1 || (*calls)[0].path != "./stratum-next" {
+				t.Fatalf("HandOff = %v, execs %+v, want ./stratum-next exec'd", err, *calls)
 			}
 		})
 	}
