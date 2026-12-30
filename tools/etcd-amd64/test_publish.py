@@ -403,27 +403,36 @@ class JobLog(unittest.TestCase):
             return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@invalid", *args],
                                   capture_output=True, text=True, timeout=60, check=True, env=env).stdout.strip()
 
-        def merge(repo, first, second):
+        def merge(repo, first, second, config=os.devnull):
             git(repo, "checkout", "-q", "--detach", parents[0])
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": config, "GIT_CONFIG_SYSTEM": os.devnull}
             return subprocess.run(["bash", str(HERE / "merge.sh"), str(repo), first, second], capture_output=True,
-                                  text=True, timeout=60)
+                                  text=True, timeout=60, env=env)
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
             git(repo, "init", "-q", "-b", "main")
-            git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+            lines = [f"{n}\n" for n in range(9)]
+            (repo / "shared").write_text("".join(lines))
+            git(repo, "add", "shared")
+            git(repo, "commit", "-q", "-m", "base")
             base = git(repo, "rev-parse", "HEAD")
             parents = []
-            for name in ("one", "two"):
+            # Both change the one file, so git has an auto-merge to report.
+            for name, line in (("one", 0), ("two", 8)):
                 git(repo, "checkout", "-q", "-b", name, base)
-                (repo / name).write_text(name)
-                git(repo, "add", name)
+                (repo / "shared").write_text("".join([*lines[:line], f"{name}\n", *lines[line + 1:]]))
+                git(repo, "add", "shared")
                 git(repo, "commit", "-q", "-m", name)
                 parents.append(git(repo, "rev-parse", "HEAD"))
             first, again = merge(repo, *parents), merge(repo, *parents)
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertRegex(first.stdout, r"\Acommit=[0-9a-f]{40}\ntree=[0-9a-f]{40}\n\Z")
             self.assertEqual(first.stdout, again.stdout)  # every job must get the commit that was built
+            with tempfile.NamedTemporaryFile("w") as config:
+                config.write("[merge]\n\tlog = true\n")
+                config.flush()
+                self.assertEqual(merge(repo, *parents, config=config.name).stdout, first.stdout)
             self.assertNotEqual(merge(repo, base, parents[1]).returncode, 0)  # not where the checkout is
             self.assertNotEqual(merge(repo, parents[0], "0" * 40).returncode, 0)  # no such second parent
             self.assertNotEqual(merge(repo, parents[0], base).returncode, 0)  # already contained: no merge

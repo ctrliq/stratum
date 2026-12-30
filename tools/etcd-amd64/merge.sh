@@ -11,7 +11,9 @@ cd "$1"
 git cat-file -e "$3^{commit}" 2>/dev/null || git fetch --quiet --no-tags origin "$3"
 export GIT_AUTHOR_NAME=etcd-job GIT_AUTHOR_EMAIL=etcd-job@invalid GIT_AUTHOR_DATE=2026-01-01T00:00:00Z
 export GIT_COMMITTER_NAME=etcd-job GIT_COMMITTER_EMAIL=etcd-job@invalid GIT_COMMITTER_DATE=2026-01-01T00:00:00Z
-git -c commit.gpgsign=false -c core.hooksPath=/dev/null merge --quiet --no-ff -m "merge under test" "$3"
+# stdout is read as name=value lines, and git reports auto-merges there. --no-log: a machine's
+# merge.log setting would change the message, and so the commit.
+git -c commit.gpgsign=false -c core.hooksPath=/dev/null merge --quiet --no-ff --no-log -m "merge under test" "$3" >&2
 # an already contained second parent makes no merge commit, and fails here
 [[ $(git rev-parse HEAD^1) == "$2" && $(git rev-parse HEAD^2) == "$3" ]] ||
   { echo "the merge does not have both parents" >&2; exit 1; }

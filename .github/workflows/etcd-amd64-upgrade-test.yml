@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 # bash with -e and pipefail: no step may pass over a failed command.
 defaults:
@@ -21,7 +20,7 @@ env:
   SECOND_PARENT: c59a53f998bab8fb826a4c64f5761ddf11d1ab5c # PR 564 head
 
 jobs:
-  # Once, so that every job tests the same bytes. No step here is given a token.
+  # Once, so that every job tests the same bytes. No `run` step here is given a token.
   build:
     name: build the merge
     runs-on: ubuntu-latest
@@ -53,6 +52,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: ${{ steps.pins.outputs.go }}
+          cache: false
       # The same targets as CI's own build of a binary.
       - name: build
         run: |
