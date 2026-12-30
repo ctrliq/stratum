@@ -432,12 +432,17 @@ These setups are blocked:
 | An `https://` registry that returns `http://` redirect or token URLs, often because a proxy in front of it terminates TLS | Set the registry's external URL to `https://` |
 | A registry on a public address whose token server or blob storage is on a private one | Serve them from public addresses, or give the registry a private address |
 | A dual-stack registry that answers on a public IPv6 address and sends containerd on to a private IPv4 one | Use one kind of address for all of them |
-| A private registry that sends containerd to another kind of non-public address, such as carrier-grade NAT (`100.64.0.0/10`), loopback, link-local or a cloud metadata address | Move the token server or storage to a private or public address |
+| A registry on one kind of non-public address that sends containerd to another kind. Private, carrier-grade NAT (`100.64.0.0/10`), benchmarking (`198.18.0.0/15`), loopback, link-local and cloud metadata addresses each count as a separate kind | Move the token server or storage to the registry's kind of address, or to a public one |
 | A registry reached through `HTTPS_PROXY` whose token server or storage is private and listed in `NO_PROXY` | If the registry is on the same kind of private address, add it to `NO_PROXY` too. If it is on a public address, use the fix for a public registry above |
+| An image whose manifest lists a layer URL on another server, a mirror included, that uses `http://` or a non-public address. This applies even when the registry's own address is of the same kind | Serve that URL over `https://` from a public address, or push the layer to the registry so that containerd can get it there |
 
-The pull fails, and `/var/lib/stratum/log/containerd.log` on the node names the
-blocked URL or address and the reason, `scheme not permitted` or `class not
-permitted`:
+A blocked request usually fails the pull, but not always. After a blocked layer
+URL, containerd tries the image's other URLs for that layer and then the
+registry itself. After a blocked mirror, it tries the next mirror or the
+registry. If those fail too, the pull can report their error instead, such as
+`NotFound`. Look for the block in `/var/lib/stratum/log/containerd.log` on the
+node. It names the URL or address and the reason, `scheme not permitted` or
+`class not permitted`:
 
 ```console
 # grep 'destination policy' /var/lib/stratum/log/containerd.log

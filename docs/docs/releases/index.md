@@ -92,10 +92,11 @@ and
 
 containerd now limits where a registry can send it during a pull, which fixes
 CVE-2026-53490. Ordinary public and private registries and mirrors work as
-before. A pull now fails when an `https://` registry returns `http://` URLs,
+before. A pull can now fail when an `https://` registry returns `http://` URLs,
 when a registry on a public address keeps its token server or blob storage on a
-private one, or when a private registry sends containerd to another kind of
-non-public address. Check any private registry set up like that before you
+private one, when a private registry sends containerd to another kind of
+non-public address, or when an image lists a layer URL on another server that
+is not `https://` on a public address. Check for setups like these before you
 upgrade. See
 [Pulls that containerd blocks](../runtime/index.md#pulls-that-containerd-blocks)
 for the full list, the fixes and how to turn blocking off.
