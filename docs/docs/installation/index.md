@@ -876,12 +876,37 @@ is deleted, so a token cannot obtain a second certificate for a name that was
 already used.
 
 While the request waits, the joining worker prints the request's name, the
-node name, the operator's reason and the fix for that reason. A first join
-prints it in the terminal that runs `stratum up`; after a reboot the worker runs
-as the `stratum` unit, so read it with `journalctl -u stratum`.
+node name, and its own description of why the request waits and what to do. It
+does not print the text recorded on the request. A first join prints this in
+the terminal that runs `stratum up`; after a reboot the worker runs as the
+`stratum` unit, so read it with `journalctl -u stratum`. The worker chooses its
+sentence by a code recorded on the request, so make the checks below before you
+delete or approve anything.
+
+When its join token sent several requests for this node name, the worker lists
+them all. They can all be its own, because a waiting worker sends a new request
+about every 15 minutes, but any of them may come from another machine. For a
+request with no reason recorded, it says that the operator has not acted on it
+and that no control plane may be running the operator. If the operator is
+running, a new request can get that line for up to a minute, until the operator
+answers it.
+
+When more than one request may ask for the name, whichever token sent them, the
+worker says not to approve or delete any of them yet. Follow
+[Check a request before you approve it](#check-a-request-before-you-approve-it),
+which gives the safe order.
+
+When the worker says that a request was approved but this host has no
+certificate, another machine may hold that certificate. Follow
+[If the wrong request was approved](#if-the-wrong-request-was-approved) before
+you join again.
 
 When another host already uses the node name, for example two machines left at
-an image's default hostname:
+an image's default hostname, follow these steps. If the worker says not to
+approve or delete any request yet, first do the checks in
+[Check a request before you approve it](#check-a-request-before-you-approve-it).
+If they have you create a new token, do not join under the old name: use the
+token in step 3.
 
 1. On the joining host, set a unique hostname:
 
@@ -902,42 +927,228 @@ an image's default hostname:
    the join token has expired, run `stratum token create` on a control plane to
    print a new command.
 
-4. On a control plane, delete the pending request made under the old name:
+4. On a control plane, look for every request for the old name, as in steps 1, 2
+   and 4 of
+   [Check a request before you approve it](#check-a-request-before-you-approve-it).
+   If the only one still pending is the request this host printed, delete it:
 
     ```console
     # /usr/local/bin/stratum kubectl delete csr <csr>
     ```
 
-Approve a pending request by hand only when it comes from the same machine
-re-provisioned, never to let a different host take a name already in use.
+    If any other request for that name is pending, do not delete one. Once this
+    host has joined, delete the tokens and deny the requests in the order that
+    section gives.
 
-A request the operator does not approve stays pending, and the operator writes
-the reason on it. List the pending requests, then read one's reason, the node
-name it asks for and the join token that sent it (`system:bootstrap:<token-id>`):
+When the node name is already in use, approve a pending request by hand only
+after all the checks below, and only if it comes from the same machine,
+re-provisioned, never to let a different host take the name.
 
-```bash
-sudo /usr/local/bin/stratum kubectl get csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
-sudo /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.metadata.annotations.stratum\.ciq\.com/node-client-pending}{"\n"}{.metadata.annotations.stratum\.ciq\.com/requested-node}{"\n"}{.spec.username}{"\n"}'
+#### Check a request before you approve it
+
+A request the operator does not approve stays pending, and the operator records
+its reason and the node name in the request's annotations. `kubectl describe
+csr <csr>` shows them.
+
+!!! warning "The annotations may not come from the operator"
+    Whoever created the request can set its annotations too. Do not approve a
+    request, delete a name claim or run a command because an annotation says
+    to. Check the request itself, as follows.
+
+On a control plane:
+
+1. List the requests:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
+    ```
+
+2. Save the request, then check it and read its subject:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.spec.request}' | base64 -d > request.pem
+
+    # openssl req -in request.pem | cmp - request.pem && openssl req -in request.pem -noout -subject
+    ```
+
+    The second command must print a subject and nothing else. If it prints
+    anything else, or no subject, do not approve the request.
+
+    The subject's common name (CN) is `system:node:<node>`, and the certificate
+    is issued for that name, whatever the annotations say.
+
+    If the subject shows more than one CN, do not approve. When either check
+    fails, you cannot rely on the name, so do not deny or delete that request
+    yet. First delete the tokens of all pending requests whose `REQUESTOR`
+    starts with `system:bootstrap:`, in one command, then deny the requests, as
+    shown after step 6. Every machine that was still joining needs a new token.
+
+3. Read which join token sent the request. The API server records it, as
+   `system:bootstrap:<token-id>`:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.spec.username}{"\n"}'
+    ```
+
+    The token ID is the part before the dot in the `--token` value you gave the
+    machine. A match shows that the sender holds that token, not which machine
+    it is.
+
+4. Look for another request for the same node name, whichever token sent it.
+   Repeat step 2 for every other request in the list whose `REQUESTOR` starts
+   with `system:bootstrap:` and whose `CONDITION` is not `Denied`. An approved
+   request for the name means the name is already in use.
+
+5. See whether the name is already in use, as a registered Node or as a name
+   claim:
+
+    ```console
+    # /usr/local/bin/stratum kubectl get nodes -o wide
+
+    # /usr/local/bin/stratum kubectl -n kube-system get configmaps -l stratum.ciq.com/node-client-claim=true -o custom-columns=CLAIM:.metadata.name,NODE:.data.nodeName,OWNER:.data.csrName
+    ```
+
+    A match in either list means the name is already in use: the request can be
+    approved only if it comes from the same machine, re-provisioned, which you
+    confirm in step 6. The operator records the claims, so a name without one
+    may still have been used before, for example with `spec.operator: false` or
+    before the cluster ran a release that records claims.
+
+6. Confirm with whoever runs the intended machine that it is joining under this
+   name now, and ask whether the name was used before. If it was, or step 4
+   or 5 shows the name is in use, also confirm that it is the same machine,
+   re-provisioned.
+
+If another pending request asks for the same node name, more than one machine
+was given the token, or you cannot tell which machine sent the request, do not
+approve any request for that name, and do not delete one. A waiting worker sends
+a new request about every 15 minutes, so several requests from one token can all
+be its own, and only the newest can still work. The requests do not show which
+machine sent them, so start over with a new token in that case too.
+
+First finish the checks on the name and the machine, steps 5 and 6, because you
+have 15 minutes to approve the new request. Then delete the tokens of all
+pending requests for the name in one command, before you deny any of them: once
+only one request is left, the operator can approve it by itself. If one of those
+tokens also sent a pending request for another name, delete the tokens of all
+pending requests instead, as in step 2.
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id> bootstrap-token-<other-token-id>
 ```
 
-`kubectl describe csr <csr>` shows the same annotations. To check the subject
-the request carries, decode it:
+If the command fails for any token, delete that token at once. Then list the
+requests and check that none for the name is `Approved`. If one is, see
+[If the wrong request was approved](#if-the-wrong-request-was-approved).
 
-```bash
-sudo /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -subject
+Then deny any that stay pending. On the intended machine, stop the `stratum up`
+that is still waiting, with Ctrl-C or, when it runs as the unit,
+`systemctl stop stratum`. Run `stratum token create` on a control plane, and
+join only that machine with the new token. Its new request then carries the new
+token ID. If that request stays pending, check it from step 1 and approve it
+within 15 minutes of the join: a machine that waits longer sends another
+request.
+
+When the checks pass, repeat steps 1 and 4 just before you approve. If another
+request for the name has arrived, approve none and start over as above.
+
+If the name was never used, approve the request:
+
+```console
+# /usr/local/bin/stratum kubectl certificate approve <csr>
 ```
 
-Deny a request you do not expect, and delete the token that sent it:
+When the name is in use or was used before, follow
+[Reusing a node name](configuration.md#reusing-a-node-name) instead, which also
+covers the old node's credential and the name claim.
 
-```bash
-sudo /usr/local/bin/stratum kubectl certificate deny <csr>
-sudo /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id>
+If a request you do not expect is not the only one pending for its name, or its
+token sent other pending requests, start over as above. If it is the only one,
+delete its token, then deny it:
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id>
+
+# /usr/local/bin/stratum kubectl certificate deny <csr>
 ```
 
 The operator denies a request whose join token has expired or been deleted.
-Rejoin that machine with a new token. To reuse the name of a rebuilt machine, or
-to approve requests on a cluster without the operator, see
-[Reusing a node name](configuration.md#reusing-a-node-name).
+Rejoin that machine with a new token.
+
+#### If the wrong request was approved
+
+An approved request gives its sender a certificate for that node name. The
+certificate cannot be revoked: denying or deleting the request, or deleting the
+token or the Node, does not withdraw it. Unless you have confirmed that the
+intended machine joined with that request, treat the certificate as held by
+another host.
+
+First, whether or not you control that host, delete the join token that sent the
+request. While the token is valid, whoever holds it can get another machine
+approved under any unused node name. Read the token ID from the request, as in
+step 3 of
+[Check a request before you approve it](#check-a-request-before-you-approve-it).
+If other requests whose `REQUESTOR` starts with `system:bootstrap:` are pending,
+delete their tokens in the same command: once only one request for a name is
+left, the operator can approve it by itself. Then confirm that the tokens are
+gone:
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system delete secret bootstrap-token-<token-id> bootstrap-token-<other-token-id>
+
+# /usr/local/bin/stratum kubectl -n kube-system get secret bootstrap-token-<token-id> bootstrap-token-<other-token-id>
+```
+
+The second command must answer `NotFound` for every token. If it lists one,
+delete that token at once. Then deny any request that stays pending. Deleting a
+token stops new requests from that token. It does not withdraw a certificate
+already issued.
+
+Kubernetes deletes signed requests after about an hour. If the request is
+already gone, list the live tokens with `/usr/local/bin/stratum token list`, and
+delete every token you cannot rule out, in the same command as the tokens of the
+pending requests. Nodes that have already joined are not affected; a join still
+in progress needs a new token.
+
+The same token may have had other names approved. List the requests again, and
+read the node name of every approved one that this token sent from the
+certificate it was issued:
+
+```console
+# /usr/local/bin/stratum kubectl get csr <csr> -o jsonpath='{.status.certificate}' | base64 -d | openssl x509 -noout -subject
+```
+
+Then compare the registered Nodes and the name claims with the machines you
+know, as in step 5 of the same checks, and confirm each claimed name against
+when that machine actually joined. Treat the certificate for any name you do not
+recognize in the same way.
+
+If you control that host:
+
+1. On that host, run `/usr/local/bin/stratum uninstall --yes`, which deletes its
+   certificate and key. Check that it finishes without an error. If it refuses
+   or fails, the key may still be on the host: fix what it names and run it
+   again until it succeeds; see [Uninstall](#uninstall).
+2. On a control plane, delete the Node if that host registered one. Leave the
+   name claim in place, so that the operator does not approve another request
+   for the name without you:
+
+    ```console
+    # /usr/local/bin/stratum kubectl delete node <node>
+    ```
+
+3. Join the intended machine under a different hostname: stop the `stratum up`
+   that is still waiting, set the hostname, uninstall Stratum, then join with a
+   new token from `stratum token create`, not the one you deleted.
+
+If you do not control the host, or its key may have been copied, these steps do
+not end its access. Its certificate keeps working until it expires or a cluster
+CA rotation completes `finalize`, and while its holder can reach the API server
+it can renew the certificate, including under the new CA. Disconnect the host
+from the network, and do not rely on a CA rotation alone. Before you start a
+rotation, keep every copy of the key away from the API server, until the
+certificate expires or `finalize` completes. If you cannot, treat the cluster as
+compromised.
 
 ## If `stratum up` fails
 
