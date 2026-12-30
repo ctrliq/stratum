@@ -120,7 +120,7 @@ type nodeClientPass struct {
 	claims     map[string]int
 	registered map[string]string // node name to the claim owner for its Node
 	owners     map[string]string
-	claimRead  map[string]bool // names whose owner was read from the claim itself
+	unread     map[string]bool // names claimed since the claims were listed, not yet read
 	tokens     map[string]tokenVerdict
 }
 
@@ -141,16 +141,18 @@ func newNodeClientPass(ctx context.Context, cs kubernetes.Interface, now time.Ti
 		return nil, fmt.Errorf("list node-name claims: %w", err)
 	}
 	p := &nodeClientPass{cs: cs, now: now, claims: map[string]int{}, registered: map[string]string{},
-		owners: owners, claimRead: map[string]bool{}, tokens: map[string]tokenVerdict{}}
+		owners: owners, unread: map[string]bool{}, tokens: map[string]tokenVerdict{}}
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
 		p.registered[n.Name] = registeredNodeOwner(n)
 		if _, ok := owners[n.Name]; ok {
 			continue
 		}
-		if _, err := reserveNodeClaim(ctx, cs, n.Name, registeredNodeOwner(n), n.Name); err != nil {
+		held, err := reserveNodeClaim(ctx, cs, n.Name, registeredNodeOwner(n), n.Name)
+		if err != nil {
 			return nil, fmt.Errorf("claim registered node %s: %w", n.Name, err)
 		}
+		p.unread[n.Name] = !held
 		owners[n.Name] = registeredNodeOwner(n)
 	}
 	return p, nil
@@ -175,8 +177,9 @@ func (p *nodeClientPass) holdApproved(ctx context.Context, csr *certv1.Certifica
 // since. Left on the request, it would be approved once the Node is deleted.
 func (p *nodeClientPass) holdRegistered(ctx context.Context, csr *certv1.CertificateSigningRequest, name string) error {
 	owner, ok := p.registered[name]
-	// Once per name, or a flood of requests for it would use up the pass.
-	if !ok || (p.claimRead[name] && p.owners[name] != string(csr.UID)) {
+	// Only a claim this request may hold is read, or requests waiting for
+	// registered names would use up the pass.
+	if !ok || (p.owners[name] != string(csr.UID) && !p.unread[name]) {
 		return nil
 	}
 	client := p.cs.CoreV1().ConfigMaps(metav1.NamespaceSystem)
@@ -190,7 +193,7 @@ func (p *nodeClientPass) holdRegistered(ctx context.Context, csr *certv1.Certifi
 		if claim.Data["nodeName"] != name {
 			return fmt.Errorf("node-client claim %s has unexpected node name %q", claim.Name, claim.Data["nodeName"])
 		}
-		p.owners[name], p.claimRead[name] = claim.Data["csrUID"], true
+		p.owners[name], p.unread[name] = claim.Data["csrUID"], false
 		if claim.Data["csrUID"] != string(csr.UID) {
 			return nil
 		}

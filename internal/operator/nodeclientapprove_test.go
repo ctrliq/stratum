@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -469,6 +470,41 @@ func TestPendingClaimMoveRetriesAConflict(t *testing.T) {
 	}
 }
 
+// Requests waiting for registered names must not use up the pass before it
+// reaches a new node. The fake client has no rate limit, so claim reads past
+// the few a pass is allowed here fail as they would at its deadline.
+func TestWaitingRegisteredNamesLeaveTimeForANewNode(t *testing.T) {
+	const waiting, readLimit = 150, 10
+	now := time.Now()
+	ctx := context.Background()
+	request := func(name string) *certv1.CertificateSigningRequest {
+		return bootstrapCSR(name, "system:bootstrap:abc123", nodeClientUsages, nodeClientPEM(t, "system:node:"+name, []string{"system:nodes"}, nil))
+	}
+	objects := []runtime.Object{joinToken("abc123", now.Add(time.Hour)), request("worker")}
+	for i := range waiting {
+		name := fmt.Sprintf("n%03d", i)
+		objects = append(objects, makeNode(name, "10.0.0.5", name), request(name))
+	}
+	cs := fake.NewSimpleClientset(objects...)
+	for i := range waiting {
+		name := fmt.Sprintf("n%03d", i)
+		if _, err := reserveNodeClaim(ctx, cs, name, "node/", name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := 0
+	cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		reads++
+		return reads > readLimit, nil, context.DeadlineExceeded
+	})
+
+	reconcileNodeClientCSRs(ctx, cs, now)
+
+	if got := approvalOf(t, cs, "worker"); got != certv1.CertificateApproved {
+		t.Errorf("new node's CSR decision = %q after %d claim reads, want it approved", got, reads)
+	}
+}
+
 // A pending CSR names its node and reason on the object, written once, and
 // each join token is looked up once per pass however many requests use it.
 func TestNodeClientPendingReasonIsRecordedOnce(t *testing.T) {
@@ -493,9 +529,9 @@ func TestNodeClientPendingReasonIsRecordedOnce(t *testing.T) {
 	if got := count("get", "secrets"); got != 1 {
 		t.Errorf("join token looked up %d times for three requests, want once", got)
 	}
-	// One read to claim cp1's name, one to see that no request holds it.
-	if got := count("get", "configmaps"); got != 2 {
-		t.Errorf("claim read %d times for three requests, want twice", got)
+	// One read, to claim cp1's name. No request holds it, so none reads it again.
+	if got := count("get", "configmaps"); got != 1 {
+		t.Errorf("claim read %d times for three requests, want once", got)
 	}
 	csr, err := cs.CertificatesV1().CertificateSigningRequests().Get(ctx, "t1", metav1.GetOptions{})
 	if err != nil {
