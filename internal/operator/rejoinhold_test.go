@@ -530,3 +530,40 @@ func TestRejoinHoldLeavesANodeReleasedAfterItWasReadHeld(t *testing.T) {
 		t.Errorf("claim records %q, want the approval recorded as handled", got)
 	}
 }
+
+// A ConfigMap that carries the claim label under another name, or a claim's
+// name for another node, is no claim to either reader.
+func TestAForgedNodeClientClaimIsIgnored(t *testing.T) {
+	claim := func(name, node string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: metav1.NamespaceSystem,
+				Labels: map[string]string{nodeClientClaimLabel: "true"},
+			},
+			Data: map[string]string{"nodeName": node, "csrUID": "uid-" + node, rejoinHeldKey: "held-" + node},
+		}
+	}
+	unnamed := claim("no-node", "")
+	unnamed.Data = nil
+	cs := fake.NewSimpleClientset(
+		claim(nodeClientClaimName("w1"), "w1"),
+		claim("forged", "w2"),
+		claim(nodeClientClaimName("w3"), "w4"),
+		unnamed,
+	)
+
+	owners, err := nodeClientClaims(t.Context(), cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(owners) != 1 || owners["w1"] != "uid-w1" {
+		t.Errorf("claims = %v, want w1's alone", owners)
+	}
+	held, err := rejoinHolds(t.Context(), cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 1 || strings.Join(held["w1"], " ") != "held-w1" {
+		t.Errorf("rejoin holds = %v, want w1's alone", held)
+	}
+}

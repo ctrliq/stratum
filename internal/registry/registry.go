@@ -24,9 +24,12 @@ package registry
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -40,6 +43,17 @@ import (
 type Config struct {
 	Mirrors map[string]Mirror    `json:"mirrors"`
 	Configs map[string]RegConfig `json:"configs"`
+
+	credentialWarnings []string
+}
+
+// CredentialWarnings reports what Load left out of the file's URLs, without
+// repeating it. Nil-safe.
+func (c *Config) CredentialWarnings() []string {
+	if c == nil {
+		return nil
+	}
+	return c.credentialWarnings
 }
 
 // Mirror lists the endpoints to try for a registry (in order) plus optional
@@ -99,6 +113,11 @@ func confdDropin() string {
 
 // Load parses registries.yaml. An absent file is the common case and returns
 // (nil, nil) — callers treat nil as "nothing configured, nothing to do".
+//
+// Credentials written into a mirror endpoint or a registry name are left out
+// of the result, so no caller can print them or write them to a world-readable
+// hosts.toml. containerd never sends them: it keeps only an endpoint's scheme,
+// host and path. CredentialWarnings says what was left out.
 func Load(path string) (*Config, error) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -111,7 +130,90 @@ func Load(path string) (*Config, error) {
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	c.stripCredentials()
 	return &c, nil
+}
+
+// stripCredentials removes the credentials c's names and endpoints carry.
+func (c *Config) stripCredentials() {
+	c.Mirrors = stripKeys(c, "mirrors", c.Mirrors)
+	c.Configs = stripKeys(c, "configs", c.Configs)
+	for _, reg := range slices.Sorted(maps.Keys(c.Mirrors)) {
+		m := c.Mirrors[reg]
+		endpoints := make([]string, 0, len(m.Endpoint))
+		for i, ep := range m.Endpoint {
+			clean, ok := stripURL(ep)
+			if !ok {
+				c.warnCredentials("mirrors.%q: endpoint %d is ignored: its URL has no valid host, or an \"@\" in its path, once credentials are left out; "+
+					"write it as scheme, host and port, and put credentials in the auth of its configs entry", reg, i+1)
+				continue
+			}
+			if clean != ep {
+				c.warnCredentials("mirrors.%q: the user part, query or fragment in the URL of endpoint %s is ignored, "+
+					"because containerd never sends it; put credentials in configs.%q.auth", reg, clean, EndpointHost(clean))
+			}
+			endpoints = append(endpoints, clean)
+		}
+		m.Endpoint = endpoints
+		c.Mirrors[reg] = m
+	}
+}
+
+func (c *Config) warnCredentials(format string, args ...any) {
+	c.credentialWarnings = append(c.credentialWarnings, fmt.Sprintf(format, args...))
+}
+
+// stripKeys returns entries with the credentials removed from its keys. An
+// entry whose key is then taken, or cannot be read, is left out.
+func stripKeys[V any](c *Config, section string, entries map[string]V) map[string]V {
+	for _, key := range slices.Sorted(maps.Keys(entries)) {
+		clean, ok := stripURL(key)
+		if clean == key {
+			continue
+		}
+		entry := entries[key]
+		delete(entries, key)
+		if _, taken := entries[clean]; !ok || taken {
+			c.warnCredentials("a %s entry is ignored: its name holds a user part, a query or a fragment; "+
+				"name the registry by host and port only", section)
+			continue
+		}
+		entries[clean] = entry
+		c.warnCredentials("%s.%q: the user part, query or fragment in the name is ignored; "+
+			"put credentials in configs.%q.auth", section, clean, EndpointHost(clean))
+	}
+	return entries
+}
+
+// stripURL returns s, a URL with or without its scheme, without user part,
+// query and fragment, and otherwise as written. ok is false, and the result
+// empty, when what is left has no valid host or still holds an "@": a password
+// with an unescaped "/", "?" or "#" ends the host early, so part of it would
+// be left. No registry path has an "@": repository names cannot hold one.
+func stripURL(s string) (clean string, ok bool) {
+	scheme, rest := "", s
+	for _, prefix := range []string{"https://", "http://"} {
+		if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+			scheme, rest = s[:len(prefix)], s[len(prefix):]
+			break
+		}
+	}
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	host, path := rest, ""
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		host, path = rest[:i], rest[i:]
+	}
+	host = host[strings.LastIndexByte(host, '@')+1:]
+	clean = scheme + host + path
+	if clean == s && !strings.Contains(s, "@") {
+		return s, true
+	}
+	if _, err := url.Parse("https://" + host + path); err != nil || host == "" || strings.Contains(path, "@") {
+		return "", false
+	}
+	return clean, true
 }
 
 // authHeader renders the value for an `authorization` request header, or "" if
@@ -358,6 +460,7 @@ func Apply() (Result, error) {
 	if WildcardCredentialsDropped(c) {
 		r.Warnings = append(r.Warnings, WildcardCredentialsIgnored)
 	}
+	r.Warnings = append(r.Warnings, c.CredentialWarnings()...)
 	regs := Registries(c)
 	if c == nil || len(regs) == 0 {
 		// Nothing configured: prune any stale stratum drop-in/entries so a removed

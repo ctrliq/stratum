@@ -348,6 +348,15 @@ configs:
       ca_file: /etc/pki/corp-ca.crt
 ```
 
+Put credentials only under `configs`, never in a URL. containerd uses only the
+scheme, host and path of a mirror endpoint, so a user name, password or query
+in one, such as `https://user:password@mirror:5000`, is never sent. Stratum
+leaves them out of `hosts.toml` and of everything it prints, and
+`registry apply` and `registry check` warn that it did. The endpoint then takes
+its `auth` and `tls` from the `configs` entry for its `host:port`. An endpoint
+with no valid host, or with an `@` in its path, once they are left out is
+ignored with a warning: its password holds an unescaped `/`, `?` or `#`.
+
 The file can hold registry passwords, and Stratum does not change its mode.
 Keep it owned by root with mode `0600`:
 

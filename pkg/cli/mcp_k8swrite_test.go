@@ -938,7 +938,10 @@ func TestEngineConfigMapsAreNotWritableAtAnyTier(t *testing.T) {
 
 func testEngineConfigMapsRefused(t *testing.T, s *k8sSession) {
 	t.Helper()
-	for _, name := range []string{"stratum-addon-inventory", "stratum-node-client-claim-0123abcd"} {
+	for _, name := range []string{
+		"stratum-addon-inventory", "stratum-node-client-claim-0123abcd",
+		"stratum-ca-rotation", "stratum-cluster-admins-binding",
+	} {
 		t.Run("apply "+name, func(t *testing.T) {
 			msg := s.callExpectingError(t, "resource_apply", map[string]any{"manifest": map[string]any{
 				"apiVersion": "v1", "kind": "ConfigMap",
@@ -959,6 +962,32 @@ func testEngineConfigMapsRefused(t *testing.T, s *k8sSession) {
 		})
 	}
 
+	for _, name := range []string{"stratum-cluster-maintenance", "stratum-cluster-upgrade"} {
+		lease := func(ns string) map[string]any {
+			return map[string]any{"manifest": map[string]any{
+				"apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
+				"metadata": map[string]any{"name": name, "namespace": ns},
+				"spec":     map[string]any{"holderIdentity": "someone"},
+			}}
+		}
+		t.Run("lease "+name, func(t *testing.T) {
+			if msg := s.callExpectingError(t, "resource_apply", lease("kube-system")); !strings.Contains(msg, "fixed policy") {
+				t.Errorf("apply: error %q does not say this is policy rather than a tier", msg)
+			}
+			msg := s.callExpectingError(t, "resource_delete", map[string]any{
+				"resource": "leases", "name": name, "namespace": "kube-system",
+			})
+			if !strings.Contains(msg, "fixed policy") {
+				t.Errorf("delete: error %q does not say this is policy rather than a tier", msg)
+			}
+			var out mcpsrv.ResourceApplyOut
+			s.call(t, "resource_apply", lease(s.namespace), &out)
+			if out.Namespace != s.namespace {
+				t.Errorf("applied into %q, want %q", out.Namespace, s.namespace)
+			}
+		})
+	}
+
 	t.Run("the same name outside kube-system is an ordinary ConfigMap", func(t *testing.T) {
 		var out mcpsrv.ResourceApplyOut
 		s.call(t, "resource_apply", map[string]any{"manifest": map[string]any{
@@ -969,6 +998,38 @@ func testEngineConfigMapsRefused(t *testing.T, s *k8sSession) {
 			t.Errorf("applied into %q, want %q", out.Namespace, s.namespace)
 		}
 	})
+}
+
+// Cilium's ConfigMaps configure every node's network, so writing one needs
+// --allow-destructive.
+func TestCiliumConfigNeedsTheDestructiveFlag(t *testing.T) {
+	for _, name := range []string{"cilium-config", "cilium-envoy-config"} {
+		apply := map[string]any{"manifest": map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"name": name, "namespace": "kube-system"},
+			"data":     map[string]any{"debug": "false"},
+		}}
+		remove := map[string]any{"resource": "configmaps", "name": name, "namespace": "kube-system"}
+
+		t.Run(name+" at the write tier", func(t *testing.T) {
+			s := newWriteSession(t, true, false)
+			for tool, args := range map[string]map[string]any{"resource_apply": apply, "resource_delete": remove} {
+				if msg := s.callExpectingError(t, tool, args); !strings.Contains(msg, "requires --allow-destructive") {
+					t.Errorf("%s: error %q does not name --allow-destructive", tool, msg)
+				}
+			}
+		})
+		t.Run(name+" at the destructive tier", func(t *testing.T) {
+			s := newWriteSession(t, true, true)
+			var applied mcpsrv.ResourceApplyOut
+			s.call(t, "resource_apply", apply, &applied)
+			var deleted mcpsrv.ResourceDeleteOut
+			s.call(t, "resource_delete", remove, &deleted)
+			if applied.Name != name || deleted.Name != name {
+				t.Errorf("applied %+v, deleted %+v, want both to name %s", applied, deleted, name)
+			}
+		})
+	}
 }
 
 // The local-path provisioner runs a helper pod on the node, with a node

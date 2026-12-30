@@ -347,9 +347,10 @@ func Catalog(version string, conn, nodeConn *kube.Connector, policy WritePolicy)
 				"object, not a fragment. Pass dry_run=true first to have the API server validate the " +
 				"manifest against the schema and the admission chain without persisting it. Secrets, " +
 				"RBAC, webhook and admission-policy configurations, node objects and other identity " +
-				"objects are refused as a matter of policy, as are HelmCharts, HelmChartConfigs and " +
-				"host-escaping pod specs. Creating or changing a namespace or a custom resource " +
-				"definition additionally requires the server to have been started with " +
+				"objects are refused as a matter of policy, as are HelmCharts, HelmChartConfigs, " +
+				"host-escaping pod specs and the engine's own state in kube-system. Creating or changing " +
+				"a namespace, a custom resource definition, Cilium's configuration (its ConfigMaps or a " +
+				"CiliumNodeConfig) or a cluster-scoped Cilium object additionally requires the server to have been started with " +
 				"--allow-destructive.",
 			Tier:        TierWrite,
 			Destructive: true,
@@ -372,8 +373,10 @@ func Catalog(version string, conn, nodeConn *kube.Connector, policy WritePolicy)
 			Name: "resource_delete",
 			Description: "DELETES one named object. This cannot be undone. Deleting a workload stops it; deleting an " +
 				"object with dependents cascades to them. Pass dry_run=true to confirm the target first. " +
-				"Namespaces, persistent volumes and claims, nodes and custom resource definitions " +
-				"additionally require the server to have been started with --allow-destructive.",
+				"The engine's own state in kube-system is refused as a matter of policy. Namespaces, " +
+				"persistent volumes and claims, nodes, custom resource definitions, Cilium's " +
+				"configuration (its ConfigMaps and CiliumNodeConfigs) and cluster-scoped Cilium objects additionally require the server to have " +
+				"been started with --allow-destructive.",
 			Tier:        TierWrite,
 			Destructive: true,
 			Credential:  CredentialConfigurableConnector,

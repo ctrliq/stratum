@@ -91,12 +91,12 @@ func approvedByOperator(csr *certv1.CertificateSigningRequest) bool {
 // rejoinHolds lists, for every claimed node name, the CSR UIDs its claim
 // records a rejoin hold for. A name with a claim and no hold maps to nothing.
 func rejoinHolds(ctx context.Context, cs kubernetes.Interface) (map[string][]string, error) {
-	list, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).List(ctx, metav1.ListOptions{LabelSelector: nodeClientClaimLabel + "=true"})
+	claims, err := listNodeClientClaims(ctx, cs)
 	if err != nil {
 		return nil, err
 	}
-	held := make(map[string][]string, len(list.Items))
-	for _, cm := range list.Items {
+	held := make(map[string][]string, len(claims))
+	for _, cm := range claims {
 		held[cm.Data["nodeName"]] = strings.Fields(cm.Data[rejoinHeldKey])
 	}
 	return held, nil

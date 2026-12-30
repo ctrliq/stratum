@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -178,8 +179,7 @@ func craftedBackupEvidence() BackupEvidenceOut {
 
 // TestBackupEvidenceReturnsTheRowsOverTheWire: the registered tool answers a
 // call with the typed evidence rows as structured content, and the caller's
-// caps reach the evidence reader unchanged — the read's bounds are the
-// caller's when it sets them.
+// caps below the engine's own reach the evidence reader as they are.
 func TestBackupEvidenceReturnsTheRowsOverTheWire(t *testing.T) {
 	fakeStratumHost(t)
 
@@ -221,7 +221,7 @@ func TestBackupEvidenceReturnsTheRowsOverTheWire(t *testing.T) {
 		t.Errorf("backup_evidence returned a different document.\n got: %+v\nwant: %+v", got, want)
 	}
 	if gotIn != (BackupEvidenceIn{MaxEntries: 7, MaxBytes: 2048, MaxSeconds: 5}) {
-		t.Errorf("the evidence reader got %+v; the caller's caps must reach the supported surface unchanged", gotIn)
+		t.Errorf("the evidence reader got %+v; caps below the built-in ones must reach the supported surface as they are", gotIn)
 	}
 }
 
@@ -266,5 +266,37 @@ func TestBackupEvidenceWithoutAWiredReaderSaysSo(t *testing.T) {
 	_, _, err := BackupEvidenceHandler()(context.Background(), nil, BackupEvidenceIn{})
 	if err == nil || !strings.Contains(err.Error(), "supported pkg/cli evidence surface") {
 		t.Fatalf("err = %v, want the refusal naming the supported pkg/cli evidence surface", err)
+	}
+}
+
+// A caller's cap can only lower the engine's built-in one, and no value can
+// overflow into a larger one once the reader turns seconds into a duration.
+func TestBackupEvidenceCapsCannotExceedTheBuiltIns(t *testing.T) {
+	fakeStratumHost(t)
+	var got BackupEvidenceIn
+	useBackupEvidenceRead(t, func(_ context.Context, in BackupEvidenceIn) BackupEvidenceOut {
+		got = in
+		return BackupEvidenceOut{}
+	})
+	builtIn := BackupEvidenceIn{MaxEntries: 1000, MaxBytes: 1 << 40, MaxSeconds: 20}
+	for _, tc := range []struct {
+		name     string
+		in, want BackupEvidenceIn
+	}{
+		{"unset", BackupEvidenceIn{}, BackupEvidenceIn{}},
+		{"lower", BackupEvidenceIn{MaxEntries: 999, MaxBytes: 1<<40 - 1, MaxSeconds: 19}, BackupEvidenceIn{MaxEntries: 999, MaxBytes: 1<<40 - 1, MaxSeconds: 19}},
+		{"equal", builtIn, builtIn},
+		{"above", BackupEvidenceIn{MaxEntries: 1001, MaxBytes: 1<<40 + 1, MaxSeconds: 21}, builtIn},
+		{"largest", BackupEvidenceIn{MaxEntries: math.MaxInt, MaxBytes: math.MaxInt64, MaxSeconds: math.MaxInt}, builtIn},
+		{"smallest", BackupEvidenceIn{MaxEntries: math.MinInt, MaxBytes: math.MinInt64, MaxSeconds: math.MinInt}, BackupEvidenceIn{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := BackupEvidenceHandler()(t.Context(), nil, tc.in); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("the reader got %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

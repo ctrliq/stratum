@@ -58,6 +58,9 @@ func newRegistryCheckCommand() *cobra.Command {
 			if registry.WildcardCredentialsDropped(c) {
 				fmt.Printf("WARN: %s\n", registry.WildcardCredentialsIgnored)
 			}
+			for _, w := range c.CredentialWarnings() {
+				fmt.Printf("WARN: %s\n", w)
+			}
 			regs := registry.Registries(c)
 			if len(regs) == 0 {
 				fmt.Printf("%s: %s\n", version.RegistriesConfig, registry.NothingConfigured)
