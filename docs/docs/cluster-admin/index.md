@@ -84,12 +84,8 @@ Kubernetes label value: at most 63 characters, made of letters, digits, `-`,
 check the name, so every object in a stack with an invalid name fails to
 apply.
 
-!!! warning "Give namespaced objects in a stack an explicit namespace"
-    An object with no `metadata.namespace` is applied in `default`, but the
-    operator records it with no namespace. When you later remove it from the
-    stack, the delete misses it: the operator logs it as pruned, forgets it,
-    and leaves it running in `default`. Set `metadata.namespace` on every
-    namespaced object in a stack, `default` included.
+A namespaced object with no `metadata.namespace` is applied in `default`, and
+pruned from there.
 
 !!! note "Pruning needs at least one file left"
     If no `*.yaml` or `*.yml` file remains anywhere in
