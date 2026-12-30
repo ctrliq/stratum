@@ -71,8 +71,8 @@ kubernetes_binaries = kubelet kubectl
 # --- containerd --------------------------------------------------------------
 
 # renovate: datasource=github-tags depName=containerd/containerd
-containerd_version = 2.4.3
-containerd_revision = 4c315d1b6e22360ebab31214e9e4302f503988df
+containerd_version = 2.4.4
+containerd_revision = 575b6ec1f834632945ce544c157809932e75af95
 containerd_buildimage = $(default_buildimage)
 containerd_build_go_tags = apparmor selinux
 containerd_build_go_cgo_enabled = 0
@@ -82,8 +82,8 @@ containerd_binaries = containerd containerd-shim-runc-v2 ctr
 # --- runc --------------------------------------------------------------------
 
 # renovate: datasource=github-tags depName=opencontainers/runc
-runc_version = 1.6.0
-runc_revision = 8445dfbfd07c1253fbe1264277655037e62bb1d6
+runc_version = 1.6.1
+runc_revision = 37b7bd4ed6b544b5fe01ef2787252aff23531f21
 runc_buildimage = $(default_buildimage)
 runc_build_go_tags = seccomp urfave_cli_no_docs
 # runc needs cgo for libseccomp; static link against musl.
