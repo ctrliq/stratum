@@ -90,9 +90,20 @@ if [[ $mode == Disabled ]]; then
 fi
 log "SELinux $mode on the first controller; ${#CONTROLLERS[@]} controller(s), ${#WORKERS[@]} worker(s)"
 
+# With CoreDNS still down the check runs once, for the diagnostics it collects;
+# the step fails on CoreDNS whatever the check says. 1500s covers the check's
+# Ready wait (180s) and DIAG_BUDGET (900s) and leaves the job time to tear down.
 recheck() {
-  kube "-n kube-system rollout status deploy/coredns --timeout=600s" >/dev/null \
-    || die "CoreDNS did not become available again after $1"
+  # The next controller takes over from one that fails, as with kube, but they
+  # share the 600s: through kube each would wait out its own.
+  local h left end=$((SECONDS + 600)) rolled=
+  for h in "${CONTROLLERS[@]}"; do
+    left=$((end - SECONDS))
+    ((left > 0)) || break # --timeout=0s would not be a limit
+    # --timeout does not end a request the API server never answers; bounded does
+    if bounded $((left + 10)) on "$h" "$K -n kube-system rollout status deploy/coredns --timeout=${left}s" >/dev/null 2>&1; then rolled=1; break; fi
+  done
+  [[ $rolled ]] || { bounded 1500 "$CHECK" || true; die "CoreDNS did not become available again after $1"; }
   log "check-selinux.sh after $1"
   "$CHECK" || die "the SELinux check failed after $1"
 }

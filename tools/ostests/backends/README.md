@@ -87,6 +87,10 @@ reach it. The workflows set it from the `OSTESTS_PULUMI_BACKEND_URL` repository 
 in their "provider settings" step; the passphrase is the `OSTESTS_PULUMI_PASSPHRASE`
 secret.
 
+The same bucket takes the weekly's SELinux diagnostics, written only when the CoreDNS wait
+fails: `selinux-diag/<cluster name>/attempt-<n>/` (`upload-diag.sh`). Nothing deletes them;
+remove them by hand once read.
+
 ### Quota (the GCP project is shared)
 
 Each cluster is 5 instances × 4 vCPUs, 5 ephemeral external IPs, and 5 × 40 GB of boot
