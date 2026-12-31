@@ -141,3 +141,41 @@ func TestIsActiveContextDoesNotWaitOnAHungSupervisor(t *testing.T) {
 		t.Errorf("took %v inside a 100ms window", took)
 	}
 }
+
+// TestStopAndWaitHoldsItsTimeoutOnAHungSupervisor: the stop request and every
+// status poll share the one timeout, instead of 30s each.
+func TestStopAndWaitHoldsItsTimeoutOnAHungSupervisor(t *testing.T) {
+	// Not t.TempDir: a unix socket's path is limited to about 100 bytes.
+	dir, err := os.MkdirTemp("", "stop-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "control.sock")
+	old := version.ControlSocket
+	version.ControlSocket = socket
+	t.Cleanup(func() { version.ControlSocket = old })
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { <-release; conn.Close() }() // never replies
+		}
+	}()
+	begin := time.Now()
+	if err := StopAndWait("kubelet", 100*time.Millisecond); err == nil {
+		t.Error("a supervisor that never answered reported kubelet stopped")
+	}
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Errorf("StopAndWait took %v, want its own timeout to end it", took)
+	}
+}

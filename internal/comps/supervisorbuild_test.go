@@ -56,3 +56,14 @@ func TestSupervisorComparesItsBinaryWithTheInstalledOne(t *testing.T) {
 		t.Error("a supervisor that cannot be found was reported")
 	}
 }
+
+// A rollback that restores a missing stratum still has to find the supervisor.
+func TestSupervisorPIDNeedsNoInstalledStratum(t *testing.T) {
+	savedPath, savedPeer := version.StratumInstallPath, socketPeerPID
+	t.Cleanup(func() { version.StratumInstallPath, socketPeerPID = savedPath, savedPeer })
+	version.StratumInstallPath = filepath.Join(t.TempDir(), "missing")
+	socketPeerPID = func(string) (int, error) { return 42, nil }
+	if pid, err := SupervisorPID(); pid != 42 || err != nil {
+		t.Errorf("SupervisorPID() = %d, %v; want 42", pid, err)
+	}
+}
