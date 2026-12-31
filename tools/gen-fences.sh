@@ -46,10 +46,10 @@ def run():
   for name, value, source in [
       ("kubernetes", tag, "dl.k8s.io stable-%s" % minor),
       ("go", go_pin(tag), f"k/k v{tag} .go-version"),
-      # etcd takes kubeadm's EXACT pin, not the newest patch in its line: it is
+      # etcd takes one EXACT version, not the newest patch in its line: it is
       # the datastore, the component whose failures are least recoverable, so SKE
-      # runs precisely what upstream tests.
-      ("etcd", ka["etcd"], "kubeadm DefaultEtcdVersion (exact)"),
+      # runs what upstream tests, unless etcd_security_floor names a newer fix.
+      ("etcd", *etcd_pin(ka["etcd"], etcd_security_floors())),  # exact
       # CoreDNS takes the newest patch in kubeadm's line: a stateless workload
       # where a patch bump is low-risk, and the fence is a minor ceiling anyway.
       ("coredns", latest_in_line("coredns/coredns", line_of(ka["coredns"])),
@@ -103,9 +103,10 @@ def run():
         # Exact, like --pins above, not a minor ceiling: `<=3.7` let Renovate
         # propose newer etcd patches onto a branch whose kubeadm pins an older
         # one. The optional -N is registry.k8s.io's image revision.
-        rule(f"etcd on release-{minor}", f"kubeadm DefaultEtcdVersion at v{tag} (exact)", minor,
+        etcd, why = etcd_pin(ka["etcd"], etcd_security_floors())
+        rule(f"etcd on release-{minor}", f"{why} at v{tag} (exact)", minor,
              matchPackageNames=["etcd-io/etcd", "go.etcd.io/etcd/**", "registry.k8s.io/etcd"],
-             allowedVersions=rf"/^v?{re.escape(ka['etcd'])}(-\d+)?$/")
+             allowedVersions=rf"/^v?{re.escape(etcd)}(-\d+)?$/")
         rule(f"CoreDNS on release-{minor}", f"kubeadm CoreDNSVersion at v{tag}", minor,
              matchPackageNames=["coredns/coredns", "docker.io/coredns/coredns"],
              allowedVersions=f"<={ka['coredns'].rsplit('.', 1)[0]}")
