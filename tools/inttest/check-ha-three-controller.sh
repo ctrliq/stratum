@@ -3,7 +3,8 @@
 #
 # Three controllers behind a VIP, joined through the VIP, then one controller
 # lost and brought back. In between, a manifest stack dropped on one of them
-# has to outlive the operator's leadership moving to one without its files.
+# has to outlive the operator's leadership moving to one without its files,
+# and an add-on one of them turns off has to go when it leads.
 #
 # The joins go through the VIP on purpose. That is the documented HA shape,
 # and one that breaks when the join dials etcd at the host in --join: etcd
@@ -13,6 +14,11 @@
 . "$(dirname "$0")/harness-ha.sh"
 trap finish EXIT
 
+# cp1 alone turns local-path off. cp2 and cp3 join with the field unset and
+# render it.
+# shellcheck disable=SC2034  # read by harness-ha.sh's node_up
+HA_SEED_SPEC='  storage:
+    default: none'
 ha_bring_up
 
 # Every control plane, the joined ones too, carries both control-plane labels.
@@ -156,6 +162,38 @@ if wait_for "the pruned stack to leave the inventory" 60 record_is cp1 hand-drop
   pass "the inventory no longer records the pruned stack"
 else
   fail "the inventory still records the pruned stack"
+fi
+
+# The bundled names are reserved, so a leader that turned one off deletes it,
+# even when only another control plane recorded it and the recorded generation
+# never named it.
+local_path() {
+  on cp1 "$K get namespace/local-path-storage storageclass/local-path clusterrole/local-path-provisioner-role clusterrolebinding/local-path-provisioner-bind --ignore-not-found -o name"
+}
+local_path_there() { [[ $(local_path | wc -l) -eq 4 ]]; }
+local_path_gone() { local out; out=$(local_path) && [[ -z $out ]]; }
+# staged_names STACK — yes or no: the recorded generation names STACK.
+staged_names() {
+  on cp1 "$K -n kube-system get configmap stratum-addon-inventory -o jsonpath='{.data.inventory}'" |
+    python3 -c 'import json,sys; print("yes" if sys.argv[1] in json.load(sys.stdin)["desired"]["stacks"] else "no")' "$1"
+}
+assert_eq "the recorded generation does not name local-path" no "$(staged_names local-path)"
+lead_from cp2
+if wait_for "cp2 to apply and record local-path" 180 record_is cp2 local-path yes && wait_for "local-path's objects" 60 local_path_there; then
+  pass "cp2, which renders local-path, applied and recorded it"
+else
+  fail "cp2 did not apply and record local-path: $(local_path)"
+fi
+lead_from cp1
+if wait_for "cp1 to delete local-path" 300 local_path_gone; then
+  pass "cp1, which turned local-path off, deletes it"
+else
+  fail "local-path is still there with cp1 leading: $(local_path | tr '\n' ' ')"
+fi
+if wait_for "local-path to leave cp2's inventory" 60 record_is cp2 local-path no; then
+  pass "cp2's inventory no longer records local-path"
+else
+  fail "cp2's inventory still records local-path"
 fi
 
 # Lose a controller that does not hold the VIP, so this checks quorum rather
