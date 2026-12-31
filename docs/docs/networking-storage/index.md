@@ -862,6 +862,26 @@ A rule by address does not match the cluster's own nodes. To allow a node, use
 [DNS-based policy](https://docs.cilium.io/en/stable/security/policy/layer3/#dns-based)
 documentation for the patterns `toFQDNs` accepts.
 
+DNS rules and HTTP rules (`rules.http`) work on a node that runs a VPN client,
+such as WireGuard's `wg-quick` or NetBird, beside Stratum. Such a client sets
+`net.ipv4.conf.all.src_valid_mark=1`, and with that setting the kernel would
+drop every packet Cilium redirects to its DNS or HTTP proxy, so each lookup or
+request through the proxy would time out. The Cilium agent's
+`proxy-source-check` init container prevents this by adding one policy rule
+on each node, at priority 8:
+
+```sh
+ip rule show
+```
+
+```text
+8:      from all fwmark 0x200/0xf00 iif lo lookup main
+9:      from all fwmark 0x200/0xf00 lookup 2004
+```
+
+Leave it in place: without it, pods whose policies use the proxy lose DNS on
+that node. `stratum uninstall` removes it.
+
 ### When the policies appear
 
 The policies need Cilium's custom resource definitions, which the Cilium
