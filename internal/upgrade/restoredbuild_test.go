@@ -1,10 +1,13 @@
 package upgrade
 
 import (
+	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ctrliq/stratum/internal/cluster"
@@ -29,8 +32,34 @@ func rollbackWithConfig(t *testing.T, doc string) string {
 	swap(t, &unitArgv, func() ([]string, error) {
 		return []string{stratumInstallPath, "up", "--config", cfg}, nil
 	})
+	swap(t, &supervisorArgv, func() ([]string, string, error) {
+		return []string{stratumInstallPath, "up", "--config", cfg}, "/", nil
+	})
 	interruptedAt(t, "v1.37.8")
 	return cfg
+}
+
+// Which config the restored build will be started on, and whether it loads it,
+// decides whether the node comes back: not knowing is a refusal.
+func TestRollbackRefusesAConfigItCannotCheck(t *testing.T) {
+	lookup := errors.New("lookup failed")
+	for name, breakIt := range map[string]func(t *testing.T, cfg string){
+		"the unit cannot be read": func(t *testing.T, _ string) {
+			swap(t, &unitArgv, func() ([]string, error) { return nil, lookup })
+		},
+		"the running supervisor cannot be read": func(t *testing.T, _ string) {
+			swap(t, &supervisorArgv, func() ([]string, string, error) { return nil, "", lookup })
+		},
+		"the config does not load": func(t *testing.T, cfg string) {
+			writeFile(t, cfg, "spec: [", 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := rollbackWithConfig(t, "spec: {}\n")
+			breakIt(t, cfg)
+			refusedUntouched(t, RollbackNode(io.Discard, RollbackOptions{SoakSec: 1}), "cannot tell", "nothing was changed")
+		})
+	}
 }
 
 // tabled swaps in a table whose one key is the spec.vip.bgp block, first read
@@ -207,7 +236,7 @@ func TestRollbackIgnoresTheRecordWithoutAConfigKey(t *testing.T) {
 	if err := RollbackNode(io.Discard, RollbackOptions{DryRun: true}); err != nil {
 		t.Errorf("rollback of a config without the key, onto an older build: %v", err)
 	}
-	if err := rollbackConfigKeys(&nodestate.NodeState{Role: "worker"}, resumeTS); err != nil {
+	if err := rollbackConfigKeys(&nodestate.NodeState{Role: "worker"}, resumeTS, false); err != nil {
 		t.Errorf("a worker is refused: %v", err)
 	}
 }
@@ -375,5 +404,50 @@ func TestAskEngineVersion(t *testing.T) {
 	}
 	if got := askEngineVersion(filepath.Join(dir, "absent")); got != "" {
 		t.Errorf("a missing binary = %q, want no answer", got)
+	}
+}
+
+// Every build starts on a --config that is not there, so it is no reason to
+// refuse.
+func TestRollbackAllowsAMissingConfig(t *testing.T) {
+	cfg := rollbackWithConfig(t, bgpBlockConfig)
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollbackConfigKeys(&nodestate.NodeState{Role: "controller"}, resumeTS, false); err != nil {
+		t.Errorf("err = %v, want a missing --config let through", err)
+	}
+}
+
+// A supervisor that cannot be read is not one that is not there, and only a
+// dry run may go on without one.
+func TestRollbackConfigKeysWithoutTheSupervisor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		dryRun  bool
+		refused bool
+	}{
+		"rollback, no socket":          {err: syscall.ENOENT, refused: true},
+		"rollback, connection refused": {err: syscall.ECONNREFUSED, refused: true},
+		"rollback, lookup failed":      {err: errors.New("lookup failed"), refused: true},
+		"dry run, no socket":           {err: syscall.ENOENT, dryRun: true},
+		"dry run, connection refused":  {err: syscall.ECONNREFUSED, dryRun: true},
+		"dry run, lookup failed":       {err: errors.New("lookup failed"), dryRun: true, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rollbackWithConfig(t, "spec: {}\n")
+			swap(t, &supervisorArgv, func() ([]string, string, error) {
+				return nil, "", &net.OpError{Op: "dial", Err: tc.err}
+			})
+			// A second probe that fails too must not read as "no supervisor".
+			swap(t, &supervisorRunning, func() bool { return false })
+			err := rollbackConfigKeys(&nodestate.NodeState{Role: "controller"}, resumeTS, tc.dryRun)
+			if tc.refused != (err != nil) {
+				t.Fatalf("err = %v, want refused = %v", err, tc.refused)
+			}
+			if err != nil && !strings.Contains(err.Error(), "run `stratum rollback` again") {
+				t.Errorf("err = %v, want it to say what to do next", err)
+			}
+		})
 	}
 }

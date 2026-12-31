@@ -60,7 +60,7 @@ Before, only `--cluster` refused. With `--from`, the installed `stratum` checks
 the version the upgrade binary installs before it hands off, so it also refuses
 an older binary that lacks the check. Such a binary can still downgrade a node
 when you run it directly, or when the installed `stratum` lacks the check too.
-`stratum rollback` is unchanged. See
+The check does not apply to `stratum rollback`. See
 [Single-node refusals](../appendices/upgrade-reference.md#single-node-refusals).
 
 A worker that is reinstalled and joins again while its old Node is still
@@ -174,6 +174,18 @@ does not read, naming the key and both releases, instead of restoring a
 `stratum` that refuses the config on every start. A rollback onto a release
 that reads the key is not refused. A backup set that restores a release from
 before this one has no record, and is refused for any such key.
+
+A rollback, by `stratum rollback` or after a failed upgrade, no longer starts
+the previous etcd, API server or scheduler while the newer one still runs, which
+could kill etcd. It stops kubelet and the control-plane pods it replaces, and
+waits for them to exit, before it restores their manifests. With two control
+planes, or three with one down, the API can be unavailable for up to about three
+minutes during each rollback. The `stratum` binary now goes back last, and stays
+on the new version if the rollback fails before that: do not restart it or
+reboot before you run `stratum rollback` again. `stratum rollback` also refuses
+a control plane when it cannot tell which config the node restarts with, or when
+that config does not load. See
+[Roll back a node](../cluster-admin/upgrades.md#roll-back-a-node).
 
 With the operator on, a cluster now carries a minimal `CiliumNetworkPolicy`
 for each of its own services that it runs: CoreDNS, the `local-path`

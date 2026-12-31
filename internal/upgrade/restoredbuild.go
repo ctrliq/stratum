@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ctrliq/stratum/internal/cluster"
@@ -111,9 +112,8 @@ func readRestoredBuild(ts string) string {
 // The config is strict, so that build refuses it at load: the node would come
 // back on a unit that fails on every restart, with no supervisor left to run
 // `stratum rollback` again. Without the key both builds load the config, so
-// removing it is the fix. The config is read with this build's load; one that
-// does not load here is restartConfigMissing's business on the way up, not
-// this guard's, so it is skipped.
+// removing it is the fix. The config is read with this build's load, and a
+// config that cannot be found out or does not load is refused, not guessed at.
 //
 // The restored build is the one the set records (recordRestoredBuild), and
 // cluster.ConfigKeys says which releases read which key. A set with no record,
@@ -122,19 +122,31 @@ func readRestoredBuild(ts string) string {
 // its engine release predates every key added after it could; for a key added
 // before, the refusal is wrong for the builds between the two, and removing
 // the key is still a safe way through.
-func rollbackConfigKeys(st *nodestate.NodeState, ts string) error {
+func rollbackConfigKeys(st *nodestate.NodeState, ts string, dryRun bool) error {
 	if st == nil || st.Role != "controller" {
 		return nil
 	}
 	type source struct{ path, dir, what string }
 	var sources []source
-	if argv, err := unitArgv(); err == nil {
+	switch argv, err := unitArgv(); {
+	case err == nil:
 		path, _ := configFlag(argv)
 		sources = append(sources, source{path, "/", "the unit's ExecStart"})
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("cannot tell which --config this control plane's unit restarts it with: %w. "+
+			"`systemctl cat stratum` shows the unit and its drop-ins: remove a drop-in's ExecStart= override, or "+
+			"correct a hand-edited or malformed ExecStart= in the unit itself, run `sudo systemctl daemon-reload`, "+
+			"then run `stratum rollback` again", err)
 	}
-	if argv, cwd, err := supervisorArgv(); err == nil {
+	switch argv, cwd, err := supervisorArgv(); {
+	case err == nil:
 		path, _ := configFlag(argv)
 		sources = append(sources, source{path, cwd, "the running supervisor"})
+	case dryRun && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)):
+		// A dry run also works without a supervisor; a real run has one.
+	default:
+		return fmt.Errorf("cannot tell which --config the running supervisor was started with: %w. Check that "+
+			"`stratum up` is still running on this node, then run `stratum rollback` again", err)
 	}
 	if len(sources) == 0 {
 		sources = append(sources, source{st.ConfigPath, "/", "the node state"})
@@ -145,7 +157,8 @@ func rollbackConfigKeys(st *nodestate.NodeState, ts string) error {
 		path := resolveRestartConfig(s.path, s.dir)
 		keys, err := restartConfigKeys(path)
 		if err != nil {
-			continue
+			return fmt.Errorf("cannot tell whether the restored build loads --config %s (from %s): %w. Correct the "+
+				"file, then run `stratum rollback` again", path, s.what, err)
 		}
 		var unread, names, costs []string
 		for _, k := range keys {

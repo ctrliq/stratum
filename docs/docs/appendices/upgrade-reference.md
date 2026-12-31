@@ -296,9 +296,9 @@ stratum upgrade: uncordoned <node> (the cluster upgrade that cordoned it may hav
 ## The node health gate
 
 After the host binaries are swapped, the upgrade waits for the node to pass a
-health gate. `stratum rollback` uses the same gate. If the gate fails during an
-upgrade, the node rolls back on its own. The gate passes only when all of these
-hold:
+health gate. `stratum rollback` uses the same gate, and restores the `stratum`
+binary only after it passes. If the gate fails during an upgrade, the node rolls
+back on its own. The gate passes only when all of these hold:
 
 - every host process is running under the supervisor, and none is
   [`Foreign`](../runtime/index.md#a-containerd-stratum-did-not-start)
