@@ -205,7 +205,7 @@ image_registry = ghcr.io/ctrliq/stratum
 # renovate: datasource=pypi depName=mkdocs
 mkdocs_version = 1.6.1
 # renovate: datasource=pypi depName=mkdocs-material
-mkdocs_material_version = 9.8.2
+mkdocs_material_version = 9.8.3
 
 # The Pulumi gcp provider behind the ostests program. Pinned so `pulumi up` never
 # resolves "latest" through api.github.com, which is unauthenticated and
