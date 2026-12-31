@@ -2412,9 +2412,9 @@ func UpgradeNode(w io.Writer, o NodeOptions) error {
 		// The same idempotent PKI pass every `stratum up` runs.
 		// Without it an upgraded control plane kept serving a certificate the
 		// new release's spec says is wrong: a custom service CIDR's Service IP
-		// missing from apiserver.crt. Only a leaf that lacks a required SAN is
-		// reissued, and a superset is never touched, so a rollback to the old
-		// binaries stays safe.
+		// missing from apiserver.crt. Only a leaf that lacks a required SAN, or
+		// whose key does not match it, is reissued, and a superset is never
+		// touched, so a rollback to the old binaries stays safe.
 		k8sutil.Step(w, "Refresh control-plane certificates")
 		apiserverReissued, err := refreshCerts(w, st, hostname)
 		if err != nil {

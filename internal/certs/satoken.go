@@ -617,7 +617,7 @@ func localTokenGate(ctx context.Context, w io.Writer, o CARotateOptions) error {
 	if errors.Is(err, fs.ErrNotExist) {
 		// No backup means finalize already ran, or sign-new never did, only if the
 		// verification bundle holds a single key. PromoteSA writes the backup only
-		// when it could read sa.pub, and promotes either way, so a bundle that
+		// when there was an sa.pub, and promotes either way, so a bundle that
 		// still holds two keys is a rotation whose old key cannot be identified.
 		n, berr := saBundleKeys()
 		if berr != nil {

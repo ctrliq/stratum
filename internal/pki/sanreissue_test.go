@@ -124,3 +124,92 @@ func TestIssueReissuesAKubeletLeafIssuedForAMixedCaseName(t *testing.T) {
 		t.Errorf("kubelet.crt is for %q with DNS %v; want it reissued for system:node:hk-k8s-ctrl-01", c.Subject.CommonName, c.DNSNames)
 	}
 }
+
+// A crash between the .crt and .key renames of a reissue leaves a new
+// certificate beside the old key, with SANs that still match the spec. Issue
+// reissues that pair; a matching one is left alone.
+func TestIssueReissuesALeafWhoseKeyDoesNotMatch(t *testing.T) {
+	orig := version.PKIDir
+	version.PKIDir = t.TempDir()
+	t.Cleanup(func() { version.PKIDir = orig })
+	ca, err := EnsureCA("ca", "stratum-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := CertSpec{Name: "apiserver", CN: "kube-apiserver", DNS: []string{"kubernetes"}, ServerAuth: true}
+	if err := ca.Issue(spec); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := readFile(t, path("apiserver", "key"))
+	if err := ca.Reissue(spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path("apiserver", "key"), oldKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ca.Issue(spec); err != nil {
+		t.Fatal(err)
+	}
+	if !keyMatches(path("apiserver", "crt"), path("apiserver", "key")) {
+		t.Fatal("a leaf whose key does not match its certificate was not reissued")
+	}
+
+	crt, key := readFile(t, path("apiserver", "crt")), readFile(t, path("apiserver", "key"))
+	if err := ca.Issue(spec); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(crt, readFile(t, path("apiserver", "crt"))) || !slices.Equal(key, readFile(t, path("apiserver", "key"))) {
+		t.Error("a matching pair was reissued")
+	}
+}
+
+// Between issue-new and drop-root the trust bundle still carries the root, so a
+// leaf chosen from the bundle would be root-signed. A repair keeps the CA that
+// signed the leaf: peers that already dropped the root would reject it.
+func TestGenerateAllRepairKeepsTheLeafSigner(t *testing.T) {
+	for _, tc := range []struct {
+		name, ca string
+		leaves   []string
+		reach    func(t *testing.T) error
+	}{
+		{"etcd", EtcdCAName, []string{"etcd", "apiserver-etcd-client"}, func(t *testing.T) error {
+			unmigratedNode(t)
+			if err := MigrateEtcdTrustBoth(true); err != nil {
+				return err
+			}
+			return MigrateEtcdIssueNew(tHost, tIP, nil)
+		}},
+		{"kubelet client", KubeletClientCAName, []string{"apiserver-kubelet-client"}, func(t *testing.T) error {
+			genLegacy(t)
+			if err := KubeletClientTrustBoth(true); err != nil {
+				return err
+			}
+			return KubeletClientIssueNew(tHost, tIP, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := version.PKIDir
+			t.Cleanup(func() { version.PKIDir = orig })
+			if err := tc.reach(t); err != nil {
+				t.Fatal(err)
+			}
+			for _, leaf := range tc.leaves {
+				if err := os.WriteFile(path(leaf, "key"), readFile(t, path("ca", "key")), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := GenerateAll(tHost, tIP, nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, leaf := range tc.leaves {
+				if !keyMatches(path(leaf, "crt"), path(leaf, "key")) {
+					t.Errorf("%s was not repaired", leaf)
+				}
+				if ok, err := leafChainsTo(leaf, tc.ca); err != nil || !ok {
+					t.Errorf("repaired %s signed by %s = %v, %v; want true", leaf, tc.ca, ok, err)
+				}
+			}
+		})
+	}
+}

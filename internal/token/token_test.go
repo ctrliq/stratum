@@ -256,6 +256,22 @@ func TestCACertHashPinsTheStagedRootThroughEveryRotationPhase(t *testing.T) {
 			name: "trust-new pins the staged root", reach: staged, wantRoot: "new",
 		},
 		{
+			// trust-new cut between the staged certificate and its key: the
+			// published bundle holds only the old root.
+			name: "a staged certificate without its key pins the live root",
+			reach: func(t *testing.T) map[string]string {
+				refs := fresh(t)
+				if _, err := pki.NewCA("ca-new", "stratum-ca"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(version.PKIDir, "ca-new.key")); err != nil {
+					t.Fatal(err)
+				}
+				return refs
+			},
+			wantRoot: "old",
+		},
+		{
 			name: "sign-new still pins the staged root",
 			reach: func(t *testing.T) map[string]string {
 				refs := staged(t)
