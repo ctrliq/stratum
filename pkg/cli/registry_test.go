@@ -26,13 +26,16 @@ func redirectRegistry(t *testing.T) (certsDir, confd, regYaml string) {
 	confd = filepath.Join(root, "conf.d", "stratum-registry.toml")
 	regYaml = filepath.Join(root, "registries.yaml")
 	oldCerts, oldConfd, oldReg, oldSock := version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.ControlSocket
+	oldLock := version.RegistryLockPath
 	t.Cleanup(func() {
+		version.RegistryLockPath = oldLock
 		version.CertsDir, version.ContainerdConfD, version.RegistriesConfig, version.ControlSocket = oldCerts, oldConfd, oldReg, oldSock
 	})
 	version.CertsDir = certsDir
 	version.ContainerdConfD = confd
 	version.RegistriesConfig = regYaml
 	version.ControlSocket = filepath.Join(root, "absent.sock")
+	version.RegistryLockPath = filepath.Join(root, "registry.lock")
 	return certsDir, confd, regYaml
 }
 
