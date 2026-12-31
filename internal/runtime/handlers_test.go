@@ -311,7 +311,7 @@ func TestEnsureConfigRegeneratesAConfigWithoutTheHandlersImport(t *testing.T) {
 	if err := os.WriteFile(version.ContainerdConfig, []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.3-default.toml"))
+	fixture, err := filepath.Abs(filepath.Join("testdata", "containerd-2.4-default.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}

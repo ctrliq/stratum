@@ -345,17 +345,6 @@
       enabled: false,
     },
     {
-      description: "On main, containerd stays on its LTS line: \
-        the LTS line wins when it and the newest stable line \
-        diverge. They diverged when 2.4.0 shipped as a regular release (EOL 2027-05-16), \
-        and Renovate proposes it anyway. Move this to the next LTS line when \
-        containerd RELEASES.md designates one. runc is not in the list: it has no LTS \
-        split to follow.",
-      matchBaseBranches: ["main"],
-      matchPackageNames: ["containerd/containerd", "github.com/containerd/containerd{/,}**"],
-      allowedVersions: "/^v?2\\.3\\./",
-    },
-    {
       description: "On main, the Kubernetes binary pin and the control-plane images are held \
         off pre-releases until 1.38.0 ships. The k8s.io libraries past v0.38.0-alpha.0 \
         need Go 1.27, and main does not move to Go 1.27 and an alpha Kubernetes \
@@ -622,6 +611,16 @@
                 "quay.io/cilium/**"
             ],
             "allowedVersions": "<=1.20"
+        },
+        {
+            "description": "containerd on main — source: the newest release branch's ceiling (release-1.37)",
+            "matchBaseBranches": [
+                "main"
+            ],
+            "matchPackageNames": [
+                "containerd/containerd"
+            ],
+            "allowedVersions": "<=2.4"
         },
         {
             "description": "kube-vip has no published Kubernetes support matrix, so it carries no derived fence and tracks latest on every branch. Revisit if kube-vip starts publishing one. — source: none available",

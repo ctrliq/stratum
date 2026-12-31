@@ -2,6 +2,9 @@ name: upstream-signals
 
 # Tag detection is Renovate's job. This watches the things that happen BEFORE a
 # tag: the published release schedule, and CVE announcements.
+#
+# It also fails when main pins an older containerd than the newest release
+# branch, which a bump merging there first can cause.
 on:
   schedule:
     - cron: '0 7 * * *'
@@ -28,6 +31,12 @@ jobs:
           script: |
             core.notice('An upstream release for a tracked branch lands within 7 days — ' +
                         'expect bump PRs and assign a release captain.');
+
+  containerd-pin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tools/check-containerd-pin.sh
 
   cves:
     runs-on: ubuntu-latest
