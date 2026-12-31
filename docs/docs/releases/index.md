@@ -299,7 +299,10 @@ same name still needs its stacks put back before it rejoins.
 `/var/lib/stratum/manifests/` on every control plane, with the same files on
 each. Until every control plane runs this release, a failover to one on an
 earlier release can still delete a stack whose files are missing there, and its
-data. See
+data. The same applies after `stratum rollback` of a control plane to an earlier
+release. When it leads, it can delete any object still recorded for a stack
+whose files it does not have, even one you created again by hand, and its data.
+See
 [Manifests in an HA cluster](../cluster-admin/index.md#manifests-in-an-ha-cluster).
 
 The dashboard's node shell is on by default. A cluster whose config leaves out
