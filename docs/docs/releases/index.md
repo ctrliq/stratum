@@ -90,6 +90,17 @@ management network only. See
 and
 [Limit who can reach the API server](../installation/index.md#limit-who-can-reach-the-api-server).
 
+containerd now limits where a registry can send it during a pull, which fixes
+CVE-2026-53490. Ordinary public and private registries and mirrors work as
+before. A pull can now fail when an `https://` registry returns `http://` URLs,
+when a registry on a public address keeps its token server or blob storage on a
+private one, when a private registry sends containerd to another kind of
+non-public address, or when an image lists a layer URL on another server that
+is not `https://` on a public address. Check for setups like these before you
+upgrade. See
+[Pulls that containerd blocks](../runtime/index.md#pulls-that-containerd-blocks)
+for the full list, the fixes and how to turn blocking off.
+
 Every cluster has two user roles, ClusterRoles to bind to people:
 `stratum:operator-l2`, which reads most objects and can cordon, taint, drain,
 hold and release nodes, and `stratum:viewer`, which only reads. Neither can
