@@ -368,6 +368,7 @@ func TestTargetsOutsideEveryRootAreListed(t *testing.T) {
 		"NetConfigPath":             version.NetConfigPath,
 		"NodeUpgradeLockPath":       version.NodeUpgradeLockPath,
 		"PKIDir":                    version.PKIDir,
+		"RegistryLockPath":          version.RegistryLockPath,
 		"RegistriesConfig":          version.RegistriesConfig,
 		"RunDir":                    version.RunDir,
 		"RuntimeHandlersLockPath":   version.RuntimeHandlersLockPath,
@@ -456,18 +457,19 @@ func TestTargetsOutsideEveryRootAreListed(t *testing.T) {
 	// deliberately does not remove, each carrying the reason it was decided.
 	kept := map[string]string{
 		version.StratumInstallPath: "the live binary uninstall runs from; stratumBinaryBackups removes only its .bak- sets",
-		// Both locks are deliberately NOT targets (sanctioned by the human): a
+		// The locks are deliberately NOT targets (sanctioned by the human): a
 		// running or crashed `stratum up` holds the start lock, and pkg/cli's
 		// committed TestStartLockSurvivesUninstall pins that a concurrent
 		// uninstall must leave it in place, so that process stays excluded
 		// while the node is wiped; removing the lock files would break that
 		// exclusion. They are runtime transients beside RunDir
 		// (version.go: SetRoots derives each as RunDir + "-start.lock"/
-		// "-upgrade.lock"/"-runtime-handlers.lock"), not node state, and /run
+		// "-upgrade.lock"/"-runtime-handlers.lock"/"-registry.lock"), not node state, and /run
 		// is tmpfs a reboot clears.
 		version.StartLockPath:           "the node-start exclusion lock; pkg/cli's TestStartLockSurvivesUninstall pins it outside every uninstall target so a live `stratum up` stays excluded during a wipe — a runtime transient, not node state",
 		version.NodeUpgradeLockPath:     "the node-upgrade exclusion lock, derived beside the start lock for the same reason; a runtime transient, not node state",
 		version.RuntimeHandlersLockPath: "the runtime-handlers lock, derived beside the start lock; a holder waiting on it stays serialised during a wipe — a runtime transient, not node state",
+		version.RegistryLockPath:        "the registry-apply lock, derived beside the start lock; a holder waiting on it stays serialised during a wipe — a runtime transient, not node state",
 	}
 	for _, name := range parsed {
 		p := values[name]

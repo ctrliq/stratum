@@ -86,6 +86,7 @@ func backupFixture(t *testing.T) (stratumDir, binDir, dataDir string) {
 	redirect(t, &stratumInstallPath, filepath.Join(stratumDir, "stratum"))
 	redirect(t, &version.BinDir, binDir)
 	redirect(t, &version.DataDir, dataDir)
+	redirect(t, &version.RunDir, t.TempDir())
 	return stratumDir, binDir, dataDir
 }
 
@@ -624,6 +625,42 @@ func TestRestoreAll(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(staticpod.Dir(), "etcd.yaml")); string(b) != "old-etcd" {
 		t.Errorf("manifest not restored: %q", b)
+	}
+}
+
+// The automatic rollback keeps the new stratum after any failed restore, and
+// warns against restarting it only until the old one is back.
+func TestRollbackNodeKeepsStratumWhenAHostBinaryFails(t *testing.T) {
+	const warning = "Do not restart stratum or reboot"
+	dir := t.TempDir()
+	swap(t, &stratumInstallPath, filepath.Join(dir, "stratum"))
+	writeTestFile(t, stratumInstallPath, "new")
+	writeTestFile(t, stratumInstallPath+".bak", "old")
+	kubelet := filepath.Join(dir, "kubelet")
+	writeTestFile(t, kubelet, "new")
+	items := []backupItem{
+		{name: "stratum", bak: stratumInstallPath + ".bak", dst: stratumInstallPath},
+		{name: "kubelet", bak: kubelet + ".bak", dst: kubelet},
+	}
+
+	err := rollbackNode(io.Discard, os.ErrDeadlineExceeded, items, false, "ts")
+
+	for _, want := range []string{"INCOMPLETE — kubelet, stratum still", warning} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to say %q", err, want)
+		}
+	}
+	if got := readTestFile(t, stratumInstallPath); got != "new" {
+		t.Errorf("stratum = %q, want the new one kept", got)
+	}
+
+	writeTestFile(t, kubelet+".bak", "old")
+	err = rollbackNode(io.Discard, os.ErrDeadlineExceeded, items, false, "ts")
+	if err == nil || strings.Contains(err.Error(), "INCOMPLETE") || strings.Contains(err.Error(), warning) {
+		t.Errorf("err = %v, want a complete rollback with no warning", err)
+	}
+	if got := readTestFile(t, stratumInstallPath); got != "old" {
+		t.Errorf("stratum = %q, want it restored", got)
 	}
 }
 
@@ -1400,7 +1437,8 @@ func TestCopyOpenedDecidesSkipFromOpenFile(t *testing.T) {
 // TestRollbackRestoresManifestsAfterTheHostRestart: kubelet and containerd
 // restarted while kubelet is replacing a static pod can leave the old pod half
 // torn down and the restored one never started, so the manifests go back only
-// once both have been restarted.
+// once both have been restarted. Kubelet, stopped while they change, is started
+// again afterwards.
 func TestRollbackRestoresManifestsAfterTheHostRestart(t *testing.T) {
 	restarted := rollbackRestartFixture(t, "")
 	swap(t, &rollbackEtcdTarget, func(string) (string, error) { return "", nil })
@@ -1414,10 +1452,9 @@ func TestRollbackRestoresManifestsAfterTheHostRestart(t *testing.T) {
 	if err := RollbackNode(io.Discard, RollbackOptions{SoakSec: 1}); err != nil {
 		t.Fatalf("RollbackNode: %v", err)
 	}
-	for _, c := range *restarted {
-		if strings.Contains(c, "@old etcd") {
-			t.Errorf("restarts %q: a host process restarted after the manifests were restored", *restarted)
-		}
+	seen := slices.DeleteFunc(*restarted, func(c string) bool { return !strings.Contains(c, "@") })
+	if want := []string{"containerd@new etcd", "kubelet@new etcd", "kubelet@old etcd"}; !slices.Equal(seen, want) {
+		t.Errorf("restarts %q, want %q", seen, want)
 	}
 	if got := readTestFile(t, staticpod.Path("etcd")); got != "old etcd" {
 		t.Errorf("etcd manifest = %q, want the restored one", got)
@@ -1844,7 +1881,9 @@ func renderFixture(t *testing.T) {
 	oldBin, oldConfig, oldSock := version.BinDir, version.ContainerdConfig, version.ControlSocket
 	oldReg, oldCerts, oldConfD, oldRuntimeConfD := version.RegistriesConfig, version.CertsDir, version.ContainerdConfD, version.ContainerdRuntimeConfD
 	oldConf, oldPKI := version.K8sConfDir, version.PKIDir
+	oldLock := version.RegistryLockPath
 	t.Cleanup(func() {
+		version.RegistryLockPath = oldLock
 		version.BinDir, version.ContainerdConfig, version.ControlSocket = oldBin, oldConfig, oldSock
 		version.RegistriesConfig, version.CertsDir, version.ContainerdConfD, version.ContainerdRuntimeConfD = oldReg, oldCerts, oldConfD, oldRuntimeConfD
 		version.K8sConfDir, version.PKIDir = oldConf, oldPKI
@@ -1854,6 +1893,7 @@ func renderFixture(t *testing.T) {
 	version.ControlSocket = filepath.Join(dir, "supervisor.sock")
 	// Absent, so registry.Apply is a deterministic no-op.
 	version.RegistriesConfig = filepath.Join(dir, "registries.yaml")
+	version.RegistryLockPath = filepath.Join(dir, "registry.lock")
 	version.CertsDir = filepath.Join(dir, "certs.d")
 	version.ContainerdConfD = filepath.Join(dir, "conf.d", "stratum-registry.toml")
 	version.ContainerdRuntimeConfD = filepath.Join(dir, "conf.d", "stratum-runtime.toml")

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -42,7 +43,12 @@ type Verdict struct {
 	Detail string
 }
 
-const kubeletProbeTimeout = 5 * time.Second
+// kubeletProbeTimeout bounds one probe; KubeletsRefuseRoot asks
+// kubeletProbeWidth nodes at once.
+const (
+	kubeletProbeTimeout = 5 * time.Second
+	kubeletProbeWidth   = 16
+)
 
 func cancelled(ctx context.Context) (Verdict, bool) {
 	if err := ctx.Err(); err != nil {
@@ -206,33 +212,28 @@ func kubeletsRefuseRootVerdict(ctx context.Context, nodes []corev1.Node, roots [
 	if len(nodes) == 0 {
 		return Verdict{Exception, "the apiserver lists no nodes, so this is UNVERIFIED (not a pass)"}
 	}
-	var open, broken, unknown []string
+	// Each node writes only its own slot, so the verdict reads in node order.
+	answers := make([]kubeletAnswer, len(nodes))
+	sem := make(chan struct{}, kubeletProbeWidth)
+	var wg sync.WaitGroup
 	for i := range nodes {
-		n := &nodes[i]
-		ip := internalIP(n)
-		if ip == "" {
-			unknown = append(unknown, n.Name+" (no InternalIP)")
-			continue
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			answers[i] = askKubelet(ctx, &nodes[i], roots, root, apiserver)
+		})
+	}
+	wg.Wait()
+	var open, broken, unknown []string
+	for _, a := range answers {
+		if a.open != "" {
+			open = append(open, a.open)
 		}
-		if ctx.Err() != nil {
-			unknown = append(unknown, fmt.Sprintf("%s (%v)", n.Name, ctx.Err()))
-			continue
+		if a.broken != "" {
+			broken = append(broken, a.broken)
 		}
-		addr := net.JoinHostPort(ip, strconv.Itoa(version.KubeletPort))
-		code, err := probeKubelet(ctx, addr, roots, root)
-		switch {
-		case err != nil:
-			unknown = append(unknown, fmt.Sprintf("%s (%v)", n.Name, err))
-			continue
-		case code != 401:
-			open = append(open, fmt.Sprintf("%s (HTTP %d)", n.Name, code))
-		}
-		code, err = probeKubelet(ctx, addr, roots, apiserver)
-		switch {
-		case err != nil:
-			unknown = append(unknown, fmt.Sprintf("%s (%v)", n.Name, err))
-		case code == 401:
-			broken = append(broken, n.Name)
+		if a.unknown != "" {
+			unknown = append(unknown, a.unknown)
 		}
 	}
 	var fails []string
@@ -250,6 +251,39 @@ func kubeletsRefuseRootVerdict(ctx context.Context, nodes []corev1.Node, roots [
 		return Verdict{Exception, "could not probe every kubelet, so this is UNVERIFIED (not a pass): " + strings.Join(unknown, ", ")}
 	}
 	return Verdict{Pass, fmt.Sprintf("verified against the running kubelets: all %d refuse a root-signed client certificate and accept apiserver-kubelet-client", len(nodes))}
+}
+
+// kubeletAnswer is how one node's kubelet counts in the verdict: each non-empty
+// field is that node's entry in the list of the same name.
+type kubeletAnswer struct{ open, broken, unknown string }
+
+func askKubelet(ctx context.Context, n *corev1.Node, roots []*x509.Certificate, root, apiserver tls.Certificate) (a kubeletAnswer) {
+	ip := internalIP(n)
+	if ip == "" {
+		a.unknown = n.Name + " (no InternalIP)"
+		return a
+	}
+	if ctx.Err() != nil {
+		a.unknown = fmt.Sprintf("%s (%v)", n.Name, ctx.Err())
+		return a
+	}
+	addr := net.JoinHostPort(ip, strconv.Itoa(version.KubeletPort))
+	code, err := probeKubelet(ctx, addr, roots, root)
+	switch {
+	case err != nil:
+		a.unknown = fmt.Sprintf("%s (%v)", n.Name, err)
+		return a
+	case code != 401:
+		a.open = fmt.Sprintf("%s (HTTP %d)", n.Name, code)
+	}
+	code, err = probeKubelet(ctx, addr, roots, apiserver)
+	switch {
+	case err != nil:
+		a.unknown = fmt.Sprintf("%s (%v)", n.Name, err)
+	case code == 401:
+		a.broken = n.Name
+	}
+	return a
 }
 
 func probeKubelet(ctx context.Context, addr string, roots []*x509.Certificate, client tls.Certificate) (int, error) {

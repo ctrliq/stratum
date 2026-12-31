@@ -513,10 +513,12 @@ lint: lint-shell
 	tools/check-droppable-patches.sh || [ $$? -eq 3 ]
 	# The committed Renovate fences against upstream compatibility data —
 	# the component support matrix, checked rather than remembered. Exit 3
-	# is "rate limited, inconclusive" (tools/upstream_sources.py's exit code
-	# for exactly that), tolerated like the network gates above.
+	# is "rate limited or upstream unreachable, inconclusive"
+	# (tools/upstream_sources.py's exit code for exactly that, after its
+	# retries), tolerated like the network gates above.
 	tools/gen-fences.sh --check || [ $$? -eq 3 ]
 	tools/test-fences.sh
+	tools/test-upstream-fetch.sh
 	tools/test-lint-shell.sh
 	tools/test-lint-licenses.sh
 	tools/test-lint-tracker-keys.sh

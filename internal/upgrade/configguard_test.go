@@ -322,8 +322,10 @@ func TestRunningSupervisorArgvReadsProc(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc")
 	}
+	swap(t, &supervisorPID, func() (int, error) { return os.Getpid(), nil })
+	// As with no installed stratum to compare the supervisor's binary with.
 	swap(t, &runningSupervisor, func() (comps.RunningSupervisor, error) {
-		return comps.RunningSupervisor{PID: os.Getpid()}, nil
+		return comps.RunningSupervisor{}, errors.New("stat the installed stratum: no such file")
 	})
 	argv, cwd, err := runningSupervisorArgv()
 	if err != nil {

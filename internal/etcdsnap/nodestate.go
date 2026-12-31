@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ctrliq/stratum/internal/atomicfile"
@@ -87,33 +88,40 @@ func NodeStateTarget(t *objstore.Target) *objstore.Target {
 	return &sub
 }
 
-// nodeStateLockWait is how long a bundle waits for the node maintenance lock
-// before it gives up, and how often it asks. Vars so a test can shorten them.
+// lockWait is how long a bundle or a restore waits for a held lock before it
+// gives up, and lockEvery how often it asks. Vars so a test can shorten them.
 var (
-	nodeStateLockWait  = 30 * time.Second
-	nodeStateLockEvery = 2 * time.Second
+	lockWait  = 30 * time.Second
+	lockEvery = 2 * time.Second
 )
+
+// waitForLock retries acquire while the lock is held, until lockWait has passed
+// or ctx ends, and then returns the last refusal or ctx's error. Any other
+// failure is returned at once.
+func waitForLock(ctx context.Context, acquire func() (func(), error)) (func(), error) {
+	deadline := time.Now().Add(lockWait)
+	for {
+		release, err := acquire()
+		if err == nil {
+			return release, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(lockEvery):
+		}
+	}
+}
 
 // nodeStateLock takes the node maintenance lock for a bundle's collection,
 // waiting a short while for an operation that holds it: a rotation is quick,
 // and a bundle given up at once is not taken again until the next snapshot.
 // One still held after the wait is an error, and the bundle is not taken.
 var nodeStateLock = func(ctx context.Context) (func(), error) {
-	deadline := time.Now().Add(nodeStateLockWait)
-	for {
-		release, err := nodelock.Acquire("node-state backup")
-		if err == nil {
-			return release, nil
-		}
-		if time.Now().After(deadline) {
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(nodeStateLockEvery):
-		}
-	}
+	return waitForLock(ctx, func() (func(), error) { return nodelock.Acquire("node-state backup") })
 }
 
 // nodeStateResult is what saveNodeState did, each step's error apart: the

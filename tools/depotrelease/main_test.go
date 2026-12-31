@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1314,6 +1315,22 @@ func TestDepotClientRequestBudgetAndCancellation(t *testing.T) {
 	publisher := depotPublisher{client: client, origin: "https://example.invalid", username: "test-publisher", token: "test-token"}
 	if _, err := publisher.verify(ctx, fileRecord{Path: "releases/dev-test/artifact", Size: 1}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled transfer did not preserve its error: %v", err)
+	}
+}
+
+// A dial timeout also matches context.DeadlineExceeded, but it is not the
+// client's 20-minute transfer timeout and must not be reported as one.
+func TestDialTimeoutIsNotReportedAsClientTimeout(t *testing.T) {
+	client := newDepotHTTPClient()
+	// An already expired dial deadline times out without touching the network.
+	client.Transport = &http.Transport{DialContext: (&net.Dialer{Deadline: time.Now().Add(-time.Second)}).DialContext}
+	publisher := depotPublisher{client: client, origin: "http://127.0.0.1:1", username: "test-publisher", token: "test-token"}
+	_, err := publisher.verifyBoundedHeaders(context.Background(), fileRecord{Path: "releases/dev-test/artifact", Size: 1}, time.Minute)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want a dial timeout matching context.DeadlineExceeded, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "dial tcp") || strings.Contains(err.Error(), "Client.Timeout") {
+		t.Fatalf("dial timeout lost its own error: %v", err)
 	}
 }
 
