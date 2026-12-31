@@ -22,16 +22,21 @@
 package registry
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/ctrliq/stratum/internal/atomicfile"
 	"github.com/ctrliq/stratum/internal/version"
 )
 
@@ -349,8 +354,18 @@ type Result struct {
 // re-applying removes its redirect) while leaving any operator-hand-authored
 // certs.d dirs untouched. Absent registries.yaml is a no-op. Returns whether
 // containerd needs a restart.
-func Apply() (Result, error) {
+//
+// One apply runs at a time: it waits for another for at most lockWait.
+func Apply() (Result, error) { return ApplyContext(context.Background()) }
+
+// ApplyContext is Apply that also stops waiting for another apply when ctx ends.
+func ApplyContext(ctx context.Context) (Result, error) {
 	var r Result
+	unlock, err := lock(ctx)
+	if err != nil {
+		return r, err
+	}
+	defer unlock()
 	c, err := Load(version.RegistriesConfig)
 	if err != nil {
 		return r, err
@@ -393,14 +408,10 @@ func Apply() (Result, error) {
 			mode = 0o600
 		}
 		hp := filepath.Join(dir, "hosts.toml")
-		if err := os.WriteFile(hp, []byte(content), mode); err != nil {
-			return r, err
-		}
-		// os.WriteFile does NOT change an existing file's mode, so a hosts.toml that
-		// gains (or loses) a credential on re-apply would keep its old perms — force
-		// it, since a credentialed hosts.toml must be 0600.
-		if err := os.Chmod(hp, mode); err != nil {
-			return r, err
+		// Atomic, and the mode is set before the file takes its name: a credential
+		// is never in a wider-mode file, and containerd never reads a torn one.
+		if err := atomicfile.WriteFile(hp, []byte(content), mode); err != nil {
+			return r, fmt.Errorf("write %s: %w", hp, err)
 		}
 		keep[dirName] = true                     // prune matches on the certs.d dir name
 		r.Registries = append(r.Registries, reg) // report the configured key
@@ -411,12 +422,53 @@ func Apply() (Result, error) {
 
 	// The conf.d drop-in enables config_path; writing/updating it needs a restart.
 	changed, err := writeConfd()
+	// Set before the error check: a replacement that is not durable is still in
+	// place and still has to be loaded.
+	r.Changed = changed
 	if err != nil {
 		return r, err
 	}
-	r.Changed = changed
 	return r, nil
 }
+
+// lockWait bounds how long an apply waits for another. An apply is a few small
+// file writes; the margin is for a slow disk, because an upgrade that times out
+// here skips its reload. lockPoll is how often a waiting apply retries.
+var (
+	lockWait = time.Minute
+	lockPoll = 50 * time.Millisecond
+)
+
+// lock takes the exclusive flock that keeps one apply from sweeping the temp
+// file another is writing. The file is root-only, so no other user can hold it.
+func lock(ctx context.Context) (unlock func(), err error) {
+	f, err := os.OpenFile(version.RegistryLockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open the registry lock: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, lockWait)
+	defer cancel()
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil // closing releases the flock
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			select {
+			case <-time.After(lockPoll):
+				continue
+			case <-ctx.Done():
+				err = fmt.Errorf("another registry apply still holds it: %w", ctx.Err())
+			}
+		}
+		_ = f.Close()
+		return nil, fmt.Errorf("take the registry lock %s: %w", version.RegistryLockPath, err)
+	}
+}
+
+// SyncDir is the folder sync of the drop-in write, a var so tests here and in
+// Apply's callers can fail it.
+var SyncDir = atomicfile.SyncDir
 
 // writeConfd writes the config_path drop-in idempotently, reporting whether it
 // changed (an unchanged file must NOT trigger a needless containerd restart).
@@ -427,8 +479,8 @@ func writeConfd() (bool, error) {
 	if b, err := os.ReadFile(version.ContainerdConfD); err == nil && string(b) == confdDropin() {
 		return false, nil
 	}
-	if err := os.WriteFile(version.ContainerdConfD, []byte(confdDropin()), 0o644); err != nil {
-		return false, err
+	if err := atomicfile.WriteFileWith(version.ContainerdConfD, []byte(confdDropin()), 0o644, atomicfile.Seams{SyncDir: SyncDir}); err != nil {
+		return errors.Is(err, atomicfile.ErrNotDurable), fmt.Errorf("write %s: %w", version.ContainerdConfD, err)
 	}
 	return true, nil
 }
@@ -436,26 +488,41 @@ func writeConfd() (bool, error) {
 // prune removes stratum-generated certs.d/<reg>/hosts.toml files whose registry is
 // not in keep (nil keep = remove all stratum-generated ones), and the conf.d
 // drop-in when keep is empty. It identifies stratum files by the generated header,
-// so hand-authored certs.d entries are never touched. Returns whether the conf.d
-// drop-in was removed (→ restart).
+// so hand-authored certs.d entries are never touched. It also removes the temp
+// files interrupted writes left, in kept folders too; the caller holds
+// the apply lock. Returns whether the conf.d drop-in was removed (→ restart).
 func prune(keep map[string]bool) (confdRemoved bool, err error) {
+	if _, err := atomicfile.RemoveLeftovers(version.ContainerdConfD); err != nil {
+		return false, err
+	}
 	entries, err := os.ReadDir(version.CertsDir)
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
 	for _, e := range entries {
-		if !e.IsDir() || keep[e.Name()] {
+		// A kept folder may be a symlink to one, which MkdirAll followed.
+		if !e.IsDir() && !keep[e.Name()] {
 			continue
 		}
-		f := filepath.Join(version.CertsDir, e.Name(), "hosts.toml")
-		b, rerr := os.ReadFile(f)
-		if rerr != nil || !strings.HasPrefix(string(b), generatedMarker) {
-			continue // absent or not ours — leave it
-		}
-		if err := os.Remove(f); err != nil {
+		dir := filepath.Join(version.CertsDir, e.Name())
+		f := filepath.Join(dir, "hosts.toml")
+		swept, err := atomicfile.RemoveLeftovers(f)
+		if err != nil {
 			return false, err
 		}
-		_ = os.Remove(filepath.Join(version.CertsDir, e.Name())) // rmdir if now empty
+		if keep[e.Name()] {
+			continue
+		}
+		b, rerr := os.ReadFile(f)
+		switch {
+		case rerr == nil && strings.HasPrefix(string(b), generatedMarker):
+			if err := os.Remove(f); err != nil {
+				return false, err
+			}
+		case !swept:
+			continue // absent or not ours — leave it
+		}
+		_ = os.Remove(dir) // rmdir if now empty
 	}
 	if len(keep) == 0 {
 		if b, rerr := os.ReadFile(version.ContainerdConfD); rerr == nil && strings.HasPrefix(string(b), generatedMarker) {
