@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ctrliq/stratum/internal/selinux"
 )
@@ -131,9 +132,37 @@ func WriteFileWith(path string, data []byte, perm os.FileMode, seams Seams) erro
 	return writeFile(path, data, perm, seams.withDefaults())
 }
 
+// tempPrefix starts the name of every temp file that writing path creates.
+func tempPrefix(path string) string { return "." + filepath.Base(path) + ".tmp-" }
+
+// RemoveLeftovers removes the temp files that interrupted writes of path left
+// beside it, and reports whether there was one. A write in progress has such a
+// file too, so the caller must keep other writers of path out.
+func RemoveLeftovers(path string) (removed bool, err error) {
+	dir := filepath.Dir(path)
+	// Listed and prefix-matched, not globbed: a folder name may hold brackets.
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), tempPrefix(path)) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+			return removed, err
+		}
+		removed = true
+	}
+	return removed, nil
+}
+
 // writeFile is WriteFile's body, with the seams it uses made explicit.
 func writeFile(path string, data []byte, perm os.FileMode, seams Seams) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), tempPrefix(path)+"*")
 	if err != nil {
 		return err
 	}
@@ -211,7 +240,7 @@ func CreateExclusiveWith(path string, data []byte, perm os.FileMode, seams Seams
 // createExclusive is CreateExclusive's body, with the seams it uses made
 // explicit.
 func createExclusive(path string, data []byte, perm os.FileMode, seams Seams) (_ os.FileInfo, err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), tempPrefix(path)+"*")
 	if err != nil {
 		return nil, err
 	}

@@ -29,6 +29,7 @@ func TestNodeFileOwnersCoverTheWriterPackages(t *testing.T) {
 		"internal/host",
 		"internal/cluster",
 		"internal/etcdsnap",
+		"internal/registry",
 	}
 	owned := make(map[string]bool, len(NodeFileOwners))
 	for _, pkg := range NodeFileOwners {
@@ -167,6 +168,7 @@ func TestSetRootsRecomputesEveryDerivedPath(t *testing.T) {
 		// K8sConfDir once at package init before this task.
 		{"StartLockPath", StartLockPath, run + "-start.lock"},
 		{"NodeUpgradeLockPath", NodeUpgradeLockPath, run + "-upgrade.lock"},
+		{"RegistryLockPath", RegistryLockPath, run + "-registry.lock"},
 		{"ControllerManagerManifest", ControllerManagerManifest,
 			filepath.Join(data, "config", "manifests", "kube-controller-manager.yaml")},
 		// Everything else derived from the three roots.

@@ -41,25 +41,24 @@ type ApplyRegistryResult struct {
 // restarts containerd when the config_path enablement changed (hosts.toml alone
 // are read live) and containerd is running to restart. Backs `stratum registry
 // apply` — lets an operator update mirrors without reinstalling. Restarted, not
-// Changed, is the restart fact a caller reports from.
+// Changed, is the restart fact a caller reports from. A drop-in that was
+// replaced but could not be made durable gets its restart too, and its error is
+// returned.
 func ApplyRegistry() (ApplyRegistryResult, error) {
 	res, err := registry.Apply()
 	out := ApplyRegistryResult{Result: res}
-	if err != nil {
-		return out, err
-	}
+	// Changed beside an error means the new drop-in is in place: the next apply
+	// sees no change, so this one restarts.
 	if out.Changed && Active() {
-		if err := comps.Restart("containerd"); err != nil {
-			return out, fmt.Errorf("restart containerd after registry config change: %w", err)
+		if restartErr := comps.Restart("containerd"); restartErr != nil {
+			return out, errors.Join(err, fmt.Errorf("restart containerd after registry config change: %w", restartErr))
 		}
 		// comps.Restart has already waited for the replacement PID, so the
 		// restart happened; the waitActive check below reports it coming back.
 		out.Restarted = true
-		if err := waitActive(10 * time.Second); err != nil {
-			return out, err
-		}
+		err = errors.Join(err, waitActive(10*time.Second))
 	}
-	return out, nil
+	return out, err
 }
 
 // waitActive polls until containerd reports active (everything downstream —

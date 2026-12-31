@@ -105,7 +105,9 @@ func TestPrepareControllerWritesTheSameNode(t *testing.T) {
 	origRegistries, origCerts, origConfD := version.RegistriesConfig, version.CertsDir, version.ContainerdConfD
 	origRoot, origState := version.ContainerdRootDir, version.ContainerdStateDir
 	origData, origDataRoot := version.EtcdDataDir, version.DataDir
+	origRegistryLock := version.RegistryLockPath
 	t.Cleanup(func() {
+		version.RegistryLockPath = origRegistryLock
 		version.K8sConfDir, version.PKIDir, version.KubeconfigDir, version.AdminConf = origConf, origPKI, origKubeconfig, origAdmin
 		version.EncryptionConfigPath, version.NetConfigPath, version.AuditPolicyPath, version.AdmissionConfigPath = origEnc, origNet, origAudit, origAdmission
 		version.ContainerdConfig, version.K8sVersion, version.BinDir = origContainerd, origK8sVersion, origBinDir
@@ -183,6 +185,7 @@ func TestPrepareControllerWritesTheSameNode(t *testing.T) {
 			version.RegistriesConfig = filepath.Join(version.K8sConfDir, "registries.yaml")
 			version.CertsDir = filepath.Join(version.K8sConfDir, "certs.d")
 			version.ContainerdConfD = filepath.Join(version.K8sConfDir, "conf.d", "registry.toml")
+			version.RegistryLockPath = filepath.Join(version.K8sConfDir, "registry.lock")
 			version.ContainerdRootDir = filepath.Join(version.K8sConfDir, "containerd-root")
 			version.ContainerdStateDir = filepath.Join(version.K8sConfDir, "containerd-state")
 			// A payload marker (never executed: the rendered config below
