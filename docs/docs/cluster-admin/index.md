@@ -199,12 +199,19 @@ The operator keeps any other object in two cases:
 - **Its `stratum.ciq.com/stack` label names another stack.** This applies on a
   single-node cluster too. If no stack records the object afterwards, nothing
   deletes it later, so delete it by hand.
-- **It was recorded for a stack you added, but does not show that the stack
-  applied it.** Either it has no `stratum.ciq.com/stack` label, or someone
-  deleted it and created it again by hand, even from a saved copy that still has
-  the label. This applies on a single-node cluster too. Nothing deletes the
-  object later, so delete it by hand if you do not want it. An object that you
-  only edited, and that still has the label, is deleted with its stack.
+- **It was recorded for a stack you added, or for one the operator renders
+  itself, such as `network-policy`, but does not show that the stack applied
+  it.** Either it has no `stratum.ciq.com/stack` label, or someone deleted it and
+  created it again by hand, even from a saved copy that still has the label. This
+  applies on a single-node cluster too. If you do not want the object, delete it
+  by hand. An object that you only edited, and that still has the label, is
+  deleted with its stack.
+
+    The operator can still delete a kept object later if a stack applies it
+    again. For example, if another control plane still has the files of a stack
+    you added, it applies them over your object when it leads. Removing the
+    stack after that deletes the object. To keep the object, remove the stack's
+    files from every control plane first.
 
 In these two cases the operator drops its record of the object for the old stack
 and logs this once:

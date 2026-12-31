@@ -1274,8 +1274,8 @@ func TestPruneIsDrivenByTheClusterInventory(t *testing.T) {
 }
 
 // A hand-dropped stack is pruned only from this node's own entry: another
-// node's directory may hold files this one never had. Staged and cluster stacks
-// are the same everywhere, so they are pruned from any entry. What only a
+// node's directory may hold files this one never had. Staged, bundled and cluster
+// stacks are the same everywhere, so they are pruned from any entry. What only a
 // departed control plane recorded is logged until it is gone.
 func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 	ctx := context.Background()
@@ -1305,6 +1305,8 @@ func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
 		{name: "departed node, object removed by hand", nodes: []string{"cp1"}, stack: "myapp", wantForgot: true},
 		{name: "departed node, object cannot be read", nodes: []string{"cp1"}, stack: "myapp", forbidden: true, wantLogged: true},
 		{name: "staged stack", nodes: []string{"cp1", "cp2"}, stack: "beta", exists: true, wantDelete: true, wantForgot: true},
+		{name: "bundled stack the generation does not list", nodes: []string{"cp1", "cp2"}, stack: "local-path", exists: true, wantDelete: true, wantForgot: true},
+		{name: "departed node, bundled stack the generation does not list", nodes: []string{"cp1"}, stack: "local-path", exists: true, wantDelete: true, wantForgot: true},
 		{name: "cluster stack", nodes: []string{"cp1", "cp2"}, stack: "gpu", cluster: true, exists: true, wantDelete: true, wantForgot: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
