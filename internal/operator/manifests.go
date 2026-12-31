@@ -920,8 +920,11 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	keep := d.keepSet(current, loose)
 	// Staged and cluster stacks are the same on every control plane. A
 	// hand-dropped stack may exist on one only, so no other can retire it.
+	// Bundled names are reserved, so one the generation does not list is an
+	// add-on that was turned off, not a hand-dropped stack.
 	staged := func(stack string) bool {
-		return inv.Desired != nil && slices.Contains(inv.Desired.Stacks, stack)
+		return slices.Contains(stackpath.Bundled, stack) ||
+			inv.Desired != nil && slices.Contains(inv.Desired.Stacks, stack)
 	}
 	bundled := func(stack string) bool { return d.isClusterStack(stack) || staged(stack) }
 	kept := map[string][]objRef{}
@@ -970,9 +973,7 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// applied, and a hand-dropped stack's can outlive its object,
 					// on a control plane that led before. So only a staged
 					// stack's ref is proof enough to take an unlabelled object.
-					// The bundled names are reserved, record of staging or not.
-					takeUnlabelled := (staged(stack) || slices.Contains(stackpath.Bundled, stack)) &&
-						!d.isClusterStack(stack) && !recordedIn(remote, r, id)
+					takeUnlabelled := staged(stack) && !d.isClusterStack(stack) && !recordedIn(remote, r, id)
 					gone, derr := d.pruneRef(ctx, stack, id, gvr, takeUnlabelled)
 					if derr != nil {
 						log.Printf("manifests: prune %s %s/%s (node %s, stack %s): %v", r.GVK, r.Namespace, r.Name, node, stack, derr)
