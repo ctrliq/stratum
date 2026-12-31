@@ -47,9 +47,11 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -69,16 +71,19 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/ctrliq/stratum/internal/addons"
 	"github.com/ctrliq/stratum/internal/k8sutil"
 	"github.com/ctrliq/stratum/internal/nodestate"
+	"github.com/ctrliq/stratum/internal/stackpath"
 )
 
 // manifestResync forces a periodic re-apply even when a file's bytes are
@@ -148,6 +153,11 @@ type manifestDeployer struct {
 	clusterStacks []ClusterStack
 	collided      map[string]bool
 	heldStacks    map[string]bool
+	// departedNext is where reading what departed control planes recorded
+	// stopped, and departedGone what it found already gone, whose references
+	// the next pass drops.
+	departedNext int
+	departedGone map[objIdentity]bool
 }
 
 type manifestFileState struct {
@@ -711,6 +721,24 @@ func (d *manifestDeployer) resolveRef(r objRef) (objIdentity, schema.GroupVersio
 	}, mapping.Resource, nil
 }
 
+// recordedIn reports whether refs name the object that r resolved to as id. It
+// compares group, kind, namespace and name and resolves nothing, so a record
+// made under a retired version still counts. A record that cannot be parsed, r
+// or one of refs, matches whatever the kind: it is no proof that nobody records
+// the object.
+func recordedIn(refs []objRef, r objRef, id objIdentity) bool {
+	groupKind := func(r objRef) (schema.GroupKind, bool) {
+		apiVersion, kind, ok := strings.Cut(r.GVK, ",")
+		gv, err := schema.ParseGroupVersion(apiVersion)
+		return schema.GroupKind{Group: gv.Group, Kind: kind}, ok && err == nil
+	}
+	want, known := groupKind(r)
+	return slices.ContainsFunc(refs, func(o objRef) bool {
+		gk, ok := groupKind(o)
+		return o.Name == id.name && (id.namespace == "" || cmp.Or(o.Namespace, "default") == id.namespace) && (!known || !ok || gk == want)
+	})
+}
+
 // readPruneRecord reads the local prune record <dir>/.applied.json. A missing
 // or unreadable record is an empty one: the caller contributes what it can and
 // never fails the pass over a corrupt file — a truncated record must not
@@ -825,7 +853,8 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 				complete = false
 				continue
 			}
-			deleted, err := d.pruneRef(ctx, stack, id, gvr)
+			// With no inventory, only the bundled names are known to be staged.
+			deleted, err := d.pruneRef(ctx, stack, id, gvr, slices.Contains(stackpath.Bundled, stack))
 			if err != nil {
 				log.Printf("manifests: prune %s %s/%s (stack %s): %v", r.GVK, r.Namespace, r.Name, stack, err)
 				// Keep it in the record so the next pass retries the delete.
@@ -858,9 +887,10 @@ func (d *manifestDeployer) pruneLocalRecord(ctx context.Context, current map[str
 }
 
 // pruneClusterInventory drives pruning from the cluster inventory once the
-// migration has closed: every object reference the inventory's union remembers
-// that the whole pass no longer declares is deleted, whichever node's entry
-// holds it. A successfully pruned reference leaves every entry it was in — the
+// migration has closed: every object reference the inventory remembers that
+// the whole pass no longer declares is deleted. A staged or cluster stack's
+// reference is deleted whichever node's entry holds it, a hand-dropped stack's
+// only from this node's own entry. A successfully pruned reference leaves every entry it was in — the
 // object is gone, so no entry may still remember it — while one whose delete
 // fails or that cannot be resolved stays recorded, so a later pass retries it.
 // This node's entry is rewritten to the pass's keep-set: what the files declare
@@ -888,6 +918,12 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	}
 
 	keep := d.keepSet(current, loose)
+	// Staged and cluster stacks are the same on every control plane. A
+	// hand-dropped stack may exist on one only, so no other can retire it.
+	staged := func(stack string) bool {
+		return inv.Desired != nil && slices.Contains(inv.Desired.Stacks, stack)
+	}
+	bundled := func(stack string) bool { return d.isClusterStack(stack) || staged(stack) }
 	kept := map[string][]objRef{}
 	for _, node := range sortedStringKeys(inv.Nodes) {
 		for stack, refs := range d.heldRefs(held, keep, inv.Nodes[node]) {
@@ -895,6 +931,15 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 		}
 	}
 	d.keepRefs(keep, kept)
+	// What another control plane's hand-dropped stacks record.
+	var remote []objRef
+	for node, entry := range inv.Nodes {
+		for stack, refs := range entry {
+			if node != d.node && !bundled(stack) {
+				remote = append(remote, refs...)
+			}
+		}
+	}
 	complete := true
 	deleted := map[objIdentity]bool{}
 	left := map[string]map[string][]objRef{}
@@ -906,6 +951,8 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 			for _, r := range refs {
 				id, gvr, err := d.resolveRef(r)
 				switch {
+				case node != d.node && !bundled(stack):
+					retained = append(retained, r)
 				case err != nil:
 					// Unresolvable this pass: keep it recorded and retry next
 					// pass rather than guess at what to delete.
@@ -919,7 +966,14 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 					// deleted this pass: the object is gone and this reference
 					// leaves the entry with it.
 				default:
-					gone, derr := d.pruneRef(ctx, stack, id, gvr)
+					// A cluster stack's ref is recorded before its object is
+					// applied, and a hand-dropped stack's can outlive its object,
+					// on a control plane that led before. So only a staged
+					// stack's ref is proof enough to take an unlabelled object.
+					// The bundled names are reserved, record of staging or not.
+					takeUnlabelled := (staged(stack) || slices.Contains(stackpath.Bundled, stack)) &&
+						!d.isClusterStack(stack) && !recordedIn(remote, r, id)
+					gone, derr := d.pruneRef(ctx, stack, id, gvr, takeUnlabelled)
 					if derr != nil {
 						log.Printf("manifests: prune %s %s/%s (node %s, stack %s): %v", r.GVK, r.Namespace, r.Name, node, stack, derr)
 						retained = append(retained, r)
@@ -952,13 +1006,14 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 	// rewritten to the pass's keep-set. A conflict re-reads the ConfigMap and
 	// re-applies the same removals and rewrite to the fresh state, so a
 	// concurrent writer's entry survives instead of being clobbered.
+	departed := func(node string) bool { return node != d.node && !slices.Contains(nodes, node) }
 	if err := writeInventory(ctx, d.cs, func(fresh pruneInventory) pruneInventory {
 		d.updateLooseOwnership(&fresh, current, loose)
 		for node, entry := range fresh.Nodes {
 			for stack, refs := range entry {
 				retained := make([]objRef, 0, len(refs))
 				for _, r := range refs {
-					if id, _, err := d.resolveRef(r); err == nil && deleted[id] {
+					if id, _, err := d.resolveRef(r); err == nil && (deleted[id] || d.departedGone[id] && departed(node)) {
 						continue
 					}
 					if slices.Contains(left[node][stack], r) {
@@ -1008,7 +1063,95 @@ func (d *manifestDeployer) pruneClusterInventory(ctx context.Context, inv pruneI
 		log.Printf("manifests: write prune inventory: %v", err)
 		return false
 	}
+
+	// After the write, so that reading them cannot use up the time it needs.
+	declared := slices.Clone(loose)
+	for _, record := range []map[string][]objRef{current, kept} {
+		for _, refs := range record {
+			declared = append(declared, refs...)
+		}
+	}
+	d.departedGone = d.reportDeparted(ctx, inv, departed, bundled, keep, deleted, declared)
 	return complete
+}
+
+// departedReportTimeout bounds what reportDeparted reads in one pass, which
+// shares its deadline with the dashboard step.
+var departedReportTimeout = 5 * time.Second
+
+// reportDeparted logs the hand-dropped objects that only departed control
+// planes recorded: no pass deletes them, so a person has to. declared is what
+// this node declares or holds. It returns those already gone. When its time
+// runs out, the next pass carries on from where it stopped.
+func (d *manifestDeployer) reportDeparted(ctx context.Context, inv pruneInventory, departed, bundled func(string) bool, keep, deleted map[objIdentity]bool, declared []objRef) map[objIdentity]bool {
+	live := declared
+	for node, entry := range inv.Nodes {
+		if !departed(node) {
+			for _, refs := range entry {
+				live = append(live, refs...)
+			}
+		}
+	}
+	type orphan struct {
+		node, stack string
+		ref         objRef
+		id          objIdentity
+		gvr         schema.GroupVersionResource
+		resolved    bool
+	}
+	var orphans []orphan
+	for _, node := range sortedStringKeys(inv.Nodes) {
+		if !departed(node) {
+			continue
+		}
+		for _, stack := range sortedStringKeys(inv.Nodes[node]) {
+			if bundled(stack) {
+				continue
+			}
+			for _, r := range inv.Nodes[node][stack] {
+				id, gvr, err := d.resolveRef(r)
+				if err != nil {
+					// Match it as written: its version may be retired.
+					id = objIdentity{namespace: cmp.Or(r.Namespace, "default"), name: r.Name}
+				}
+				// What an earlier pass found gone, this pass's write dropped.
+				if keep[id] || deleted[id] || d.departedGone[id] || recordedIn(live, r, id) {
+					continue
+				}
+				orphans = append(orphans, orphan{node, stack, r, id, gvr, err == nil})
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, departedReportTimeout)
+	defer cancel()
+	gone := map[objIdentity]bool{}
+	start := d.departedNext
+	for n := range orphans {
+		o := orphans[(start+n)%len(orphans)]
+		if o.resolved {
+			err := ctx.Err()
+			if err == nil {
+				_, err = d.dyn.Resource(o.gvr).Namespace(o.id.namespace).Get(ctx, o.id.name, metav1.GetOptions{})
+			}
+			if apierrors.IsNotFound(err) {
+				gone[o.id] = true
+				continue
+			}
+			// Anything but the apiserver's answer, the rate limiter near the
+			// deadline included, says nothing about the object.
+			var answer apierrors.APIStatus
+			if err != nil && !errors.As(err, &answer) {
+				log.Printf("manifests: read %d of %d objects of departed control planes, the rest wait for a later pass: %v", n, len(orphans), err)
+				// At least one on, so none that always fails holds up the rest.
+				d.departedNext = (start + max(n, 1)) % len(orphans)
+				break
+			}
+		}
+		log.Printf("manifests: kept %s %s/%s: only control plane %s, which has left the cluster, recorded it; delete it by hand if it is not wanted (label %s/stack=%s)",
+			o.ref.GVK, o.ref.Namespace, o.ref.Name, o.node, group, o.stack)
+	}
+	return gone
 }
 
 // updateLooseOwnership remembers apply-only handoffs independently of node
@@ -1054,39 +1197,49 @@ func (d *manifestDeployer) updateLooseOwnership(inv *pruneInventory, current map
 	}
 }
 
-// pruneRef deletes the object a recorded ref of stack stands for. A cluster
-// stack's ref is recorded before its object is applied, so the record alone
-// does not prove the stack applied it: an object that exists without the
-// stack's label was never applied by the stack, and is left where it is while
-// its ref leaves the record. deleted is false for that object: only this ref
-// is settled, and another stack's ref to the same object still stands.
-func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource) (deleted bool, err error) {
-	if d.isClusterStack(stack) {
-		obj, err := d.dyn.Resource(gvr).Namespace(id.namespace).Get(ctx, id.name, metav1.GetOptions{})
-		switch {
-		case apierrors.IsNotFound(err):
-		case err != nil:
-			return false, err
-		case obj.GetLabels()[group+"/stack"] != stack:
-			log.Printf("manifests: %s %s/%s is recorded for cluster stack %s and does not carry its label; the stack never applied it, so it is left in place", id.gr, id.namespace, id.name, stack)
-			return false, nil
-		}
-	}
-	if err := d.deleteRef(ctx, id, gvr); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// deleteRef deletes the object a resolved ref stands for, at the effective
-// namespace its identity carries — the one the pass applied it to.
-func (d *manifestDeployer) deleteRef(ctx context.Context, id objIdentity, gvr schema.GroupVersionResource) error {
+// pruneRef deletes the object a recorded ref of stack stands for, unless its
+// label names another stack: the ref is stale. takeUnlabelled says the record
+// alone proves the object is the stack's, label or none. Where it does not, the
+// object has to carry the label and the operator's apply, which one recreated by
+// hand lacks even when the copy kept the label. An object left in place loses
+// only this ref. deleted is false for it, and another stack's ref to the same
+// object still stands.
+//
+// The delete is conditional on the object the label was read from. Any write in
+// between, a status update included, is a conflict and the object is read again,
+// three times in all with no wait. After that the ref stays recorded and the
+// next pass retries.
+func (d *manifestDeployer) pruneRef(ctx context.Context, stack string, id objIdentity, gvr schema.GroupVersionResource, takeUnlabelled bool) (deleted bool, err error) {
 	ri := d.dyn.Resource(gvr).Namespace(id.namespace)
-	err := ri.Delete(ctx, id.name, metav1.DeleteOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil // already gone — pruning is idempotent
-	}
-	return err
+	err = retry.RetryOnConflict(wait.Backoff{Steps: 3}, func() error {
+		obj, err := ri.Get(ctx, id.name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			deleted = true // no delete: one by name could take a replacement
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		label := obj.GetLabels()[group+"/stack"]
+		ours := label == stack && slices.ContainsFunc(obj.GetManagedFields(), func(f metav1.ManagedFieldsEntry) bool {
+			return f.Manager == fieldManager && f.Operation == metav1.ManagedFieldsOperationApply
+		})
+		if takeUnlabelled {
+			ours = label == stack || label == ""
+		}
+		if !ours {
+			log.Printf("manifests: %s %s/%s is recorded for stack %s, but does not show that the stack applied it, so it is left in place", id.gr, id.namespace, id.name, stack)
+			return nil
+		}
+		uid, version := obj.GetUID(), obj.GetResourceVersion()
+		err = ri.Delete(ctx, id.name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
 }
 
 // clusterInputsDataKey holds the cluster-inputs document inside the inventory

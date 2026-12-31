@@ -21,6 +21,7 @@ import (
 func TestPrunePreservesConcurrentMigrationContribution(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
+	r.live(t, "legacy", "only-legacy-remembers")
 	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {}}})
 	legacy := kubeCM("only-legacy-remembers")
 	seedRecord(t, r.dir, map[string][]objRef{"legacy": {legacy}})
@@ -50,10 +51,23 @@ func TestPrunePreservesConcurrentMigrationContribution(t *testing.T) {
 }
 
 func TestClusterInventoryRelinquishesLooseOnlyObjects(t *testing.T) {
-	for _, stackOwned := range []bool{false, true} {
-		t.Run(map[bool]string{false: "loose only", true: "also stack owned"}[stackOwned], func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		stackOwned bool
+		relabel    bool // the stack applies again once the loose file is gone
+		wantDelete bool
+		wantRemote int // refs cp2 still records
+	}{
+		{name: "loose only"},
+		// The loose apply took the label off, and cp2 still records the object.
+		{name: "also stack owned", stackOwned: true, wantRemote: 1},
+		{name: "also stack owned, label restored", stackOwned: true, relabel: true, wantDelete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stackOwned := tc.stackOwned
 			ctx := context.Background()
 			r := deployFixture(t)
+			r.live(t, "old-stack", "moved")
 			moved := kubeCM("moved")
 			seedInventory(t, r.fakeCs, pruneInventory{Recovery: true, Nodes: map[string]map[string][]objRef{
 				"cp1": {}, "cp2": {"old-stack": {moved}},
@@ -75,6 +89,10 @@ func TestClusterInventoryRelinquishesLooseOnlyObjects(t *testing.T) {
 			if err := os.Remove(loose); err != nil {
 				t.Fatal(err)
 			}
+			if tc.relabel {
+				writeManifest(t, stackFile, configMap(moved.Name, "kube-system")+"  restored: \"yes\"\n")
+				r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+			}
 			if stackOwned {
 				if err := os.Remove(stackFile); err != nil {
 					t.Fatal(err)
@@ -82,12 +100,20 @@ func TestClusterInventoryRelinquishesLooseOnlyObjects(t *testing.T) {
 			}
 			r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
 			got := r.deleteNames()
-			if stackOwned {
+			if tc.wantDelete {
 				if len(got) != 1 || got[0] != moved.Name {
 					t.Fatalf("stack removal deleted %v, want only %s", got, moved.Name)
 				}
 			} else if len(got) != 0 {
-				t.Fatalf("loose removal deleted %v; loose files are apply-only", got)
+				t.Fatalf("removal deleted %v, want nothing", got)
+			}
+			inv := clusterInventory(t, r.fakeCs)
+			// Only kept is left under cp1's stack: its ref to moved is gone.
+			if refs := inv.Nodes["cp1"]["current"]; len(refs) != 1 {
+				t.Errorf("cp1 records %+v, want only kept", refs)
+			}
+			if refs := inv.Nodes["cp2"]["old-stack"]; len(refs) != tc.wantRemote {
+				t.Errorf("cp2 records %+v, want %d ref", refs, tc.wantRemote)
 			}
 		})
 	}

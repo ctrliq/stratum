@@ -113,9 +113,14 @@ type ClusterStackOutcome struct {
 // they have no deadline of their own, so keep them fast and honour ctx.
 //
 // Name follows the StackFunc rules, and no StackFunc may return files under
-// it. A bad Name, a repeated one or a nil Render fails the start. A leader
-// running a binary without the stack prunes the stack's objects, so upgrade
-// every control plane before the stack first renders.
+// it. A bad Name, a repeated one or a nil Render fails the start.
+//
+// A leader running a binary without the stack treats it as a hand-dropped one:
+// it deletes the stack's objects only if its own control plane recorded them,
+// as after a rollback, and otherwise keeps them. So dropping a stack from the
+// binary does not reliably remove its objects. To retire one, keep it
+// registered with a Render that returns no files on every control plane, and
+// drop it only after Observe then reports Pruned.
 type ClusterStack struct {
 	Name    string
 	Render  func(context.Context, ClusterStackContext) (map[string][]byte, error)

@@ -2,12 +2,14 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +102,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	fakeDyn.PrependReactor("patch", "widgets", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		pa := a.(clienttesting.PatchActionImpl)
@@ -109,7 +111,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	// Deployments and StorageClasses record like the others: the sentinel rows
 	// apply the CoreDNS Deployment and the local-path StorageClass.
@@ -120,7 +122,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	fakeDyn.PrependReactor("patch", "storageclasses", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		pa := a.(clienttesting.PatchActionImpl)
@@ -129,7 +131,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	fakeDyn.PrependReactor("patch", "runtimeclasses", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		pa := a.(clienttesting.PatchActionImpl)
@@ -138,7 +140,7 @@ func deployFixture(t *testing.T, objs ...runtime.Object) *manifestReactor {
 		if err := json.Unmarshal(pa.GetPatch(), obj); err != nil {
 			return true, nil, err
 		}
-		return true, obj, nil
+		return true, obj, r.store(pa, obj)
 	})
 	fakeDyn.PrependReactor("delete", "runtimeclasses", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		r.deletes = append(r.deletes, a.(clienttesting.DeleteAction))
@@ -265,6 +267,28 @@ func (r *manifestReactor) restart() { r.d.state = map[string]manifestFileState{}
 // deployer's dynamic client.
 func (r *manifestReactor) resolveAPIServer(ctx context.Context, vip, selfIP string) (addons.APIServer, error) {
 	return r.d.resolveAPIServer(ctx, vip, selfIP)
+}
+
+// store keeps what a pass applied, so that a later read finds it. A loose
+// file's apply takes the stack label off, as it does on a real apiserver.
+func (r *manifestReactor) store(pa clienttesting.PatchActionImpl, obj *unstructured.Unstructured) error {
+	stored := appliedByOperator(obj.DeepCopy())
+	stored.SetNamespace(pa.GetNamespace())
+	err := r.fakeDyn.Tracker().Create(pa.GetResource(), stored, pa.GetNamespace())
+	if apierrors.IsAlreadyExists(err) {
+		err = r.fakeDyn.Tracker().Update(pa.GetResource(), stored, pa.GetNamespace())
+	}
+	return err
+}
+
+// live puts into the cluster ConfigMaps that stack applied before the test.
+func (r *manifestReactor) live(t *testing.T, stack string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := r.fakeDyn.Tracker().Add(labelled("v1", "ConfigMap", "kube-system", name, stack)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func (r *manifestReactor) reset() { r.patches, r.deletes = nil, nil }
@@ -443,6 +467,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("an apply that errors prunes nothing", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "stack.yaml"),
@@ -473,6 +498,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("a file that does not parse prunes nothing", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "stack.yaml"), configMap("a", "kube-system"))
@@ -500,6 +526,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("an unresolved apiserver sentinel prunes nothing", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "")) // labelled control plane with no address
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "cilium.yaml"),
@@ -527,6 +554,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("an empty stack file prunes nothing", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		// `helm template > stack.yaml` truncates the file before it writes.
@@ -554,6 +582,7 @@ func TestReconcileManifestsPrunesNothingAfterAFailedFile(t *testing.T) {
 
 	t.Run("an empty directory makes no API call", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		r.fakeDyn.ClearActions()
@@ -586,6 +615,7 @@ func TestPruneKeepsAFailedDeleteInTheRecord(t *testing.T) {
 
 	t.Run("a server error keeps b in the record for a retry", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "b")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "stack.yaml"), configMap("a", "kube-system"))
@@ -611,6 +641,7 @@ func TestPruneKeepsAFailedDeleteInTheRecord(t *testing.T) {
 
 	t.Run("NotFound is done: b is dropped at once", func(t *testing.T) {
 		r := deployFixture(t, cp("cp1", "10.0.0.11"))
+		r.live(t, "alpha", "b")
 		dir := r.dir
 		seedRecord(t, dir, seed)
 		writeManifest(t, filepath.Join(dir, "alpha", "stack.yaml"), configMap("a", "kube-system"))
@@ -781,6 +812,7 @@ func TestReconcileManifestsARestartedDeployerReappliesOnce(t *testing.T) {
 // declaring is deleted, the one it keeps stays.
 func TestPruneReadsTheRecordFormatThisReleaseWrites(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "alpha", "b")
 	dir := r.dir
 	golden, err := os.ReadFile(filepath.Join("testdata", "applied.json"))
 	if err != nil {
@@ -848,6 +880,7 @@ func TestReconcileManifestsCorruptRecordRequiresExplicitRecovery(t *testing.T) {
 // resync window: change detection reads the deployer's apply state, never the record.
 func TestPruneRecordWriteFailureIsRetriedNextPass(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "alpha", "old")
 	dir := r.dir
 	seed := map[string][]objRef{"alpha": {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "old"}}}
 	b, err := json.Marshal(seed)
@@ -1194,6 +1227,7 @@ func TestPruneKeepsLooseObjectsWithoutOwningThem(t *testing.T) {
 func TestPruneIsDrivenByTheClusterInventory(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
+	r.live(t, "alpha", "old")
 	dir := r.dir
 	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
 		"cp1": {"alpha": {kubeCM("old")}},  // this node's entry, from the old controller
@@ -1239,6 +1273,436 @@ func TestPruneIsDrivenByTheClusterInventory(t *testing.T) {
 	}
 }
 
+// A hand-dropped stack is pruned only from this node's own entry: another
+// node's directory may hold files this one never had. Staged and cluster stacks
+// are the same everywhere, so they are pruned from any entry. What only a
+// departed control plane recorded is logged until it is gone.
+func TestPruneKeepsAnotherNodesHandDroppedStack(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		nodes      []string // control planes still in the cluster
+		stack      string
+		cluster    bool // stack is a compiled-in cluster stack
+		exists     bool // the object is still in the cluster
+		forbidden  bool // the object cannot be read
+		wantDelete bool
+		wantForgot bool
+		wantLogged bool
+		cp2GVK     string // the GVK cp2 recorded, when not the served one
+		cp3GVK     string // cp3 records the object too, under this GVK
+		declared   string // this node declares the object: in "stack" or "loose"
+	}{
+		{name: "departed node, a live one records a retired version", nodes: []string{"cp1", "cp3"}, stack: "myapp", exists: true, cp3GVK: "v0,ConfigMap"},
+		{name: "departed node records a retired version, a live one the served one", nodes: []string{"cp1", "cp3"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", cp3GVK: "v1,ConfigMap"},
+		{name: "departed node records a retired version, a stack here declares it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", declared: "stack"},
+		{name: "departed node records a retired version, a loose file here declares it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", declared: "loose"},
+		{name: "departed node's record cannot be parsed, a live one records it", nodes: []string{"cp1", "cp3"}, stack: "myapp", exists: true, cp2GVK: "ConfigMap", cp3GVK: "v1,ConfigMap"},
+		{name: "departed node's record cannot be parsed, a stack here declares it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "ConfigMap", declared: "stack"},
+		{name: "departed node records a retired version, nobody else records it", nodes: []string{"cp1"}, stack: "myapp", exists: true, cp2GVK: "v0,ConfigMap", wantLogged: true},
+		{name: "live node", nodes: []string{"cp1", "cp2"}, stack: "myapp", exists: true},
+		{name: "departed node", nodes: []string{"cp1"}, stack: "myapp", exists: true, wantLogged: true},
+		{name: "departed node, object removed by hand", nodes: []string{"cp1"}, stack: "myapp", wantForgot: true},
+		{name: "departed node, object cannot be read", nodes: []string{"cp1"}, stack: "myapp", forbidden: true, wantLogged: true},
+		{name: "staged stack", nodes: []string{"cp1", "cp2"}, stack: "beta", exists: true, wantDelete: true, wantForgot: true},
+		{name: "cluster stack", nodes: []string{"cp1", "cp2"}, stack: "gpu", cluster: true, exists: true, wantDelete: true, wantForgot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var objs []runtime.Object
+			if tc.exists {
+				objs = append(objs, labelled("v1", "ConfigMap", "kube-system", "data", tc.stack))
+			}
+			r := deployFixture(t, objs...)
+			if tc.forbidden {
+				forbidGet(r)
+			}
+			if tc.cluster {
+				r.d.clusterStacks = []ClusterStack{{Name: tc.stack}}
+			}
+			departed := kubeCM("data")
+			departed.GVK = cmp.Or(tc.cp2GVK, departed.GVK)
+			nodes := map[string]map[string][]objRef{"cp1": {}, "cp2": {tc.stack: {departed}}}
+			if tc.cp3GVK != "" {
+				other := kubeCM("data")
+				other.GVK = tc.cp3GVK
+				nodes["cp3"] = map[string][]objRef{tc.stack: {other}}
+			}
+			seedInventory(t, r.fakeCs, pruneInventory{
+				Nodes:   nodes,
+				Desired: &desiredGeneration{Generation: 1, Stacks: []string{"beta"}},
+			})
+			for _, name := range tc.nodes {
+				if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			current, loose := map[string][]objRef{}, []objRef(nil)
+			switch tc.declared {
+			case "stack":
+				current["mine"] = []objRef{kubeCM("data")}
+			case "loose":
+				loose = []objRef{kubeCM("data")}
+			}
+
+			// The second pass drops what the first found already gone.
+			for range 2 {
+				if !r.d.pruneStacks(ctx, current, loose, nil) {
+					t.Error("prune reported incomplete")
+				}
+			}
+
+			if got := len(r.deletes) == 1; got != tc.wantDelete {
+				t.Errorf("deletes %v, want a delete: %v", r.deleteNames(), tc.wantDelete)
+			}
+			if got := len(clusterInventory(t, r.fakeCs).Nodes["cp2"][tc.stack]) == 0; got != tc.wantForgot {
+				t.Errorf("ref forgotten = %v, want %v", got, tc.wantForgot)
+			}
+			if got := strings.Contains(logs.String(), "has left the cluster"); got != tc.wantLogged {
+				t.Errorf("logged = %v, want %v: %s", got, tc.wantLogged, logs.String())
+			}
+		})
+	}
+}
+
+// cp1 keeps its record of a stack removed from it while another control plane
+// leads. What a person has since made by hand under the same name is theirs.
+func TestPruneKeepsAnObjectRecreatedByHandAfterItsStackWasRemoved(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t)
+	dirA, dirB := r.dir, t.TempDir()
+	for _, name := range []string{"cp1", "cp2"} {
+		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// base is staged on both; mine is dropped by hand on cp1 only.
+	base := configMap("base", "kube-system")
+	writeManifest(t, filepath.Join(dirA, "base", "stack.yaml"), base)
+	writeManifest(t, filepath.Join(dirB, "base", "stack.yaml"), base)
+	writeManifest(t, filepath.Join(dirA, "mine", "stack.yaml"), configMap("data", "kube-system"))
+	if _, err := RecordDesiredGeneration(ctx, r.fakeCs, DigestBundles(map[string][]byte{"base/stack.yaml": []byte(base)}), "test", []string{"base"}); err != nil {
+		t.Fatal(err)
+	}
+	for node, dir := range map[string]string{"cp1": dirA, "cp2": dirB} {
+		if err := syncInventory(ctx, r.fakeCs, dir, node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dA, dB := r.deployerFor(dirA, "cp1"), r.deployerFor(dirB, "cp2")
+	dA.reconcileManifests(ctx, "10.0.0.1", "10.0.0.11")
+	assertApplied(t, r, "data")
+	dB.reconcileManifests(ctx, "10.0.0.1", "10.0.0.11")
+
+	if err := os.RemoveAll(filepath.Join(dirA, "mine")); err != nil {
+		t.Fatal(err)
+	}
+	gvr := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	if err := r.fakeDyn.Tracker().Delete(gvr, "kube-system", "data"); err != nil {
+		t.Fatal(err)
+	}
+	byHand := labelled("v1", "ConfigMap", "kube-system", "data", "")
+	byHand.SetLabels(nil)
+	if err := r.fakeDyn.Tracker().Add(byHand); err != nil {
+		t.Fatal(err)
+	}
+	r.reset()
+	dA.reconcileManifests(ctx, "10.0.0.1", "10.0.0.11")
+
+	if len(r.deletes) != 0 {
+		t.Errorf("deletes %v, want none", r.deleteNames())
+	}
+	if refs := clusterInventory(t, r.fakeCs).Nodes["cp1"]["mine"]; len(refs) != 0 {
+		t.Errorf("cp1 still records %+v", refs)
+	}
+}
+
+// Reading what departed control planes recorded waits for the inventory write,
+// has its own deadline, and carries on from where the last pass stopped.
+func TestPruneReadsDepartedObjectsAfterTheWriteUnderTheirOwnDeadline(t *testing.T) {
+	ctx := context.Background()
+	names := []string{"d0", "d1", "d2", "d3", "d4", "d5"}
+	var objs []runtime.Object
+	var refs []objRef
+	for _, name := range names {
+		refs = append(refs, kubeCM(name))
+		if name != "d5" { // removed by hand
+			objs = append(objs, labelled("v1", "ConfigMap", "kube-system", name, "myapp"))
+		}
+	}
+	r := deployFixture(t, objs...)
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {}, "gone": {"myapp": refs}}})
+	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode("cp1"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	old := departedReportTimeout
+	departedReportTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { departedReportTimeout = old })
+	wrote, reads, early := false, 0, false
+	r.fakeCs.PrependReactor("update", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		wrote = true
+		return false, nil, nil
+	})
+	r.fakeDyn.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		reads, early = reads+1, early || !wrote
+		time.Sleep(30 * time.Millisecond) // the fake client takes no notice of a deadline
+		return false, nil, nil
+	})
+
+	// Something new to record, so that the first pass writes the inventory.
+	if !r.d.pruneStacks(ctx, map[string][]objRef{"mine": {kubeCM("own")}}, nil, nil) {
+		t.Error("prune reported incomplete")
+	}
+	if early {
+		t.Error("a departed object was read before the inventory was written")
+	}
+	if reads == 0 || reads >= len(names) {
+		t.Errorf("%d reads in one pass, want some and not all %d", reads, len(names))
+	}
+	for pass := 0; len(clusterInventory(t, r.fakeCs).Nodes["gone"]["myapp"]) == len(names); pass++ {
+		if pass == 20 {
+			t.Fatal("the missing object never left the record")
+		}
+		r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil)
+	}
+	if got := clusterInventory(t, r.fakeCs).Nodes["gone"]["myapp"]; !slices.Equal(got, refs[:5]) {
+		t.Errorf("recorded %+v, want every object still there", got)
+	}
+}
+
+// An error that is not the apiserver's answer, as the client's rate limiter
+// gives when a deadline is near, says nothing about the object: it is not
+// reported, and the next pass reads it first.
+func TestPruneReportsNoDepartedObjectItCouldNotAskAbout(t *testing.T) {
+	ctx := context.Background()
+	r := deployFixture(t, labelled("v1", "ConfigMap", "kube-system", "d0", "myapp"),
+		labelled("v1", "ConfigMap", "kube-system", "d1", "myapp"))
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {}, "gone": {"myapp": {kubeCM("d0"), kubeCM("d1")}}}})
+	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode("cp1"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var read []string
+	limited := true
+	r.fakeDyn.PrependReactor("get", "configmaps", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		name := a.(clienttesting.GetAction).GetName()
+		read = append(read, name)
+		if name == "d1" && limited {
+			return true, nil, errors.New("client rate limiter Wait returned an error")
+		}
+		return false, nil, nil
+	})
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil)
+	if strings.Contains(logs.String(), "kube-system/d1") || !strings.Contains(logs.String(), "kube-system/d0") {
+		t.Errorf("want d0 reported and d1 not: %s", logs.String())
+	}
+	read, limited = nil, false
+	r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil)
+	if len(read) == 0 || read[0] != "d1" || !strings.Contains(logs.String(), "kube-system/d1") {
+		t.Errorf("read %v, want d1 first and then reported", read)
+	}
+}
+
+// forbidGet makes every read of a ConfigMap object fail as Forbidden.
+func forbidGet(r *manifestReactor) {
+	r.fakeDyn.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "data", errors.New("denied"))
+	})
+}
+
+// TestPruneLeavesAnObjectAnotherStackOwns: a ref goes stale when its object
+// moves to another stack. cp1's ref must not delete what the object's label, or
+// another control plane's record with no readable label, gives to another stack.
+func TestPruneLeavesAnObjectAnotherStackOwns(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		remote     string // stack cp2 records the object under, if any
+		remoteGVK  string // the GVK cp2 recorded, when not the served one
+		label      string // the live object's stack label
+		staged     bool   // cp1's stack "old" is one the release stages
+		byHand     bool   // the operator never applied the live object
+		forbidden  bool
+		wantDelete bool
+		wantOwn    bool // cp1 still records its ref
+		wantRemote bool // cp2 still records its ref
+	}{
+		{name: "another node's stack owns it", remote: "myapp", label: "myapp", wantRemote: true},
+		{name: "no label, hand-dropped stack"},
+		{name: "no label, staged stack", staged: true, wantDelete: true},
+		{name: "labelled copy, hand-dropped stack", label: "old", byHand: true},
+		{name: "labelled copy, staged stack", label: "old", byHand: true, staged: true, wantDelete: true},
+		{name: "no label, another node's stack records it", staged: true, remote: "myapp", wantRemote: true},
+		{name: "no label, recorded under a retired version", staged: true, remote: "myapp", remoteGVK: "v0,ConfigMap", wantRemote: true},
+		{name: "no label, record cannot be parsed", staged: true, remote: "myapp", remoteGVK: "ConfigMap", wantRemote: true},
+		{name: "cannot be read", remote: "myapp", label: "myapp", forbidden: true, wantOwn: true, wantRemote: true},
+		{name: "owner not recorded yet", label: "myapp"},
+		{name: "same stack on both nodes", remote: "old", label: "old", wantDelete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := labelled("v1", "ConfigMap", "kube-system", "data", tc.label)
+			if tc.label == "" {
+				obj.SetLabels(nil)
+			}
+			if tc.byHand {
+				obj.SetManagedFields(nil)
+			}
+			r := deployFixture(t, obj)
+			if tc.forbidden {
+				forbidGet(r)
+			}
+			cp2 := map[string][]objRef{}
+			if tc.remote != "" {
+				ref := kubeCM("data")
+				ref.GVK = cmp.Or(tc.remoteGVK, ref.GVK)
+				cp2[tc.remote] = []objRef{ref}
+			}
+			inv := pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {"old": {kubeCM("data")}}, "cp2": cp2}}
+			if tc.staged {
+				inv.Desired = &desiredGeneration{Generation: 1, Stacks: []string{"old"}}
+			}
+			seedInventory(t, r.fakeCs, inv)
+			for _, name := range []string{"cp1", "cp2"} {
+				if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if got := r.d.pruneStacks(ctx, map[string][]objRef{}, nil, nil); got == tc.forbidden {
+				t.Errorf("prune complete = %v, want %v", got, !tc.forbidden)
+			}
+
+			if got := len(r.deletes) == 1; got != tc.wantDelete {
+				t.Errorf("deletes %v, want a delete: %v", r.deleteNames(), tc.wantDelete)
+			}
+			inv = clusterInventory(t, r.fakeCs)
+			if got := len(inv.Nodes["cp1"]["old"]) == 1; got != tc.wantOwn {
+				t.Errorf("cp1 records its ref = %v, want %v", got, tc.wantOwn)
+			}
+			if got := len(inv.Nodes["cp2"][tc.remote]) == 1; got != tc.wantRemote {
+				t.Errorf("cp2 records its ref = %v, want %v", got, tc.wantRemote)
+			}
+		})
+	}
+}
+
+// Another control plane's record matches on everything but the version, and
+// only on that.
+func TestRecordedIn(t *testing.T) {
+	ref := objRef{GVK: "example.com/v1,Widget", Name: "w"}
+	namespaced := objIdentity{namespace: "default", name: "w"}
+	for _, tc := range []struct {
+		name  string
+		other objRef
+		id    objIdentity
+		want  bool
+	}{
+		{"another version", objRef{GVK: "example.com/v1beta1,Widget", Name: "w"}, namespaced, true},
+		{"namespace made explicit", objRef{GVK: ref.GVK, Namespace: "default", Name: "w"}, namespaced, true},
+		{"cluster-scoped", objRef{GVK: ref.GVK, Namespace: "ignored", Name: "w"}, objIdentity{name: "w"}, true},
+		{"another group", objRef{GVK: "example.org/v1,Widget", Name: "w"}, namespaced, false},
+		{"another kind", objRef{GVK: "example.com/v1,Gadget", Name: "w"}, namespaced, false},
+		{"another namespace", objRef{GVK: ref.GVK, Namespace: "other", Name: "w"}, namespaced, false},
+		{"another name", objRef{GVK: ref.GVK, Name: "x"}, namespaced, false},
+		{"unparsable", objRef{GVK: "a/b/c,Widget", Name: "w"}, namespaced, true},
+	} {
+		if got := recordedIn([]objRef{tc.other}, ref, tc.id); got != tc.want {
+			t.Errorf("%s: recordedIn = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// seedHandDropped records data under cp1's hand-dropped stack "old".
+func seedHandDropped(t *testing.T, r *manifestReactor) {
+	t.Helper()
+	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{"cp1": {"old": {kubeCM("data")}}}})
+	if _, err := r.fakeCs.CoreV1().Nodes().Create(context.Background(), cpNode("cp1"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A delete by name after a read found nothing would take a replacement created
+// in between.
+func TestPruneSendsNoDeleteForAMissingObject(t *testing.T) {
+	r := deployFixture(t)
+	seedHandDropped(t, r)
+
+	if !r.d.pruneStacks(context.Background(), map[string][]objRef{}, nil, nil) {
+		t.Error("prune reported incomplete")
+	}
+
+	if len(r.deletes) != 0 {
+		t.Errorf("deletes %v, want none", r.deleteNames())
+	}
+	if refs := clusterInventory(t, r.fakeCs).union(); len(refs) != 0 {
+		t.Errorf("the inventory still records %+v", refs)
+	}
+}
+
+// The delete is conditional on the object the label was read from. A conflict
+// re-reads it, so a status write costs a retry and a relabel keeps the object.
+func TestPruneDeletesOnlyTheObjectItRead(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		conflicts int  // deletes the apiserver refuses before it accepts one
+		relabel   bool // the change behind the first refusal is a relabel
+		attempts  int  // deletes sent
+		wantKept  bool // the ref stays recorded
+	}{
+		{name: "unchanged", attempts: 1},
+		{name: "changed twice", conflicts: 2, attempts: 3},
+		{name: "relabelled", conflicts: 1, relabel: true, attempts: 1},
+		{name: "changes every time", conflicts: 1000, attempts: 3, wantKept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := labelled("v1", "ConfigMap", "kube-system", "data", "old")
+			obj.SetUID("uid-1")
+			obj.SetResourceVersion("7")
+			r := deployFixture(t, obj)
+			seedHandDropped(t, r)
+			refused := 0
+			r.fakeDyn.PrependReactor("delete", "configmaps", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				if refused >= tc.conflicts {
+					return false, nil, nil
+				}
+				refused++
+				r.deletes = append(r.deletes, a.(clienttesting.DeleteAction))
+				if tc.relabel {
+					moved := obj.DeepCopy()
+					moved.SetLabels(map[string]string{group + "/stack": "myapp"})
+					if err := r.fakeDyn.Tracker().Update(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, moved, "kube-system"); err != nil {
+						t.Error(err)
+					}
+				}
+				return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "data", errors.New("precondition failed"))
+			})
+
+			if got := r.d.pruneStacks(context.Background(), map[string][]objRef{}, nil, nil); got == tc.wantKept {
+				t.Errorf("prune complete = %v, want %v", got, !tc.wantKept)
+			}
+
+			if len(r.deletes) != tc.attempts {
+				t.Errorf("%d deletes sent, want %d", len(r.deletes), tc.attempts)
+			}
+			for _, d := range r.deletes {
+				p := d.(clienttesting.DeleteActionImpl).DeleteOptions.Preconditions
+				if p == nil || p.UID == nil || *p.UID != "uid-1" || p.ResourceVersion == nil || *p.ResourceVersion != "7" {
+					t.Fatalf("delete preconditions = %+v, want the UID and resourceVersion read", p)
+				}
+			}
+			if got := len(clusterInventory(t, r.fakeCs).union()) == 1; got != tc.wantKept {
+				t.Errorf("ref kept = %v, want %v", got, tc.wantKept)
+			}
+		})
+	}
+}
+
 // TestPruneSuspendsWhileAControlPlaneHasNotContributed: the migration opens
 // only when every control-plane node in cluster state has published its
 // inventory entry. Pruning before cp2's contribution would delete the objects
@@ -1251,6 +1715,7 @@ func TestPruneSuspendsWhileAControlPlaneHasNotContributed(t *testing.T) {
 
 	t.Run("a missing contribution suspends pruning", func(t *testing.T) {
 		r := deployFixture(t)
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
 			"cp1": {"alpha": {kubeCM("old")}}, // cp2 has not contributed
@@ -1288,6 +1753,7 @@ func TestPruneSuspendsWhileAControlPlaneHasNotContributed(t *testing.T) {
 
 	t.Run("an explicit recovery entry closes the migration", func(t *testing.T) {
 		r := deployFixture(t)
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		seedInventory(t, r.fakeCs, pruneInventory{
 			Nodes: map[string]map[string][]objRef{
@@ -1355,12 +1821,22 @@ func TestPruneKeepsTheKeepSetAcrossALeaderChange(t *testing.T) {
 		}
 	}
 
+	// alpha is a staged stack: each release records what it renders.
+	stage := func(content string) {
+		t.Helper()
+		digest := DigestBundles(map[string][]byte{"alpha/stack.yaml": []byte(content)})
+		if _, err := RecordDesiredGeneration(ctx, r.fakeCs, digest, "test", []string{"alpha"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// Phase 1: cp1 leads. Its instance contributes its (empty) entry, and its
 	// first pass applies the stack while the migration is still open — cp2
 	// has not contributed — so it prunes nothing, but what it applied is
 	// recorded as cp1's entry.
 	writeManifest(t, filepath.Join(dirA, "alpha", "stack.yaml"),
 		configMap("a", "kube-system")+"---\n"+configMap("kept", "kube-system"))
+	stage(configMap("a", "kube-system") + "---\n" + configMap("kept", "kube-system"))
 	if err := syncInventory(ctx, r.fakeCs, dirA, "cp1"); err != nil {
 		t.Fatalf("publish cp1's contribution: %v", err)
 	}
@@ -1381,6 +1857,7 @@ func TestPruneKeepsTheKeepSetAcrossALeaderChange(t *testing.T) {
 	// only the cluster inventory does — and must still prune a, never kept.
 	writeManifest(t, filepath.Join(dirA, "alpha", "stack.yaml"), configMap("kept", "kube-system"))
 	writeManifest(t, filepath.Join(dirB, "alpha", "stack.yaml"), configMap("kept", "kube-system"))
+	stage(configMap("kept", "kube-system"))
 	if err := syncInventory(ctx, r.fakeCs, dirB, "cp2"); err != nil {
 		t.Fatalf("publish cp2's contribution: %v", err)
 	}
@@ -1466,6 +1943,7 @@ func TestDesiredWithoutARecordAppliesAsToday(t *testing.T) {
 
 	t.Run("an inventory without a desired record", func(t *testing.T) {
 		r := deployFixture(t)
+		r.live(t, "alpha", "old")
 		dir := r.dir
 		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode("cp1"), metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
@@ -1607,6 +2085,7 @@ func TestDesiredHandDroppedStackIsApplyOnly(t *testing.T) {
 func TestDesiredEmptyGenerationPrunesTheLastStack(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
+	r.live(t, "alpha", "last-stack", "second")
 	if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode("cp1"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -2055,6 +2534,8 @@ func TestSentinelUnresolvableSuspendsPruning(t *testing.T) {
 
 	t.Run("a missing record skips the file and suspends pruning", func(t *testing.T) {
 		r := deployFixture(t)
+		r.live(t, "coredns", "old-coredns")
+		r.live(t, "beta", "old-beta")
 		dir := r.dir
 		seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
 			"cp1": {

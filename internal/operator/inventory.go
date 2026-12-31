@@ -29,7 +29,8 @@
 // suspends pruning: pruning before the last contribution could delete the
 // objects only that node's record remembers. Once the migration closes, the
 // union of the cluster inventory — not any local file — is the record pruning
-// is driven by, and syncInventory retires the local file, so a stale record
+// is driven by (a hand-dropped stack's references only by the node that holds
+// them), and syncInventory retires the local file, so a stale record
 // can never re-introduce an object the cluster inventory already pruned.
 //
 // Desired generation: the same ConfigMap also holds the desired bundle

@@ -284,6 +284,24 @@ when it next starts. `upgrade --check` reports the same refusal as exit code
 11. See
 [SELinux confinement](../appendices/upgrade-reference.md#selinux-confinement).
 
+A change of the operator's leader no longer deletes a manifest stack you added
+on only some control planes. Before, a new leader without the files deleted the
+stack's objects, PersistentVolumeClaims and their data included. Now only a
+control plane that applied the stack deletes it. If that control plane is gone
+for good, the objects stay. Once you delete its Node, the leader logs them so
+you can delete them by hand. On any cluster, the operator now also keeps an
+object whose `stratum.ciq.com/stack` label names another stack, and an object of
+a stack you added that no longer has the label or that you created again by hand;
+if no stack records it, delete it by hand. A control plane reinstalled under the
+same name still needs its stacks put back before it rejoins.
+
+**Before you upgrade an HA cluster**, copy every stack you added to
+`/var/lib/stratum/manifests/` on every control plane, with the same files on
+each. Until every control plane runs this release, a failover to one on an
+earlier release can still delete a stack whose files are missing there, and its
+data. See
+[Manifests in an HA cluster](../cluster-admin/index.md#manifests-in-an-ha-cluster).
+
 The dashboard's node shell is on by default. A cluster whose config leaves out
 `spec.dashboard.enableNodeShell` offers a root shell on its nodes to any
 dashboard user whose RBAC can create privileged pods, the `cluster-admin`

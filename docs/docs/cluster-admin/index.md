@@ -75,8 +75,9 @@ How a file is treated depends on where it sits:
 
 A first-level subdirectory is a *stack*. Every object applied from it is
 labeled `stratum.ciq.com/stack=<stack>`. When an object disappears from a
-stack's files, the operator deletes it from the cluster. Loose files are only
-applied, never pruned.
+stack's files, the operator deletes it from the cluster, with
+[some exceptions](#objects-the-operator-keeps). Loose files are only applied,
+never pruned.
 
 The directory name becomes a label value, so a stack name must be a valid
 Kubernetes label value: at most 63 characters, made of letters, digits, `-`,
@@ -131,12 +132,93 @@ stack labeled, run the second:
 
     Use other names for your own stacks.
 
+### Manifests in an HA cluster
+
 Only the operator's leader applies the directory, and it reads its own node's
 copy. In an HA cluster, put the same files on every control plane, or apply
 them with `kubectl` instead.
 
+The operator records which stacks each control plane applied while it led. For
+a stack you added, that decides what a leader without the files does:
+
+- **It never applied the stack:** it leaves the stack's objects running, and
+  neither updates nor deletes them.
+- **It applied the stack before:** it deletes the stack's objects, even if
+  another control plane still has the files. It leaves only
+  [the objects the operator keeps](#objects-the-operator-keeps).
+
+To delete a stack, remove its directory from every control plane. The objects go
+when a control plane that applied the stack leads, except the ones the operator
+keeps. If the current leader never applied the stack, they stay until then.
+
+If the only control plane that applied the stack is gone for good, nothing
+deletes its objects. Delete its Node with `stratum kubectl delete node <node>`,
+as in [Removing a member](high-availability.md#removing-a-member). From then on
+the leader logs the objects to `/var/lib/stratum/log/operator.log`:
+
+```text
+manifests: kept <api-version>,<kind> <namespace>/<name>: only control plane <node>, which has left the cluster, recorded it; delete it by hand if it is not wanted (label stratum.ciq.com/stack=<stack>)
+```
+
+Delete the objects you do not want with `stratum kubectl delete`. The message
+stops once they are gone, unless it names an API version the cluster no longer
+serves: then it keeps repeating, and you can ignore it once the object is gone.
+
+The leader reads these objects for at most 5 seconds in each pass. If it runs
+out of time, it logs this line and carries on in the next pass, so one pass may
+not list every object:
+
+```text
+manifests: read <n> of <total> objects of departed control planes, the rest wait for a later pass: <error>
+```
+
+!!! warning "Put your stacks back before a reinstalled control plane rejoins"
+    A control plane that is reinstalled and joins again under the same name
+    keeps its record, but `stratum uninstall` deleted its files. When it leads,
+    it can delete every stack it had applied, including any
+    PersistentVolumeClaims and namespaces in them, and their data with them.
+    Copies on other control planes do not prevent this.
+
+    Before you uninstall it, copy your own stack directories from
+    `/var/lib/stratum/manifests/` to another machine. If the node is already
+    lost, take them from a backup or another control plane. Put them back in
+    `/var/lib/stratum/manifests/` before you run `stratum up --join`.
+
 Do not confuse this directory with `/var/lib/stratum/config/manifests`, which
 holds the control-plane static pod manifests that the kubelet runs.
+
+#### Objects the operator keeps
+
+When a stack's files no longer declare an object, the operator still keeps it if
+another stack or a loose file on the leader declares it. It also keeps an object
+that a loose file took over from a stack, even after you remove the loose file,
+until a stack declares the object again.
+
+The operator keeps any other object in two cases:
+
+- **Its `stratum.ciq.com/stack` label names another stack.** This applies on a
+  single-node cluster too. If no stack records the object afterwards, nothing
+  deletes it later, so delete it by hand.
+- **It was recorded for a stack you added, but does not show that the stack
+  applied it.** Either it has no `stratum.ciq.com/stack` label, or someone
+  deleted it and created it again by hand, even from a saved copy that still has
+  the label. This applies on a single-node cluster too. Nothing deletes the
+  object later, so delete it by hand if you do not want it. An object that you
+  only edited, and that still has the label, is deleted with its stack.
+
+In these two cases the operator drops its record of the object for the old stack
+and logs this once:
+
+```text
+manifests: <resource> <namespace>/<name> is recorded for stack <stack>, but does not show that the stack applied it, so it is left in place
+```
+
+!!! warning "Stacks that `stratum up` writes do not get the second exception"
+    When a stack that `stratum up` writes, such as a bundled one, stops
+    declaring an object, the operator deletes the object of that name. It does
+    so even if you created the object again by hand, with the stack's label or
+    with no stack label. The second exception applies only if another control
+    plane recorded the object for a stack you added.
 
 ## The dashboard
 

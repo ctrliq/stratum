@@ -109,6 +109,8 @@ func TestHeldClusterStackKeepsItsObjectsWhileOtherStacksPrune(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := deployFixture(t, cp("cp1", "10.0.0.11"))
+			r.live(t, "alpha", "b")
+			r.live(t, "gpu", "g-old")
 			seedRecord(t, r.dir, map[string][]objRef{
 				"gpu":   {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "g-old"}},
 				"alpha": {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "a"}, {GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "b"}},
@@ -144,6 +146,7 @@ func TestHeldClusterStackKeepsItsObjectsWhileOtherStacksPrune(t *testing.T) {
 
 func TestClusterStackRenderingNothingPrunesItsObjects(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "gpu", "g-old")
 	seedRecord(t, r.dir, map[string][]objRef{"gpu": {{GVK: "v1,ConfigMap", Namespace: "kube-system", Name: "g-old"}}})
 	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
 	var got ClusterStackOutcome
@@ -175,6 +178,7 @@ func TestClusterStackIsNotPrunedWhileADeleteWaitsForARetry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := deployFixture(t)
+			r.live(t, "gpu", "g-old")
 			seed(t, r)
 			writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
 			r.failNextDeleteOf = "g-old"
@@ -197,6 +201,7 @@ func TestClusterStackIsNotPrunedWhileADeleteWaitsForARetry(t *testing.T) {
 
 func TestStagedDirectoryNamedForAClusterStackIsSkipped(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "gpu", "g-old")
 	seedRecord(t, r.dir, map[string][]objRef{"gpu": {kubeCM("staged"), kubeCM("g-old")}})
 	writeManifest(t, filepath.Join(r.dir, "gpu", "staged.yaml"), configMap("staged", "kube-system"))
 	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{"gpu/one.yaml": configMap("g1", "kube-system")}, nil)})
@@ -363,6 +368,7 @@ func TestClusterStackOutcomeNamesNoDocumentBody(t *testing.T) {
 
 func TestOneHeldClusterStackDoesNotStopAnother(t *testing.T) {
 	r := deployFixture(t, cp("cp1", "10.0.0.11"))
+	r.live(t, "gpu", "g-old")
 	seedRecord(t, r.dir, map[string][]objRef{"bad": {kubeCM("b-old")}, "gpu": {kubeCM("g-old")}})
 	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
 	var gpu ClusterStackOutcome
@@ -486,6 +492,7 @@ func TestClusterStackStateKeysDoNotCollideWithStagedFiles(t *testing.T) {
 func TestHeldClusterStackKeepsWhatAnyNodeRecordedInTheClusterInventory(t *testing.T) {
 	ctx := context.Background()
 	r := deployFixture(t)
+	r.live(t, "alpha", "b")
 	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
 		"cp1": {"alpha": {kubeCM("a"), kubeCM("b")}},
 		"cp2": {"gpu": {kubeCM("g-old")}},
@@ -853,27 +860,45 @@ func TestClusterStackWhoseApplyFailsLeavesALooseFilesHandoff(t *testing.T) {
 
 func TestClusterStackRefLeftInPlaceDoesNotSettleAnotherStacksRef(t *testing.T) {
 	ctx := context.Background()
-	r := deployFixture(t,
-		labelled("v1", "ConfigMap", "kube-system", "moved", "zeta"),
-		&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "kube-system", "name": "foreign"}}})
-	seedInventory(t, r.fakeCs, pruneInventory{Nodes: map[string]map[string][]objRef{
-		"cp1": {"alpha": {kubeCM("a")}, "gpu": {kubeCM("moved"), kubeCM("foreign")}},
-		"cp2": {"zeta": {kubeCM("moved")}},
-	}})
-	for _, name := range []string{"cp1", "cp2"} {
-		if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
-	withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{}, nil)})
+	for _, tc := range []struct {
+		name  string
+		nodes map[string]map[string][]objRef
+	}{
+		{name: "one node", nodes: map[string]map[string][]objRef{
+			"cp1": {"alpha": {kubeCM("a")}, "gpu": {kubeCM("moved"), kubeCM("foreign")}, "zeta": {kubeCM("moved")}},
+			"cp2": {},
+		}},
+		// Another node's ref authorizes a delete only for a staged stack.
+		{name: "different nodes", nodes: map[string]map[string][]objRef{
+			"cp1": {"alpha": {kubeCM("a")}, "gpu": {kubeCM("moved"), kubeCM("foreign")}},
+			"cp2": {"zeta": {kubeCM("moved")}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := deployFixture(t,
+				labelled("v1", "ConfigMap", "kube-system", "moved", "zeta"),
+				&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "kube-system", "name": "foreign"}}})
+			seedInventory(t, r.fakeCs, pruneInventory{Nodes: tc.nodes})
+			for _, name := range []string{"cp1", "cp2"} {
+				if _, err := r.fakeCs.CoreV1().Nodes().Create(ctx, cpNode(name), metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeManifest(t, filepath.Join(r.dir, "alpha", "a.yaml"), configMap("a", "kube-system"))
+			digest := DigestBundles(map[string][]byte{"alpha/a.yaml": []byte(configMap("a", "kube-system"))})
+			if _, err := RecordDesiredGeneration(ctx, r.fakeCs, digest, "test", []string{"alpha", "zeta"}); err != nil {
+				t.Fatal(err)
+			}
+			withClusterStack(r, ClusterStack{Name: "gpu", Render: renderOf(map[string]string{}, nil)})
 
-	r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
+			r.reconcile(ctx, "10.0.0.1", "10.0.0.11")
 
-	if !slices.Equal(r.deleteNames(), []string{"moved"}) {
-		t.Fatalf("deletes %v, want only moved: zeta's ref still authorizes its delete, and foreign was never applied", r.deleteNames())
-	}
-	if left := clusterInventory(t, r.fakeCs).union(); slices.ContainsFunc(left, func(o objRef) bool { return o.Name == "moved" || o.Name == "foreign" }) {
-		t.Fatalf("the inventory still records %+v", left)
+			if !slices.Equal(r.deleteNames(), []string{"moved"}) {
+				t.Fatalf("deletes %v, want only moved: zeta's ref still authorizes its delete, and foreign was never applied", r.deleteNames())
+			}
+			if left := clusterInventory(t, r.fakeCs).union(); slices.ContainsFunc(left, func(o objRef) bool { return o.Name == "moved" || o.Name == "foreign" }) {
+				t.Fatalf("the inventory still records %+v", left)
+			}
+		})
 	}
 }
