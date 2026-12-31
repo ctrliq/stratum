@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,6 +9,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
+	"fmt"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -298,6 +303,208 @@ func TestRegisteredNodeNameStaysClaimedAfterNodeDeletion(t *testing.T) {
 	}
 }
 
+// A request can hold its name's claim without having been approved, when the
+// approval write failed. A Node that registers under the name takes the claim,
+// so that request is not approved once the Node is deleted. A claim another
+// owner holds stays, and a person can still approve.
+func TestPendingRequestLosesItsClaimToARegisteredNode(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct{ owner, want string }{
+		{owner: "csr-w1", want: "node/"}, // the request itself
+		{owner: "csr-earlier", want: "csr-earlier"},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			ctx := context.Background()
+			node := makeNode("w1", "10.0.0.5", "w1")
+			cs := fake.NewSimpleClientset(node, joinToken("abc123", now.Add(time.Hour)),
+				bootstrapCSR("w1", "system:bootstrap:abc123", nodeClientUsages, nodeClientPEM(t, "system:node:w1", []string{"system:nodes"}, nil)))
+			if _, err := reserveNodeClaim(ctx, cs, "w1", tc.owner, "w1"); err != nil {
+				t.Fatal(err)
+			}
+			reconcileNodeClientCSRs(ctx, cs, now)
+			if err := cs.CoreV1().Nodes().Delete(ctx, "w1", metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			reconcileNodeClientCSRs(ctx, cs, now)
+
+			if got := approvalOf(t, cs, "w1"); got != "" {
+				t.Errorf("CSR decision = %q after the registered node was deleted; want its name still held", got)
+			}
+			want := tc.want
+			if want == "node/" {
+				want = registeredNodeOwner(node)
+			}
+			claim, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).Get(ctx, nodeClientClaimName("w1"), metav1.GetOptions{})
+			if err != nil || claim.Data["csrUID"] != want {
+				t.Errorf("claim = %v (%v), want owner %q", claim.Data, err, want)
+			}
+		})
+	}
+}
+
+// The claim list can be behind the claim by the time it moves to a Node, so the
+// claim itself says who holds it.
+func TestPendingClaimMoveReadsTheClaim(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		listed   string // owner the claim list reports, none if empty
+		owner    string // owner on the claim itself
+		nodeName string // node name on the claim itself
+		want     string // owner afterwards, the Node if empty
+	}{
+		{name: "owner changed after the list", listed: "csr-w1", owner: "csr-other", nodeName: "w1", want: "csr-other"},
+		{name: "claim appeared after the list", owner: "csr-w1", nodeName: "w1"},
+		{name: "claim names another node", listed: "csr-w1", owner: "csr-w1", nodeName: "w2", want: "csr-w1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			node := makeNode("w1", "10.0.0.5", "w1")
+			claim := func(owner, nodeName string) *corev1.ConfigMap {
+				return &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: nodeClientClaimName("w1"), Namespace: metav1.NamespaceSystem,
+						Labels: map[string]string{nodeClientClaimLabel: "true"}},
+					Data: map[string]string{"nodeName": nodeName, "csrName": "w1", "csrUID": owner},
+				}
+			}
+			cs := fake.NewSimpleClientset(node, joinToken("abc123", now.Add(time.Hour)), claim(tc.owner, tc.nodeName),
+				bootstrapCSR("w1", "system:bootstrap:abc123", nodeClientUsages, nodeClientPEM(t, "system:node:w1", []string{"system:nodes"}, nil)))
+			cs.PrependReactor("list", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+				list := &corev1.ConfigMapList{}
+				if tc.listed != "" {
+					list.Items = append(list.Items, *claim(tc.listed, "w1"))
+				}
+				return true, list, nil
+			})
+
+			reconcileNodeClientCSRs(ctx, cs, now)
+
+			want := tc.want
+			if want == "" {
+				want = registeredNodeOwner(node)
+			}
+			got, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).Get(ctx, nodeClientClaimName("w1"), metav1.GetOptions{})
+			if err != nil || got.Data["csrUID"] != want {
+				t.Errorf("claim = %v (%v), want owner %q", got.Data, err, want)
+			}
+			if got := approvalOf(t, cs, "w1"); got != "" {
+				t.Errorf("CSR decision = %q for a registered node; want it left pending", got)
+			}
+		})
+	}
+}
+
+// A claim write that conflicts is tried again from a fresh read, so one
+// conflict does not lose what the pass saw of the Node.
+func TestPendingClaimMoveRetriesAConflict(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name      string
+		conflicts int    // claim writes refused before one is accepted
+		newOwner  string // owner written by whoever caused the first refusal
+		writes    int    // claim writes tried
+		want      string // owner afterwards
+		finishes  bool   // the pass goes on to the other requests
+	}{
+		{name: "once", conflicts: 1, writes: 2, want: "node/uid-w1", finishes: true},
+		{name: "owner changes", conflicts: 1, newOwner: "csr-other", writes: 1, want: "csr-other", finishes: true},
+		{name: "every time", conflicts: 1000, writes: 5, want: "csr-w1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			node := makeNode("w1", "10.0.0.5", "w1")
+			node.UID = "uid-w1"
+			request := func(name string) *certv1.CertificateSigningRequest {
+				return bootstrapCSR(name, "system:bootstrap:abc123", nodeClientUsages, nodeClientPEM(t, "system:node:"+name, []string{"system:nodes"}, nil))
+			}
+			cs := fake.NewSimpleClientset(node, joinToken("abc123", now.Add(time.Hour)), request("w1"), request("w2"))
+			if _, err := reserveNodeClaim(ctx, cs, "w1", "csr-w1", "w1"); err != nil {
+				t.Fatal(err)
+			}
+			writes := 0
+			cs.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				writes++
+				if writes > tc.conflicts {
+					return false, nil, nil
+				}
+				if tc.newOwner != "" {
+					claim := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap).DeepCopy()
+					claim.Data["csrUID"] = tc.newOwner
+					if err := cs.Tracker().Update(corev1.SchemeGroupVersion.WithResource("configmaps"), claim, claim.Namespace); err != nil {
+						t.Error(err)
+					}
+				}
+				// No name in the error, so the log has to supply it.
+				return true, nil, apierrors.NewConflict(corev1.Resource("configmaps"), "", errors.New("changed"))
+			})
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			reconcileNodeClientCSRs(ctx, cs, now)
+
+			if writes != tc.writes {
+				t.Errorf("%d claim writes, want %d", writes, tc.writes)
+			}
+			if got := approvalOf(t, cs, "w2") == certv1.CertificateApproved; got != tc.finishes {
+				t.Errorf("the other request approved = %t, want %t", got, tc.finishes)
+			}
+			claim, err := cs.CoreV1().ConfigMaps(metav1.NamespaceSystem).Get(ctx, nodeClientClaimName("w1"), metav1.GetOptions{})
+			if err != nil || claim.Data["csrUID"] != tc.want {
+				t.Errorf("claim = %v (%v), want owner %q", claim.Data, err, tc.want)
+			}
+			if !tc.finishes {
+				if !strings.Contains(logs.String(), nodeClientClaimName("w1")) {
+					t.Errorf("log does not name the claim: %s", logs.String())
+				}
+				return
+			}
+			if err := cs.CoreV1().Nodes().Delete(ctx, "w1", metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			reconcileNodeClientCSRs(ctx, cs, now)
+			if got := approvalOf(t, cs, "w1"); got != "" {
+				t.Errorf("CSR decision = %q after the registered node was deleted; want its name still held", got)
+			}
+		})
+	}
+}
+
+// Requests waiting for registered names must not use up the pass before it
+// reaches a new node. The fake client has no rate limit, so claim reads past
+// the few a pass is allowed here fail as they would at its deadline.
+func TestWaitingRegisteredNamesLeaveTimeForANewNode(t *testing.T) {
+	const waiting, readLimit = 150, 10
+	now := time.Now()
+	ctx := context.Background()
+	request := func(name string) *certv1.CertificateSigningRequest {
+		return bootstrapCSR(name, "system:bootstrap:abc123", nodeClientUsages, nodeClientPEM(t, "system:node:"+name, []string{"system:nodes"}, nil))
+	}
+	objects := []runtime.Object{joinToken("abc123", now.Add(time.Hour)), request("worker")}
+	for i := range waiting {
+		name := fmt.Sprintf("n%03d", i)
+		objects = append(objects, makeNode(name, "10.0.0.5", name), request(name))
+	}
+	cs := fake.NewSimpleClientset(objects...)
+	for i := range waiting {
+		name := fmt.Sprintf("n%03d", i)
+		if _, err := reserveNodeClaim(ctx, cs, name, "node/", name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := 0
+	cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		reads++
+		return reads > readLimit, nil, context.DeadlineExceeded
+	})
+
+	reconcileNodeClientCSRs(ctx, cs, now)
+
+	if got := approvalOf(t, cs, "worker"); got != certv1.CertificateApproved {
+		t.Errorf("new node's CSR decision = %q after %d claim reads, want it approved", got, reads)
+	}
+}
+
 // A pending CSR names its node and reason on the object, written once, and
 // each join token is looked up once per pass however many requests use it.
 func TestNodeClientPendingReasonIsRecordedOnce(t *testing.T) {
@@ -321,6 +528,10 @@ func TestNodeClientPendingReasonIsRecordedOnce(t *testing.T) {
 	reconcileNodeClientCSRs(ctx, cs, now)
 	if got := count("get", "secrets"); got != 1 {
 		t.Errorf("join token looked up %d times for three requests, want once", got)
+	}
+	// One read, to claim cp1's name. No request holds it, so none reads it again.
+	if got := count("get", "configmaps"); got != 1 {
+		t.Errorf("claim read %d times for three requests, want once", got)
 	}
 	csr, err := cs.CertificatesV1().CertificateSigningRequests().Get(ctx, "t1", metav1.GetOptions{})
 	if err != nil {

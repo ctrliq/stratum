@@ -187,6 +187,15 @@ a control plane when it cannot tell which config the node restarts with, or when
 that config does not load. See
 [Roll back a node](../cluster-admin/upgrades.md#roll-back-a-node).
 
+A worker's certificate request could stay pending with its node name reserved
+when the operator failed to save its approval. If a Node then registered under
+that name and was later deleted, the operator could approve the old request
+while the deleted node's certificate was still valid. The operator now moves the
+reservation to the registered Node, so the old request waits for you to approve
+it by hand; if the operator cannot save that move before the Node is deleted, it
+can still approve the request. See
+[Reusing a node name](../installation/configuration.md#reusing-a-node-name).
+
 With the operator on, a cluster now carries a minimal `CiliumNetworkPolicy`
 for each of its own services that it runs: CoreDNS, the `local-path`
 provisioner and the dashboard. They only
