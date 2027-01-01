@@ -451,3 +451,30 @@ func TestRollbackConfigKeysWithoutTheSupervisor(t *testing.T) {
 		})
 	}
 }
+
+// With the table as it ships, a config with spec.snapshots.nodeState is rolled
+// back onto a release that reads the key, and onto no earlier one.
+func TestRollbackChecksTheNodeStateKey(t *testing.T) {
+	for build, refused := range map[string]bool{
+		"v1.35.10-stratum.0":      true,
+		"v1.35.11-stratum.0-rc.1": false,
+		"v1.36.6-stratum.0":       true,
+		"v1.36.7-stratum.0-rc.1":  false,
+		"v1.37.2-stratum.0":       true,
+		"v1.37.3-stratum.0-rc.1":  false,
+	} {
+		t.Run(build, func(t *testing.T) {
+			rollbackWithConfig(t, "spec:\n  snapshots:\n    nodeState: {}\n")
+			recorded(t, build)
+			if refused {
+				refusedUntouched(t, RollbackNode(io.Discard, RollbackOptions{}),
+					"sets spec.snapshots.nodeState (first read by ", "Remove spec.snapshots.nodeState from the file",
+					"snapshots are taken without a node-state bundle", "nothing was changed")
+				return
+			}
+			if err := RollbackNode(io.Discard, RollbackOptions{DryRun: true}); err != nil {
+				t.Errorf("rollback onto a release that reads the key: %v", err)
+			}
+		})
+	}
+}
