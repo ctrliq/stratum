@@ -59,6 +59,23 @@ func TestRunMulticallSuccessReturnsNil(t *testing.T) {
 	}
 }
 
+func TestEtcdctlMissingSaysHowToStageIt(t *testing.T) {
+	orig := version.BinDir
+	version.BinDir = t.TempDir()
+	t.Cleanup(func() { version.BinDir = orig })
+
+	cmd := newEtcdctlCommand()
+	cmd.SetArgs([]string{"version"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	err := cmd.Execute()
+	want := "etcdctl not found at " + filepath.Join(version.BinDir, "etcdctl") +
+		" — the embedded payload was never staged, or was damaged; stage it again with `sudo /usr/local/bin/stratum stage` " +
+		"(an EMBEDDED_BINS=none build carries no payload: put etcdctl there yourself)"
+	if err == nil || err.Error() != want {
+		t.Errorf("stratum etcdctl without a staged etcdctl = %v, want %q", err, want)
+	}
+}
+
 // writeEnvDumpBin drops an executable at version.BinDir/name that writes its
 // own environment to a file, and returns that file's path. It is the sibling of
 // writeFakeBin for the questions that are about the CHILD'S ENVIRONMENT rather

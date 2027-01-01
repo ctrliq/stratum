@@ -126,8 +126,9 @@ func runMulticall(bin string, args []string, env ...string) error {
 	path := filepath.Join(version.BinDir, bin)
 	if _, err := os.Stat(path); err != nil {
 		if bin == "etcdctl" {
-			return fmt.Errorf("etcdctl not found at %s — it is not part of the embedded payload; "+
-				"stage it there (from an etcd release tarball, for example)", path)
+			return fmt.Errorf("etcdctl not found at %s — the embedded payload was never staged, or was damaged; "+
+				"stage it again with `sudo /usr/local/bin/stratum stage` "+
+				"(an EMBEDDED_BINS=none build carries no payload: put etcdctl there yourself)", path)
 		}
 		return fmt.Errorf("%s not found at %s (bring the node up first, or stage %s)", bin, path, bin)
 	}

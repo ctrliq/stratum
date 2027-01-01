@@ -508,9 +508,9 @@ func TestTheNewWriterPackagesAreGuardedByTheDerivedSet(t *testing.T) {
 
 // TestTheStampMarkerIsAllowlistedAndTheBootCriticalWritesAreNot pins the
 // exception discipline for the two packages this task adds. run.go's import
-// stamp marker (`_ = os.WriteFile` in writeStamp) is best-effort by design —
-// it only makes the next kubelet restart's import check cheap, and its writer
-// already discards the error — so it is the one raw write run.go may keep,
+// stamp marker (os.WriteFile in writeStamp) is best-effort by design —
+// it only makes the next kubelet restart's import check cheap, and a failed
+// write is only a warning — so it is the one raw write run.go may keep,
 // covered by an entry stating exactly that reason and covering exactly its
 // one write. host.go's sysctl and modules-load writes are the opposite:
 // boot-critical, so host.go gets no entry at all and the writes must move

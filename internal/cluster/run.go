@@ -2185,7 +2185,9 @@ func ImportImagesWithWriter(ctx context.Context, w io.Writer, dir string) error 
 			return fmt.Errorf("import %s: %w\n%s", tar, err, out)
 		}
 		fmt.Fprintf(w, "stratum: imported payload images from %s\n", filepath.Base(tar))
-		writeStamp(tar)
+		if err := writeStamp(tar); err != nil {
+			fmt.Fprintf(w, "stratum: warning: %s is imported again on the next start: record its import: %v\n", tar, err)
+		}
 	}
 	names, err := assets.ImageNames(tars)
 	if err != nil {
@@ -2204,8 +2206,8 @@ var importWaitContainerd = waitContainerd
 // stampCurrent reports whether tar was already imported by this exact archive
 // (size+mtime match, the same two-field comparison assets.Stage uses). The
 // stamp lives under the CONFIG dir, not next to the tar: assets.Stage stages
-// the images dir read-only, so a sibling stamp file fails to write silently
-// and every kubelet restart would re-read the whole archive again.
+// the images dir read-only, so a sibling stamp file could not be written and
+// every kubelet restart would re-read the whole archive again.
 func stampCurrent(tar string) bool {
 	fi, err := os.Stat(tar)
 	if err != nil {
@@ -2215,10 +2217,12 @@ func stampCurrent(tar string) bool {
 	return err == nil && string(b) == stampValue(fi)
 }
 
-func writeStamp(tar string) {
-	if fi, err := os.Stat(tar); err == nil {
-		_ = os.WriteFile(stampPath(tar), []byte(stampValue(fi)), 0o644)
+func writeStamp(tar string) error {
+	fi, err := os.Stat(tar)
+	if err != nil {
+		return err
 	}
+	return os.WriteFile(stampPath(tar), []byte(stampValue(fi)), 0o644)
 }
 
 func stampPath(tar string) string {
