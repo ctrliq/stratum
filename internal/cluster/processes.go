@@ -65,9 +65,12 @@ func Processes(st *NodeState, operator bool) []supervisor.Process {
 				"--node-ip", st.NodeIP,
 				"--cluster-domain", st.Domain(),
 			}})
+		op := &procs[len(procs)-1]
 		if st.VIP.Address != "" {
-			op := &procs[len(procs)-1]
 			op.Args = append(op.Args, "--apiserver-vip", st.VIP.Address)
+		}
+		if st.ServiceCIDR != "" {
+			op.Args = append(op.Args, "--service-cidr", st.ServiceCIDR)
 		}
 	}
 	return procs

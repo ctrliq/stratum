@@ -5,12 +5,13 @@
 // worker, which has no local PKI to pin and so bootstraps its serving cert this
 // way. Kubernetes deliberately does NOT auto-approve that CSR (unlike
 // the kubelet CLIENT CSR), because serving-cert SANs (node IPs/DNS) are spoofable
-// and must be validated against the node's real addresses.
+// and must be validated against addresses the node cannot write.
 // An unapproved kubelet has no serving cert at all, so the apiserver cannot
 // complete a TLS handshake with it → cluster-wide kubectl logs/exec/top +
 // metrics outage. This reconciler is what makes serverTLSBootstrap
 // safe: it approves a serving CSR ONLY when the requester is the node itself and
-// every SAN it asks for is an address that node legitimately owns.
+// every SAN it asks for is that node's name or an address recorded for it
+// (nodeaddresses.go).
 package operator
 
 import (
@@ -27,7 +28,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-func reconcileServingCSRs(ctx context.Context, cs kubernetes.Interface) {
+func reconcileServingCSRs(ctx context.Context, cs kubernetes.Interface, rules servingRules) {
+	book, err := recordNodeAddresses(ctx, cs, rules)
+	if err != nil {
+		log.Printf("stratum-operator: kubelet-serving approval pass: %v", err)
+		return
+	}
 	list, err := cs.CertificatesV1().CertificateSigningRequests().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		log.Printf("stratum-operator: list CSRs: %v", err)
@@ -38,7 +44,7 @@ func reconcileServingCSRs(ctx context.Context, cs kubernetes.Interface) {
 		if csr.Spec.SignerName != certv1.KubeletServingSignerName || csrDecided(csr) {
 			continue
 		}
-		verdict, reason := servingCSRVerdict(ctx, cs, csr)
+		verdict, reason := servingCSRVerdict(csr, book, rules)
 		switch verdict {
 		case approve:
 			decideCSR(ctx, cs, csr, certv1.CertificateApproved, "StratumKubeletServingApprove",
@@ -73,12 +79,16 @@ func csrDecided(csr *certv1.CertificateSigningRequest) bool {
 	return false
 }
 
-// servingCSRVerdict decides a kubelet-serving CSR. It is deliberately strict:
-// deny on any positive mismatch (wrong requester, wrong usages, a SAN the node
-// doesn't own — the anti-spoofing core), but leave PENDING when we can't yet
-// prove validity (Node not registered / addresses not populated), so a kubelet
-// that races ahead of its Node.status retries instead of being permanently denied.
-func servingCSRVerdict(ctx context.Context, cs kubernetes.Interface, csr *certv1.CertificateSigningRequest) (verdict, string) {
+// servingCSRVerdict decides a kubelet-serving CSR. It denies what can never be
+// this node's (wrong requester, wrong usages, a SAN that is reserved, another
+// node's or not on record for this one). A denied kubelet asks again, and no
+// other control plane, one still on an older release included, can approve a
+// denied CSR. It leaves PENDING only what may yet prove valid: a Node that is
+// not registered, has no record yet, or does not report the address now.
+//
+// The control-plane label widens nothing: it lands on whichever Node has the
+// name, and a join token may have been given that name's certificate first.
+func servingCSRVerdict(csr *certv1.CertificateSigningRequest, book *addressBook, rules servingRules) (verdict, string) {
 	const nodePrefix = "system:node:"
 	if !strings.HasPrefix(csr.Spec.Username, nodePrefix) {
 		return deny, "requester " + csr.Spec.Username + " is not a node identity"
@@ -101,21 +111,43 @@ func servingCSRVerdict(ctx context.Context, cs kubernetes.Interface, csr *certv1
 	if req.Subject.CommonName != nodePrefix+nodeName {
 		return deny, "CSR CN " + req.Subject.CommonName + " != " + nodePrefix + nodeName
 	}
-	node, err := cs.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
-	if err != nil {
-		return pending, "node " + nodeName + " not found yet"
-	}
-	dns, ips := nodeAddresses(node)
-	if len(req.DNSNames) == 0 && len(req.IPAddresses) == 0 {
-		return pending, "CSR carries no SANs to validate"
+	if len(req.EmailAddresses)+len(req.URIs) > 0 {
+		return deny, "a kubelet serving CSR carries no email or URI SANs"
 	}
 	for _, d := range req.DNSNames {
-		if !slices.Contains(dns, d) {
-			return pending, "DNS SAN " + d + " not (yet) among node addresses"
+		if !strings.EqualFold(d, nodeName) {
+			return deny, "DNS SAN " + d + " is not the node's name, " + nodeName
+		}
+		if rules.reservedName(d) {
+			return deny, "DNS SAN " + d + " is a name the API server or a Service may answer on"
 		}
 	}
 	for _, ip := range req.IPAddresses {
-		if !slices.Contains(ips, ip.String()) {
+		if why := rules.reservedAddress(addrOf(ip)); why != "" {
+			return deny, "IP SAN " + ip.String() + " is " + why
+		}
+		if o := book.otherOwner(addrOf(ip), nodeName); o != "" {
+			return deny, "IP SAN " + ip.String() + " is recorded for node " + o + " (delete that Node if its machine is gone)"
+		}
+	}
+	node := book.nodes[nodeName]
+	if node == nil {
+		return pending, "node " + nodeName + " not found yet"
+	}
+	if len(req.DNSNames) == 0 && len(req.IPAddresses) == 0 {
+		return pending, "CSR carries no SANs to validate"
+	}
+	recorded, ok := book.recorded[nodeName]
+	if !ok {
+		return pending, "node " + nodeName + " has no recorded addresses: " + book.unrecorded[nodeName]
+	}
+	_, reported := nodeAddresses(node)
+	for _, ip := range req.IPAddresses {
+		if !slices.Contains(recorded, addrOf(ip)) {
+			return deny, "IP SAN " + ip.String() + " is not recorded for node " + nodeName + " (" + joinAddresses(recorded) +
+				"); if you moved the node, remove " + servingAddressesKey + " from ConfigMap kube-system/" + nodeClientClaimName(nodeName)
+		}
+		if !slices.Contains(parseAddresses(reported), addrOf(ip)) {
 			return pending, "IP SAN " + ip.String() + " not (yet) among node addresses"
 		}
 	}

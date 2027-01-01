@@ -1223,7 +1223,37 @@ The operator approves kubelet serving certificate requests. A token-joined
 worker requests one in every profile. Without a running operator, a new worker
 cannot get a serving certificate automatically. Until an administrator approves
 its certificate signing request (CSR), `kubectl logs`, `exec` and `top` fail for
-pods on it. Disabling the
+pods on it.
+
+A node writes its own status, so the addresses listed there prove nothing. The
+operator records each node's addresses once, when it first sees the node, and
+approves a request only for the node's own name and those addresses. It keeps
+the record under `servingAddresses` in the ConfigMap that
+[claims the node's name](../installation/configuration.md#reusing-a-node-name),
+which a node cannot change and which stays after the Node is deleted. It denies
+any other request, and one for:
+
+- the API server's VIP, or an address in the Service range;
+- an address recorded for another registered node;
+- a name the API server or a Service answers on, such as `kubernetes`, so do
+  not give a node such a name.
+
+The control-plane label allows nothing more. A node gets no record, and its
+requests stay pending, while it reports more than one address of an IP family,
+or an address that another node without a record also reports.
+`stratum kubectl describe csr <csr>` shows why a request was denied, and
+`/var/lib/stratum/log/operator.log` on a control plane why one is pending.
+
+The first record trusts the node. Someone who can join a machine, or who
+already controls a worker when you upgrade to a release with this check, can
+have it record one address per IP family that no other node holds. After such an
+upgrade, compare the records with your machines:
+
+```console
+# /usr/local/bin/stratum kubectl -n kube-system get configmaps -l stratum.ciq.com/node-client-claim=true -o custom-columns=CLAIM:.metadata.name,NODE:.data.nodeName,ADDRESSES:.data.servingAddresses
+```
+
+Disabling the
 operator does not remove certificates already issued to existing workers; they
 continue serving them. If all operators stop, their renewal requests remain
 unapproved unless an administrator approves them. `certs rotate-ca --phase=sign-new`

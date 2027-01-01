@@ -191,7 +191,7 @@ func renewServingCert(w io.Writer, o CARotateOptions, phase, kubeconfigPath, cer
 	case err != nil:
 		return false, fmt.Errorf("%w — the kubelet keeps its current serving cert. The stratum operator approves kubelet-serving CSRs: "+
 			"check it is running (spec.operator: false turns it off) and why `stratum kubectl get csr` shows the request pending or denied "+
-			"(a SAN the node no longer reports among its addresses stays pending), then run `stratum certs rotate-ca --phase=%s --yes` on this node again",
+			"(it is denied for an address not recorded for this node, and stays pending for one the node no longer reports), then run `stratum certs rotate-ca --phase=%s --yes` on this node again",
 			err, phase)
 	case !renewed:
 		castep(w, o, "The kubelet serving cert is already signed by the new CA; nothing to renew")
