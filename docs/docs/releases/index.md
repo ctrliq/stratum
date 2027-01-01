@@ -179,7 +179,10 @@ taken, uploaded and pruned with every snapshot. `stratum snapshot keygen` makes
 the key pair, and `stratum snapshot restore-node-state` puts a bundle back on a
 replacement machine, pinned with `--ca-sha256` to the cluster CA fingerprint
 each save prints. Without a recipient nothing changes. An earlier release
-refuses a cluster config that carries the new key. See
+refuses a cluster config that carries the new key, so `stratum rollback` now
+refuses to roll a control plane back onto one while its config has the key:
+remove `spec.snapshots.nodeState` first. The first releases with the key did
+not check for it. See
 [Back up node state with every snapshot](../cluster-admin/snapshot-restore.md#back-up-node-state-with-every-snapshot).
 
 `stratum uninstall` refuses to run where it can't see the host's processes,
