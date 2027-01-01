@@ -49,8 +49,6 @@ var baselineConfigKeys = []string{
 	"spec.snapshots.dir",
 	"spec.snapshots.disabled",
 	"spec.snapshots.intervalHours",
-	"spec.snapshots.nodeState",
-	"spec.snapshots.nodeState.recipients",
 	"spec.snapshots.retain",
 	"spec.snapshots.s3",
 	"spec.snapshots.s3.bucket",
@@ -71,6 +69,9 @@ var baselineConfigKeys = []string{
 // between the two refuses it: it gets its own entry in configKeys, with its own
 // first release, and is never added here.
 var coveredConfigKeys = map[string][]string{
+	"spec.snapshots.nodeState": {
+		"spec.snapshots.nodeState.recipients",
+	},
 	"spec.vip.bgp": {
 		"spec.vip.bgp.holdTime",
 		"spec.vip.bgp.keepaliveTime",
@@ -232,6 +233,12 @@ func TestConfigKeysIn(t *testing.T) {
 		if got := keys(load(doc)); !slices.Equal(got, []string{"spec.networkPolicy"}) {
 			t.Errorf("%q sets %v, want spec.networkPolicy", doc, got)
 		}
+	}
+	if got := keys(load("spec:\n  snapshots:\n    nodeState: {}\n")); !slices.Equal(got, []string{"spec.snapshots.nodeState"}) {
+		t.Errorf("a config with a spec.snapshots.nodeState block sets %v, want spec.snapshots.nodeState", got)
+	}
+	if got := keys(load("spec:\n  snapshots:\n    retain: 3\n")); len(got) != 0 {
+		t.Errorf("a config with other snapshot keys sets %v, want no tabled key", got)
 	}
 	if got := keys(&ClusterConfig{}); len(got) != 0 {
 		t.Errorf("a config built in code, with no file, sets %v, want no tabled key", got)
