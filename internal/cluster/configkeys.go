@@ -42,8 +42,14 @@ type ConfigKey struct {
 //
 // It does not reach back before itself: a key ClusterConfig had before the
 // table existed is not in it, and a rollback onto a release that predates such
-// a key is not refused.
+// a key is not refused. spec.snapshots.nodeState predates the table too, but is
+// in it: no final had shipped with the key when the table was added.
 var configKeys = []ConfigKey{
+	{
+		Key:     "spec.snapshots.nodeState",
+		Since:   []string{"v1.35.11-stratum.0-rc.1", "v1.36.7-stratum.0-rc.1", "v1.37.3-stratum.0-rc.1"},
+		Without: "snapshots are taken without a node-state bundle",
+	},
 	{
 		Key:     "spec.vip.bgp",
 		Since:   nil,
