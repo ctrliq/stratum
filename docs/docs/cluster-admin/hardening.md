@@ -868,6 +868,18 @@ The webhook runs with `failurePolicy: Fail`:
     The requester needs the RBAC to create the chart's objects, the Helm release
     `Secret` included, in the target namespace. Without it, the install fails.
 
+### Charts on the control plane
+
+With no `spec.repo`, a `spec.chart` that is an absolute path or starts with `.`
+names a chart directory or archive on the control plane that runs the operator.
+The operator accepts such a path only from a `HelmChart` in a privileged
+namespace, where a relative name is also tried as a path before it is taken as
+a `repo/chart` reference. Anywhere else the install or upgrade is refused: the
+`HelmChart` reports `Failed`, and the operator does not look the path up, so the
+message is the same whether or not the path exists. Use `spec.repo` or
+`spec.chartContent` there. A release already deployed from such a path keeps
+running, also when an upgrade of it is refused.
+
 ### Chart repository credentials
 
 A `HelmChart` fetched from an HTTP(S) repository through `spec.repo`

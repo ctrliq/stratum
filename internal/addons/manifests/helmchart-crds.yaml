@@ -47,7 +47,9 @@ spec:
                 type: string
                 description: >-
                   Chart name within the repo (e.g. "podinfo"). Omit when
-                  chartContent is set.
+                  chartContent is set. Without repo, a path to a chart on the
+                  control plane is accepted only from a HelmChart in a
+                  privileged namespace (kube-system by default).
               repo:
                 type: string
                 description: >-
