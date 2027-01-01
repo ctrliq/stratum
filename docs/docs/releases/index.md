@@ -54,6 +54,31 @@ refuses all three. A one-node upgrade refuses only a downgrade, and
 
 ### Changes awaiting release
 
+A change of the operator's leader no longer deletes a manifest stack you added
+on only some control planes. Before, a new leader without the files deleted the
+stack's objects, PersistentVolumeClaims and their data included. Now only a
+control plane that applied the stack deletes it. If that control plane is gone
+for good, the objects stay. Once you delete its Node, the leader logs them so
+you can delete them by hand. On any cluster, the operator now also keeps an
+object whose `stratum.ciq.com/stack` label names another stack, and an object of
+a stack you added that no longer has the label or that you created again by hand;
+if no stack records it, delete it by hand. A control plane reinstalled under the
+same name still needs its stacks put back before it rejoins.
+
+**Before you upgrade an HA cluster**, copy every stack you added to
+`/var/lib/stratum/manifests/` on every control plane, with the same files on
+each. Until every control plane runs this release, a failover to one on an
+earlier release can still delete a stack whose files are missing there, and its
+data. See
+[Manifests in an HA cluster](../cluster-admin/index.md#manifests-in-an-ha-cluster).
+
+### Changes in the December 31, 2026 releases
+
+These changes are in the final releases published on December 31, 2026, one for
+each of Kubernetes 1.35, 1.36 and 1.37. The 1.35 release does not have the hold
+on a rejoining worker, default join taints, the access proxy role, release
+guards, `stratum node hold` or `stratum node release`.
+
 `stratum upgrade` on one node refuses a Kubernetes version older than the
 node's, patch versions included, and exits 1 before it upgrades anything.
 Before, only `--cluster` refused. With `--from`, the installed `stratum` checks
@@ -216,6 +241,58 @@ each save prints. Without a recipient nothing changes. An earlier release
 refuses a cluster config that carries the new key. See
 [Back up node state with every snapshot](../cluster-admin/snapshot-restore.md#back-up-node-state-with-every-snapshot).
 
+These releases expose the engine's backup evidence — the effective snapshot
+policy, the local and remote catalogs, the deduplicated census that counts
+every backup once across both stores, and the maintenance diagnostics — as
+one bounded read from the CLI, the Go API and MCP, and start a node-owned
+publisher that records a summary of it every minute. See the
+[release notes](backup-evidence.md).
+
+`spec.storage.default` now takes only `local-path` or `none`, and Stratum
+refuses a cluster config with any other value. Earlier releases accepted any
+value and ran every value but `local-path` as `none`, with no default
+StorageClass. `stratum upgrade` refuses a control plane whose config has such a
+value, before it changes anything: set `none` to keep the cluster as it runs,
+then upgrade. See
+[local-path is the default StorageClass](../networking-storage/index.md#local-path-is-the-default-storageclass).
+
+`stratum up` refuses a new node whose kernel cannot load the modules
+Cilium's iptables rules use, and names the missing ones. A node that was
+brought up before gets a warning and starts. Rocky Linux 10 and RHEL 10 ship
+the modules in `kernel-modules-extra`, which a cloud image does not include.
+Without them, Cilium treats the kubelet's probes as traffic from outside the
+cluster. A network policy that admits the node, the default deny included,
+then drops the probes. On a node that was brought up before this release,
+install the package for the running kernel. Cilium then installs its rules, and
+the node needs no restart. See
+[Required packages](../installation/index.md#required-packages).
+
+**Check before upgrading:** Cilium v1.20.6 rejects some `CiliumNetworkPolicy` and
+`CiliumClusterwideNetworkPolicy` objects that earlier versions accept: those with
+certain `endPort`, ICMP `type` or CIDR values, such as an `endPort` beside
+a named port, or `type: "8"` in quotes. The upgrade can still succeed, but Cilium
+stops enforcing the whole policy, its egress and deny rules included. A workload that
+no other policy selects can become open to all traffic. Before you upgrade from a
+build with an earlier Cilium, find and resolve any policy whose latest edit Cilium
+already rejected: see
+[Check for rejected policies](../appendices/upgrade-reference.md#check-for-rejected-policies).
+`False` under `VALID` alone does not mean that. Then find and fix the policies
+Cilium v1.20.6 rejects, as the page below describes: some obvious edits open
+traffic that was blocked. Rolling back does not restore a policy
+whose latest edit was already rejected. Stratum's own policies are not
+affected. See
+[Cilium policies that v1.20.6 rejects](../appendices/upgrade-reference.md#cilium-policies-that-v1206-rejects).
+
+The Cilium update ships a new Envoy image, so `cilium-envoy` restarts. That briefly
+interrupts allowed HTTP traffic under a Cilium Layer 7 (L7) policy. In one upgrade
+test from Cilium v1.20.5, on arm64 with three control planes and one worker, that
+traffic dropped for up to 12 seconds during the upgrade and up to 10.5 seconds
+during rollback. Those are results from one test, not limits: yours can take
+longer. Denied traffic stayed blocked. Traffic without an L7 policy showed no
+drops, apart from single failed DNS probes during the upgrade.
+
+### Changes in earlier releases
+
 `stratum uninstall` refuses to run where it can't see the host's processes,
 such as a container started without `--pid=host`, because there it can't tell
 whether another kubelet or container runtime shares what it would remove.
@@ -283,24 +360,6 @@ re-run. A permissive node without the packages is not refused, and is warned
 when it next starts. `upgrade --check` reports the same refusal as exit code
 11. See
 [SELinux confinement](../appendices/upgrade-reference.md#selinux-confinement).
-
-A change of the operator's leader no longer deletes a manifest stack you added
-on only some control planes. Before, a new leader without the files deleted the
-stack's objects, PersistentVolumeClaims and their data included. Now only a
-control plane that applied the stack deletes it. If that control plane is gone
-for good, the objects stay. Once you delete its Node, the leader logs them so
-you can delete them by hand. On any cluster, the operator now also keeps an
-object whose `stratum.ciq.com/stack` label names another stack, and an object of
-a stack you added that no longer has the label or that you created again by hand;
-if no stack records it, delete it by hand. A control plane reinstalled under the
-same name still needs its stacks put back before it rejoins.
-
-**Before you upgrade an HA cluster**, copy every stack you added to
-`/var/lib/stratum/manifests/` on every control plane, with the same files on
-each. Until every control plane runs this release, a failover to one on an
-earlier release can still delete a stack whose files are missing there, and its
-data. See
-[Manifests in an HA cluster](../cluster-admin/index.md#manifests-in-an-ha-cluster).
 
 The dashboard's node shell is on by default. A cluster whose config leaves out
 `spec.dashboard.enableNodeShell` offers a root shell on its nodes to any
@@ -421,53 +480,3 @@ Before upgrading a node that serves MCP over HTTP, create a token file of mode
 `--token-file` to the command or unit that starts the server, and have each
 client send `Authorization: Bearer <token>`. The stdio transport is unchanged.
 See [Running it over HTTP](../cluster-admin/mcp.md#running-it-over-http).
-
-This release exposes the engine's backup evidence — the effective snapshot
-policy, the local and remote catalogs, the deduplicated census that counts
-every backup once across both stores, and the maintenance diagnostics — as
-one bounded read from the CLI, the Go API and MCP, and starts a node-owned
-publisher that records a summary of it every minute. See the
-[prepared release notes](backup-evidence.md).
-
-`spec.storage.default` now takes only `local-path` or `none`, and Stratum
-refuses a cluster config with any other value. Earlier releases accepted any
-value and ran every value but `local-path` as `none`, with no default
-StorageClass. `stratum upgrade` refuses a control plane whose config has such a
-value, before it changes anything: set `none` to keep the cluster as it runs,
-then upgrade. See
-[local-path is the default StorageClass](../networking-storage/index.md#local-path-is-the-default-storageclass).
-
-`stratum up` refuses a new node whose kernel cannot load the modules
-Cilium's iptables rules use, and names the missing ones. A node that was
-brought up before gets a warning and starts. Rocky Linux 10 and RHEL 10 ship
-the modules in `kernel-modules-extra`, which a cloud image does not include.
-Without them, Cilium treats the kubelet's probes as traffic from outside the
-cluster. A network policy that admits the node, the default deny included,
-then drops the probes. On a node that was brought up before this release,
-install the package for the running kernel. Cilium then installs its rules, and
-the node needs no restart. See
-[Required packages](../installation/index.md#required-packages).
-
-**Check before upgrading:** Cilium v1.20.6 rejects some `CiliumNetworkPolicy` and
-`CiliumClusterwideNetworkPolicy` objects that earlier versions accept: those with
-certain `endPort`, ICMP `type` or CIDR values, such as an `endPort` beside
-a named port, or `type: "8"` in quotes. The upgrade can still succeed, but Cilium
-stops enforcing the whole policy, its egress and deny rules included. A workload that
-no other policy selects can become open to all traffic. Before you upgrade from a
-build with an earlier Cilium, find and resolve any policy whose latest edit Cilium
-already rejected: see
-[Check for rejected policies](../appendices/upgrade-reference.md#check-for-rejected-policies).
-`False` under `VALID` alone does not mean that. Then find and fix the policies
-Cilium v1.20.6 rejects, as the page below describes: some obvious edits open
-traffic that was blocked. Rolling back does not restore a policy
-whose latest edit was already rejected. Stratum's own policies are not
-affected. See
-[Cilium policies that v1.20.6 rejects](../appendices/upgrade-reference.md#cilium-policies-that-v1206-rejects).
-
-The Cilium update ships a new Envoy image, so `cilium-envoy` restarts. That briefly
-interrupts allowed HTTP traffic under a Cilium Layer 7 (L7) policy. In one upgrade
-test from Cilium v1.20.5, on arm64 with three control planes and one worker, that
-traffic dropped for up to 12 seconds during the upgrade and up to 10.5 seconds
-during rollback. Those are results from one test, not limits: yours can take
-longer. Denied traffic stayed blocked. Traffic without an L7 policy showed no
-drops, apart from single failed DNS probes during the upgrade.

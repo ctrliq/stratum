@@ -1,15 +1,11 @@
 ---
-description: "Prepared release notes for the tagged release that first exposes the public backup-evidence interface — no tag and no release exist yet."
+description: "Release notes for the first releases with the public backup-evidence interface, published on December 31, 2026."
 ---
 
 # Backup Evidence Release Notes
 
-These are the prepared release notes for the tagged release that first
-exposes Stratum's public backup-evidence interface. No tag and no release
-exist: cutting both is a human action, and this page only records what the
-release will carry, verified against the code as it stands on this branch.
-When the release is cut, give these notes their version here and publish
-them with it.
+Stratum's public backup-evidence interface first shipped in the final releases
+published on December 31, 2026, one for each of Kubernetes 1.35, 1.36 and 1.37.
 
 The interface itself, field by field, is documented on
 [Backup Evidence](../cluster-admin/backup-evidence.md); this page says what
