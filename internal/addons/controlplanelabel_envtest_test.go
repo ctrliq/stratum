@@ -116,7 +116,7 @@ func TestNodeCannotLabelItselfControlPlaneOnAnAPIServer(t *testing.T) {
 			t.Fatalf("the stratum-node-control-plane-label policy never refused worker-1: %v", err)
 		}
 	}
-	assertEnsureWritesNothing(t, admin)
+	assertEnsureWritesNothing(t, admin, k8sutil.ControlPlaneLabelPolicy, RenderControlPlaneLabelPolicy())
 
 	type check struct {
 		desc    string
@@ -196,24 +196,24 @@ func TestNodeCannotLabelItselfControlPlaneOnAnAPIServer(t *testing.T) {
 	}
 }
 
-// assertEnsureWritesNothing checks that the stored policy and binding match
-// the manifest's exactly. The supervisor ensures the policy every minute and
-// rewrites a spec that is not DeepEqual to the manifest's, so a field the
+// assertEnsureWritesNothing checks that the stored policy and binding called
+// name match the manifest's exactly. The supervisor ensures the policy every
+// minute and rewrites a spec that is not DeepEqual to the manifest's, so a field the
 // apiserver defaults that the manifest leaves out would make every run a write.
 // The resourceVersion cannot show that write: the apiserver skips one that
 // changes no stored bytes.
-func assertEnsureWritesNothing(t *testing.T, admin kubernetes.Interface) {
+func assertEnsureWritesNothing(t *testing.T, admin kubernetes.Interface, name string, manifest []byte) {
 	t.Helper()
 	ctx := t.Context()
-	policy, binding, err := k8sutil.DecodeValidatingAdmissionPolicy(k8sutil.ControlPlaneLabelPolicy, RenderControlPlaneLabelPolicy())
+	policy, binding, err := k8sutil.DecodeValidatingAdmissionPolicy(name, manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Get(ctx, k8sutil.ControlPlaneLabelPolicy, metav1.GetOptions{})
+	p, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Get(ctx, k8sutil.ControlPlaneLabelPolicy, metav1.GetOptions{})
+	b, err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

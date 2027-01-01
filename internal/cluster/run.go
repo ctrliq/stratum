@@ -688,6 +688,20 @@ var (
 		return k8sutil.EnsureValidatingAdmissionPolicy(ctx, cs, p, b)
 	}
 
+	// ensureServiceExternalIPsPolicy lets only an admin set a Service's
+	// externalIPs.
+	ensureServiceExternalIPsPolicy = func(ctx context.Context) error {
+		cs, err := k8sutil.AdminClientset()
+		if err != nil {
+			return err
+		}
+		p, b, err := k8sutil.DecodeValidatingAdmissionPolicy(k8sutil.ServiceExternalIPsPolicy, addons.RenderServiceExternalIPsPolicy())
+		if err != nil {
+			return err
+		}
+		return k8sutil.EnsureValidatingAdmissionPolicy(ctx, cs, p, b)
+	}
+
 	// ensureClusterAdminsBinding gives admin.conf's group cluster-admin, once
 	// per cluster, holder being this controller's node name.
 	ensureClusterAdminsBinding = func(ctx context.Context, holder string) error {
@@ -1143,6 +1157,8 @@ func postStart(g *runGroup, cfg *ClusterConfig, st *NodeState) {
 		func(ctx context.Context) error { return ensureUserCertPolicy(ctx) }))
 	g.add("control-plane label policy", reconcileTask("let only an admin change the control-plane label", clusterAdminsRetry, clusterAdminsResync,
 		func(ctx context.Context) error { return ensureControlPlaneLabelPolicy(ctx) }))
+	g.add("Service externalIPs policy", reconcileTask("let only an admin set a Service's externalIPs", clusterAdminsRetry, clusterAdminsResync,
+		func(ctx context.Context) error { return ensureServiceExternalIPsPolicy(ctx) }))
 	g.add("kubelet API admin binding", bindingTask("bind the apiserver's kubelet client to system:kubelet-api-admin",
 		func(ctx context.Context) error { return ensureKubeletAPIAdminBinding(ctx) }))
 	if st.VIP.Address != "" {

@@ -111,6 +111,25 @@ pass "CoreDNS serving"
 sc=$($K get storageclass -o jsonpath='{range .items[*]}{.metadata.name}={.metadata.annotations.storageclass\.kubernetes\.io/is-default-class} {end}')
 assert_contains "local-path is the default StorageClass" "local-path=true" "$sc"
 
+# Cilium serves any address a Service lists in externalIPs, so a tenant who may
+# do anything in one namespace must not list this node's. Dry runs, so a write
+# the policy does not refuse yet takes no address.
+node_ip=$($K get node "$node" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' | cut -d' ' -f1)
+$K create namespace tenant >/dev/null
+$K -n tenant create rolebinding tenant --clusterrole cluster-admin --user tenant >/dev/null
+tenant_service() {  # addresses for externalIPs...
+  $K -n tenant create service clusterip trap --tcp 6443:6443 --dry-run=client -o json |
+    python3 -c 'import json,sys; s=json.load(sys.stdin); s["spec"]["externalIPs"]=sys.argv[1:]; print(json.dumps(s))' "$@" |
+    $K -n tenant --as tenant create --dry-run=server -f - 2>&1 || true
+}
+policy_refuses() { grep -qF stratum-service-external-ips <<<"$(tenant_service "$node_ip")"; }
+if wait_for "the externalIPs policy to refuse a tenant" 120 policy_refuses; then
+  pass "a tenant's Service may not list this node's address in externalIPs"
+else
+  fail "a tenant's Service with this node's address in externalIPs: $(tenant_service "$node_ip")"
+fi
+assert_contains "…and may be created without externalIPs" "service/trap created" "$(tenant_service)"
+
 # Live: services work with NO kube-proxy anywhere (Cilium replaces it).
 if $K get ds -n kube-system kube-proxy >/dev/null 2>&1; then
   fail "a kube-proxy DaemonSet exists — SKE runs without kube-proxy"

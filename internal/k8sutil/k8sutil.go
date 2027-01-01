@@ -114,6 +114,12 @@ const NodeMarkPolicy = "stratum-node-uninstall-mark"
 // plane's supervisor puts them in place.
 const ControlPlaneLabelPolicy = "stratum-node-control-plane-label"
 
+// ServiceExternalIPsPolicy names the ValidatingAdmissionPolicy, and its
+// binding, that let only an admin set a Service's externalIPs
+// (internal/addons/manifests/service-external-ips-policy.yaml). Every control
+// plane's supervisor puts them in place.
+const ServiceExternalIPsPolicy = "stratum-service-external-ips"
+
 // JoinFencePolicy names the ValidatingAdmissionPolicy, and its binding, that
 // hold a control-plane join token to its own maintenance fence
 // (internal/addons/manifests/join-fence-policy.yaml): it may write only the
