@@ -8,7 +8,7 @@ through [the extension seam](#the-extension-seam) instead of them living
 here.
 
 `stratum dash` (`internal/dashboard`) serves it: this build is
-embedded by `embed.go` here, the Kubernetes API is proxied at `/k8s`, and
+embedded by `embed_ui.go` here, the Kubernetes API is proxied at `/k8s`, and
 users authenticate by **ServiceAccount bearer-token passthrough** — you paste
 a token, the cluster validates it, and every proxied request carries it, so
 your own RBAC is what decides. There are no dashboard accounts and no OIDC;
@@ -20,7 +20,7 @@ an escape hatch, not the default.
 The cluster also runs it for itself. `make dash-image` builds the server alone
 (`cmd/stratum-dash`) into a single-layer image that ships in the payload, and
 `stratum up` stages a `dashboard` stack that runs it in the `stratum-dashboard`
-namespace. The docs' cluster-admin page, "The dashboard", covers that
+namespace. "The dashboard" in `docs/docs/cluster-admin/index.md` covers that
 deployment.
 
 Everything installs from the public npm registry: no `.npmrc`, no token, no
@@ -28,7 +28,7 @@ private registry. The design-system controls are first-party in this tree:
 
 | Path | What |
 |---|---|
-| `src/ui/controls.jsx`, `src/ui/controls.css` | Button, Card, Table, TextInput, Select, Badge, StatusBadge, Tabs, Progress, Sparkline, Splitter, Dialog and the app frame's nav rows — plain JSX, styled from `--quantic-*` tokens. |
+| `src/ui/controls.jsx`, `src/ui/controls.css` | Button, Card, Table, TextInput, Select, Badge, StatusBadge, Tabs, Progress, Sparkline, Splitter and Dialog — plain JSX, styled from `--quantic-*` tokens. The stylesheet also covers the app frame's nav rows, which `src/ui/shell.jsx` renders. |
 | `src/theme.css` | The token defaults (~90 custom properties). `app.css` re-skins a subset in `:root`; `.login-split` re-scopes another for the sign-in screen. |
 | `src/fonts/` | Inter (SIL OFL 1.1, license beside the files) + the `@font-face` block. |
 | `src/icons-data.js` | Lucide glyph geometry (ISC), wrapped by `src/icons.jsx`. |
@@ -82,8 +82,8 @@ picks it up on its first render.
 
 `registerScreen`, `registerNav`, `navGroups`, `getScreen`, `screenLabel`, and
 the re-exported session/config helpers (`fetchMe`, `login`, `logout`,
-`currentIdentity`, `canWrite`, `useCanWrite`, `setUnauthorizedHandler`,
-`apiGet`, `apiPost`, `getConfig`, `currentConfig`, `apiBase`,
+`currentIdentity`, `canWrite`, `useCanWrite`, `setCsrfToken`, `getCsrfToken`,
+`setUnauthorizedHandler`, `apiGet`, `apiPost`, `getConfig`, `currentConfig`, `apiBase`,
 `nodeShellEnabled`, `nodeShellImage`) are stable across a minor: names, signatures, and the
 `ctx` keys below. Everything else — the screens, the controls, the CSS tokens,
 the shape of `K8S` — is not.
@@ -214,10 +214,10 @@ Node and pnpm are pinned in `build/versions.mk` (`node_version`,
 ```bash
 pnpm install --frozen-lockfile
 pnpm test               # includes the consumer test for the seam
-pnpm run build          # → dist/, which dash/embed.go embeds
+pnpm run build          # → dist/, which dash/embed_ui.go embeds
 
-# the real thing: build the SPA, then the binary without -tags noui
-pnpm run build && (cd .. && make build TAGS=)
+# the real thing: make build builds the SPA, then the binary that embeds it
+(cd .. && make build)   # on macOS: make build TARGET_OS=darwin
 ../dist/stratum dash    # http://127.0.0.1:8443
 # sign in with: kubectl create token <serviceaccount> -n <namespace>
 
@@ -277,34 +277,6 @@ Job completion and TTL cleanup. Kubernetes documents the ordering of
 [Job terminal conditions](https://kubernetes.io/docs/concepts/workloads/controllers/job/#terminal-job-conditions)
 and [TTL cleanup](https://kubernetes.io/docs/concepts/workloads/controllers/ttlafterfinished/).
 
-### Cleaning up bare-pod shells an older build left behind
-
-The TTL controller only reaps what the Job design creates. Builds before it
-created the node shell as a bare pod. Kubernetes garbage-collects finished
-bare pods after the cluster-wide terminated-pod threshold is exceeded, so
-on a cluster that ran such a build, finished shell pods —
-the `Succeeded` or `Failed` phase — can still sit in namespace `default` long
-after their sessions ended. The residue is finite — every shell this build opens is a Job
-the TTL controller deletes with its pod, so nothing new joins the pile — and
-what is there comes only from clusters that ran the previous design. To remove
-the leftovers by hand, list the candidates first:
-
-```bash
-kubectl get pods -n default -l app=stratum-node-shell
-```
-
-Every pod the node-shell feature ever created, bare pod or Job pod, carries
-that label. For each pod in the list, confirm two things before deleting it:
-the STATUS column reads `Completed`, `Error` or `DeadlineExceeded` — the
-pod's finished `Succeeded` or `Failed` phase, not `Running`, which may be a
-shell someone is still using — and it belongs to the node-shell feature: the
-name starts with `stratum-node-shell-` and the labels carry the
-`stratum.ciq.com/node-shell` node pin. Then delete it:
-
-```bash
-kubectl delete pod -n default <pod-name>
-```
-
 ## Conventions
 
 - No mock data in the SPA: every collection starts empty and is filled from the
@@ -322,9 +294,11 @@ kubectl delete pod -n default <pod-name>
   streaming callers route themselves — the log stream on its response
   (dash/src/ui/exec-logs-drawer.jsx), the exec WebSocket on an abnormal
   close via a quiet `/me` probe, because a browser cannot see a WebSocket
-  handshake's status (dash/src/screens/terminal.jsx:55-60).
-- `k8sGet/k8sPost/k8sPut/k8sPatch/k8sDelete` and `apiGet`/`apiPost` never throw;
-  they resolve to `{ ok, status, error, body }` so screens can toast the message.
+  handshake's status (`execSessionEnded` in dash/src/screens/terminal.jsx).
+- `k8sPost`, `k8sPut`, `k8sPatch`, `k8sDelete`, `apiGet` and `apiPost` never
+  throw; they resolve to `{ ok, status, error, body }` so screens can toast the
+  message. `k8sGet(path, dflt)` never throws either, but it resolves to the
+  response body, or to `dflt` on any error.
 - Login and logout serialize cookie-changing requests with a same-origin Web
   Lock when the browser provides the Web Locks API. Lock acquisition and the
   active operation each have a 15s budget. Logout reads the current cookie's
@@ -340,5 +314,5 @@ kubectl delete pod -n default <pod-name>
   overrides.
 - Nothing downstream-specific in this tree. A screen only a downstream build needs goes on
   the seam (`src/registry.js`), not behind a flag in `app.jsx`.
-- No new UI dependency without a reason the ~700 lines in `ui/controls.*` cannot
+- No new UI dependency without a reason the controls in `ui/controls.*` cannot
   meet: an install that needs nothing but the public registry is the point.

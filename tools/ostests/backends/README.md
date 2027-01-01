@@ -1,6 +1,6 @@
 # ostests provisioning backends
 
-`provision.sh` never speaks to a cloud API. It sources one of these and calls five
+`provision.sh` never speaks to a cloud API. It sources one of these and calls six
 functions, so the install/join/verify logic is written once and runs anywhere.
 
 The point is the dev loop. A five-node SSH install driver is not iterable at thirty
@@ -15,16 +15,17 @@ runs. GCP is the only cloud backend; any other `PROVISION_BACKEND` value fails i
 | `gcp` | `tools/ostests/gcp/Pulumi.yaml` | Workload Identity Federation | `gs://` |
 
 The SSH half of the contract lives in `ssh-lib.sh`: `backend_ready`, `backend_ssh`,
-`backend_scp` and `backend_tunnel`, plus the state-URL check and the `pulumi up` /
+`backend_ssh_stdin`, `backend_scp` and `backend_tunnel`, plus the state-URL check and the `pulumi up` /
 stack-output plumbing, so `gcp.sh` is only its arch→machine/image mapping and its
-`backend_up`. The program emits four outputs (`controllers`, `controllersPrivate`,
-`workers`, `workersPrivate`), paired by index.
+`backend_up`. The program emits four node lists (`controllers`, `controllersPrivate`,
+`workers`, `workersPrivate`), paired by index, and `clusterName`.
 
 ## Why GCP
 
 **Because it is the only provider in reach that covers both architectures.**
-`release-publish.yml` loops `for arch in amd64 arm64` and puts a final release back into
-draft unless it carries a conformance-results tarball for each — and the evidence must be native;
+`release-publish.yml` puts a final release back into draft unless
+`tools/ostests/check-conformance-assets.sh` finds a conformance-results tarball for each of
+amd64 and arm64 — and the evidence must be native;
 emulated runs do not count. GCP has E2/N2 for amd64 and T2A/C4A for arm64. An x86-only provider — Vultr,
 for instance — would need an entire second backend for the arm64 leg alone.
 
@@ -53,11 +54,11 @@ Select with `PROVISION_BACKEND` (default `gcp`).
 ### handle vs node_ip
 
 `handle` is **opaque to `provision.sh`** — a public IP on GCP, a container name locally. It
-is only ever passed back to the five functions above.
+is only ever passed back to the other five functions above.
 
 `node_ip` is the address **other cluster members use**: the join URL, `--node-ip`, cert SANs.
 On GCP that is the private IP, because the firewall permits intra-cluster traffic by network
-tag and a private address is in the apiserver cert SANs (`internal/pki/pki.go:239`) while the
+tag and a private address is in the apiserver cert SANs (`LeafSpecs` in `internal/pki/pki.go`) while the
 public one is not — a join pointed at a public IP fails TLS verification.
 
 ### One cluster, two architectures
@@ -118,7 +119,7 @@ Before enabling `OSTESTS_ENABLED`, request in the chosen region:
 | `DISKS_TOTAL_GB` | 800 | usually ample |
 
 T2A also exists in only a handful of zones — the gcp backend preflights the
-machine-type/zone pair and fails with the real reason rather than letting the arm64 leg
+machine-type/zone pair when `gcloud` is installed, and fails with the real reason rather than letting the arm64 leg
 read as flaky.
 
 ### Backport harness pins first
